@@ -1,6 +1,9 @@
 import type { CheckItem } from './check-import.js';
 import { WINDOW_PROTECTION_TOOL } from './conditional-requirement.js';
 
+export const CLEAR_HEIGHT_EXECUTOR = 'clear-height-with-local-exception@2';
+export const CHECK_EVIDENCE_VERSION = 2;
+
 export async function fingerprint(value: unknown) {
   const text = JSON.stringify(value, (_key, entry: unknown) =>
     entry && typeof entry === 'object' && !Array.isArray(entry)
@@ -16,6 +19,7 @@ export type CheckRunFingerprint = {
   tool?: { id: string; version: number };
   plan: string;
   evidence: string;
+  evidenceVersion?: number;
   review: string;
 };
 
@@ -29,13 +33,13 @@ export async function runFingerprint(item: CheckItem, evidence: string, review: 
   if (!rule) return undefined;
   const library = item.libraryTool;
   const tool = library ? { id: library.id, version: library.version } : undefined;
-  const executor = item.clearHeightRule ? 'clear-height-with-local-exception@1'
+  const executor = item.clearHeightRule ? CLEAR_HEIGHT_EXECUTOR
     : item.overlapRule ? 'space-overlap@1' : item.doorWidthRule ? 'door-clear-width-by-use@1'
       : item.componentMinimumRule ? 'component-minimum@1'
         : item.dwellingMinimumRule ? 'dwelling-count-minimum@1'
           : item.conditionalRequirementRule ? WINDOW_PROTECTION_TOOL : 'scalar-threshold@1';
   return {
-    ruleVersion: rule.version, executor, tool, evidence, review,
+    ruleVersion: rule.version, executor, tool, evidence, evidenceVersion: CHECK_EVIDENCE_VERSION, review,
     plan: await fingerprint({ rule: { ...rule, reviewed: true }, executor, tool, recipe: library?.recipe }),
   };
 }

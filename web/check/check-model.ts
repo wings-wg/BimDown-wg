@@ -7,9 +7,10 @@ import { buildExportFeedback } from './export-feedback.js';
 import { objectId, parseEvidence, readScopedObjectRows, readToolEvidence, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import { DOOR_WIDTH } from './door-width.js';
 import { checkSpaceOverlap } from './space-overlap.js';
-import { TOOL_PROFILES, executeToolRecipe } from './core/tool-recipes.js';
+import { TOOL_PROFILES, executeToolRecipe, textPresent } from './core/tool-recipes.js';
 import { diagnosePalResults } from './pal-readiness.js';
-import { checkRule, fingerprint, runFingerprint } from './check-run-fingerprint.js';
+import { CLEAR_HEIGHT_EXECUTOR, checkRule, fingerprint, runFingerprint } from './check-run-fingerprint.js';
+import { indexCheckEvidence } from './check-evidence-fingerprint.js';
 import { checkStairHeadroom, readStairHeadroomInventory } from './stair-headroom.js';
 import { checkDwellingMinimum, inspectDwellingInventory } from './dwelling-minimum.js';
 import { checkWindowSillProtection, readWindowGuards } from './window-sill-protection.js';
@@ -164,7 +165,7 @@ export async function runModelCheck(
     catch (error) { sidecarError = error instanceof Error ? error.message : '工程证据文件无法读取。'; }
   }
   const clearHeightResults = clearHeightRules.map(rule => {
-    const base = { ruleId: rule.id, ruleVersion: rule.version, source: rule.source, modelVersion, tool: 'clear-height-with-local-exception@1',
+    const base = { ruleId: rule.id, ruleVersion: rule.version, source: rule.source, modelVersion, tool: CLEAR_HEIGHT_EXECUTOR,
       clearHeight: { nominalHeight: rule.nominalHeight, minimumHeight: rule.minimumHeight, maxLowAreaFraction: rule.maxLowAreaFraction } };
     const rooms = inventory?.rooms ?? [];
     if (!rooms.length) return [{ ...base, object: null, name: undefined, status: 'indeterminate' as const, reason: '模型没有房间记录。' }];
@@ -182,13 +183,26 @@ export async function runModelCheck(
         const areas = sidecar.clearHeightAreas.get(areaKey);
         if (decision?.decision === 'applies' && areas?.confirmed &&
             ![scopeKey, areaKey, JSON.stringify([key, concept])].some(item => sidecar!.duplicate.has(item))) {
+          const facts = sidecar.facts.get(key);
+          const minimum = facts?.get(concept);
           const measured = executeToolRecipe({ concept, operation: 'read', inputs: [TOOL_PROFILES[concept].inputs.measured] },
-            sidecar.facts.get(key) ?? new Map());
+            facts ?? new Map());
+          const reviewed = { ...row, applicabilitySource: decision.source };
+          if (!minimum || measured.value === undefined) return { ...reviewed, status: 'indeterminate' as const,
+            reason: measured.reason, blocker: 'confirm-measurement' as const };
+          if (!textPresent(minimum.boundaryRef)) return { ...reviewed, status: 'indeterminate' as const,
+            reason: '最低完成面净高缺少使用面积边界引用。', blocker: 'confirm-height-boundary' as const };
+          if (minimum.boundaryRef !== areas.boundaryRef) return { ...reviewed, status: 'indeterminate' as const,
+            reason: `最低净高边界「${minimum.boundaryRef}」与面积边界「${areas.boundaryRef}」不一致。`,
+            blocker: 'input-conflict' as const };
           const checked = checkClearHeight(rule, { minimumHeight: measured.value,
             usableArea: areas.usableAreaM2, lowArea: areas.lowAreaM2, belowHeight: areas.belowHeightMetres,
-            source: [areas.source, areas.boundaryRef, ...(measured.measurements?.map(fact => fact.source) ?? [])].join(' · ') });
-          return { ...row, status: checked.status, reason: checked.reason, applicabilitySource: decision.source,
-            clearHeightEvidence: 'evidence' in checked ? checked.evidence : undefined };
+            source: `${areas.source} · ${minimum.source}` });
+          return { ...reviewed, status: checked.status, reason: checked.reason,
+            clearHeightEvidence: 'evidence' in checked ? { ...checked.evidence, binding: {
+              boundaryRef: areas.boundaryRef, areaSource: areas.source,
+              minimum: { value: minimum.value, unit: minimum.unit, source: minimum.source },
+            } } : undefined };
         }
         return { ...row, status: 'indeterminate' as const,
           reason: '缺少本条款适用性、同一使用面积边界或对应限值的确认记录，或存在重复记录。' };
@@ -202,7 +216,8 @@ export async function runModelCheck(
       const checked = checkClearHeight(rule, { minimumHeight: number(entry.minimumHeight), usableArea: number(entry.usableArea),
         lowArea: number(entry.lowAreas[rule.nominalHeight]), belowHeight: rule.nominalHeight, source: entry.source.trim() });
       const { status, reason } = checked;
-      return { ...row, status, reason, clearHeightEvidence: 'evidence' in checked ? checked.evidence : undefined };
+      return { ...row, status, reason,
+        clearHeightEvidence: 'evidence' in checked ? { ...checked.evidence, binding: undefined } : undefined };
     });
   }).flat();
   const scalarResults = result.results.map(row => ({
@@ -257,18 +272,18 @@ export async function runModelCheck(
   for (const { object } of sidecar?.observations.values() ?? [])
     observedByTable[object.table] = (observedByTable[object.table] ?? 0) + 1;
   const executed = new Set(results.map(row => row.ruleId));
-  // These component signatures depend on a clause's inputs, regardless of other clauses included in the run.
-  const sharedEvidence = await fingerprint([raw, evidenceText]);
+  const sidecarParts = indexCheckEvidence(sidecar, sidecarError, typeof projectRevision === 'string' ? projectRevision : undefined);
   const tableHashes = new Map<string, Promise<string>>();
-  function evidenceFor(table?: string) {
-    if (!tableHashes.has(table ?? '')) {
-      const tableInput = !table ? null : table === 'space/geometry' ? inventory?.snapshot : table === 'stair/components' ? stairs?.snapshot
+  function tableEvidence(table: string) {
+    if (!tableHashes.has(table)) {
+      const tableInput = table === 'level' ? null : table === 'space/geometry' ? inventory?.snapshot : table === 'stair/components' ? stairs?.snapshot
         : table === 'window/sill' ? windows?.sources
         : toolEvidence?.sources.filter(source => source.table === table)
           .map(source => [source.level.id, source.text]);
-      tableHashes.set(table ?? '', fingerprint([sharedEvidence, tableInput]));
+      tableHashes.set(table, table === 'project' ? fingerprint(projectId ?? null)
+        : fingerprint([raw[1], tableInput, ['level', 'space/geometry'].includes(table) ? unit : null]));
     }
-    return tableHashes.get(table ?? '')!;
+    return tableHashes.get(table)!;
   }
   const roomReviewHashes = new Map<number, Promise<string>>();
   function roomReviewFor(height: number) {
@@ -282,14 +297,16 @@ export async function runModelCheck(
     const ran = executed.has(item.id);
     const table = item.conditionalRequirementRule ? 'window/sill' : item.componentMinimumRule ? 'stair/components'
       : item.libraryTool ? item.rule?.targetTable ?? 'door'
-      : item.clearHeightRule || item.overlapRule || item.rule?.concept === ROOM_NET_AREA ? 'space/geometry' : undefined;
+      : item.clearHeightRule || item.overlapRule || item.rule?.concept === ROOM_NET_AREA ? 'space/geometry'
+      : item.dwellingMinimumRule ? 'project' : 'level';
     const localReview = item.clearHeightRule ? roomReviewFor(item.clearHeightRule.nominalHeight)
       : item.rule?.concept === HEIGHT && levelReview ? levelReview : noReview;
     return {
       id: item.id, title: item.title, source: item.source, clause: item.clause, plan: item.plan,
       rule: checkRule(item), toolId: item.libraryTool?.id, toolVersion: item.libraryTool?.version,
       status: ran ? 'executed' as const : 'pending' as const, reason: item.reason,
-      execution: ran ? await runFingerprint(item, await evidenceFor(table), await localReview) : undefined,
+      execution: ran ? await runFingerprint(item,
+        await fingerprint(await Promise.all([tableEvidence(table), sidecarParts(item)])), await localReview) : undefined,
     };
   }));
   return { ...result, unit, results, clauseTrace, evidenceInventory: {

@@ -16,6 +16,7 @@ export const blockerLabels = {
   'confirm-measurement': '缺少指定口径的已确认量测',
   'confirm-door-use': '门用途、开启角或测线待确认',
   'confirm-height-areas': '同一使用面积边界和限值下面积待确认',
+  'confirm-height-boundary': '最低净高与面积的共同使用面积边界待确认',
   'confirm-space-relations': '房间用途、跨层配对或下层清单待确认',
   'confirm-stair-component': '楼梯实体部位或宿主待确认',
   'confirm-stair-obstructions': '净空测点及结构和管线障碍覆盖待确认',

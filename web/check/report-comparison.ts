@@ -22,6 +22,7 @@ const text = (value: unknown): value is string => typeof value === 'string' && !
 function validExecution(entry: CheckRunFingerprint) {
   return !!entry && text(entry.ruleVersion) && text(entry.executor) &&
     isHash(entry.plan) && isHash(entry.evidence) && isHash(entry.review) &&
+    (entry.evidenceVersion === undefined || Number.isSafeInteger(entry.evidenceVersion) && entry.evidenceVersion > 0) &&
     (entry.tool === undefined || !!entry.tool && text(entry.tool.id) &&
       Number.isSafeInteger(entry.tool.version) && entry.tool.version > 0);
 }
@@ -73,7 +74,7 @@ export function compareModelCheckReports(baseline: ComparisonBaseline, current: 
     const newExecution = !priorEvaluated.has(row.id);
     const changes = before && after ? {
       plan: before.plan !== after.plan,
-      evidence: before.evidence !== after.evidence,
+      evidence: before.evidenceVersion === after.evidenceVersion ? before.evidence !== after.evidence : null,
       review: before.review !== after.review,
     } : null;
     return { ruleId: row.id, newExecution, before, after, changes };

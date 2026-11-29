@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { bindPalPlan, importJsonRules } from './check-import.js';
-import { readCheckLevels, runModelCheck } from './check-model.js';
+import { readCheckLevels, readCheckRooms, roomCheckKey, runModelCheck } from './check-model.js';
 import { offlineCompilationInput, offlineModel, offlineRules } from './pal-offline-fixture.js';
 import { validatePalResponse } from './pal-plan.js';
 import { suggestStoreyChoices } from './storey-height.js';
@@ -70,6 +70,11 @@ describe('offline BIMDown PAL benchmark', () => {
 
     const legacy = { ...baseline, clauseTrace: baseline.clauseTrace.map(({ id, source }) => ({ id, source })) };
     expect(compareModelCheckReports(readComparisonBaseline(legacy, items), partial).runs[0].changes).toBeNull();
+    const previousFormat = { ...baseline, clauseTrace: baseline.clauseTrace.map(row => ({ ...row,
+      execution: row.execution && { ...row.execution, evidenceVersion: undefined },
+    })) };
+    expect(compareModelCheckReports(readComparisonBaseline(previousFormat, items), changed).runs[0].changes)
+      .toEqual({ plan: true, evidence: null, review: false });
     expect(() => readComparisonBaseline({ ...baseline, results: [...baseline.results, baseline.results[0]] }, items)).toThrow(/重复/);
   });
 
@@ -116,6 +121,26 @@ describe('offline BIMDown PAL benchmark', () => {
     expect(comparison.runs[0]).toMatchObject({ before: { tool: { id: tool.id } }, after: { tool: { id: toolId(recipe) } },
       changes: { plan: true, evidence: false, review: false } });
   });
+
+  it('compares the relevant evidence sections and ignores JSON formatting and record order', async () => {
+    const files = offlineModel('complete');
+    const baseline = await replay(files, true);
+    const evidence = JSON.parse(files.get(evidencePath)!);
+    for (const key of ['measurements', 'applicability', 'doorUses', 'clearHeightAreas']) evidence[key].reverse();
+    files.set(evidencePath, JSON.stringify(evidence, null, 2));
+    const reordered = compareModelCheckReports(baseline, await replay(files, true));
+    expect(reordered.beforeModelVersion).not.toBe(reordered.afterModelVersion);
+    expect(reordered.runs.every(run => run.changes?.evidence === false)).toBe(true);
+
+    evidence.clearHeightAreas[0].source = '已更新的净高分析图';
+    const decisions = evidence.applicability as { ruleId: string; source: string }[];
+    decisions.find(row => row.ruleId === 'JT-08')!.source = '已更新的叠合适用性确认';
+    files.set(evidencePath, JSON.stringify(evidence));
+    const supplemented = compareModelCheckReports(baseline, await replay(files, true));
+    expect(supplemented.runs.filter(run => run.changes?.evidence).map(run => run.ruleId)).toEqual(['JT-02', 'JT-08']);
+    expect(supplemented.changes).toEqual([]);
+  });
+
   it('reports export observations and missing prerequisites without binding them as measurements', async () => {
     const files = offlineModel('baseline');
     for (const path of files.keys()) if (/\/space\.(csv|geojson)$/.test(path)) files.delete(path);
@@ -183,6 +208,13 @@ describe('offline BIMDown PAL benchmark', () => {
       'global/lv-1': 'pass', 'global/lv-2': 'fail', 'global/lv-3': 'not-applicable', 'global/lv-4': 'indeterminate',
     });
     expect(statuses(report, 'JT-02')).toMatchObject({ 'lv-1/r-1': 'pass', 'lv-1/r-2': 'fail', 'lv-2/r-1': 'not-applicable' });
+    expect(report.results.find(row => row.ruleId === 'JT-02' && row.status === 'pass')).toMatchObject({
+      tool: 'clear-height-with-local-exception@2',
+      clearHeightEvidence: { minimumHeight: 2.2, usableArea: 12, lowArea: 4, belowHeight: 2.6, binding: {
+        boundaryRef: '合成边界:lv-1/r-1', areaSource: '合成净高面积分析',
+        minimum: { value: 2200, unit: 'mm', source: '合成算例，经构造验证' },
+      } },
+    });
     expect(statuses(report, 'JT-03')).toMatchObject({ 'lv-2/r-1': 'pass', 'lv-2/r-2': 'fail', 'lv-1/r-1': 'not-applicable' });
     expect(statuses(report, 'JG-03')).toEqual({ 'lv-1/s-1': 'pass', 'lv-2/s-1': 'fail', 'lv-1/s-2': 'not-applicable' });
     expect(statuses(report, 'JT-12')).toEqual({
@@ -198,6 +230,51 @@ describe('offline BIMDown PAL benchmark', () => {
     expect(report.results.find(row => row.ruleId === 'JG-03' && row.status === 'pass')).toMatchObject({
       libraryToolId: 'pal.slab.cast-in-place-solid-structural-thickness.read@1',
       libraryInputs: [{ value: 100, unit: 'mm', source: '合成算例，经构造验证' }],
+    });
+  });
+
+  it.each([
+    { boundaryRef: undefined, blocker: 'confirm-height-boundary' },
+    { boundaryRef: ' ', blocker: 'confirm-height-boundary' },
+    { boundaryRef: '合成边界:lv-2/r-1', blocker: 'input-conflict' },
+  ])('blocks JT-02 when its lowest height and areas do not share a boundary ($blocker)', async ({ boundaryRef, blocker }) => {
+    const files = offlineModel('complete');
+    const items = offlineRules();
+    const complete = await replay(files, false, items);
+    const data = JSON.parse(files.get(evidencePath)!);
+    const measurement = data.measurements.find((row: { concept: string; object: { scope: string; id: string } }) =>
+      row.concept === 'space.finished-minimum-clear-height' && row.object.scope === 'lv-1' && row.object.id === 'r-1');
+    measurement.boundaryRef = boundaryRef;
+    files.set(evidencePath, JSON.stringify(data));
+
+    const report = await replay(files, false, items);
+    expect(report.results.find(row => row.ruleId === 'JT-02' && row.object?.scope === 'lv-1' && row.object.id === 'r-1'))
+      .toMatchObject({ status: 'indeterminate', diagnosis: { blockers: [blocker] }, reason: expect.stringContaining('边界') });
+    expect(statuses(report, 'JT-02')['lv-1/r-2']).toBe('fail');
+    expect(statuses(report, 'JT-03')).toEqual(statuses(complete, 'JT-03'));
+    expect(report.exportFeedback.find(row => row.ruleId === 'JT-02')).toMatchObject({ affected: 1,
+      fields: expect.arrayContaining(['measurements.boundaryRef', 'clearHeightAreas.boundaryRef']), blockers: [{ kind: blocker, count: 1 }],
+    });
+    const comparison = compareModelCheckReports(readComparisonBaseline(JSON.parse(JSON.stringify(report)), items), complete);
+    expect(comparison.runs.filter(run => run.changes?.evidence).map(run => run.ruleId)).toEqual(['JT-02']);
+    expect(comparison.changes).toEqual([expect.objectContaining({ ruleId: 'JT-02',
+      object: { scope: 'lv-1', table: 'space', id: 'r-1' }, before: 'indeterminate', after: 'pass', beforeBlockers: [blocker],
+    })]);
+  });
+
+  it('runs locally reviewed JT-02 room evidence without an engineering sidecar', async () => {
+    const ds = reader(offlineModel('baseline'));
+    const { levels, raw } = await readCheckLevels(ds);
+    const { snapshot } = await readCheckRooms(ds, levels);
+    const items = offlineRules().filter(item => item.id === 'JT-02');
+    const report = await runModelCheck(ds, items, new Map(), raw, { snapshot, entries: new Map([
+      [roomCheckKey('lv-1', 'r-1'), { applicability: 'applies', minimumHeight: '2.2', usableArea: '12',
+        lowAreas: { 2.6: '4' }, source: '合成复核图' }],
+    ]) });
+    expect(report.evidenceInventory.status).toBe('missing');
+    expect(statuses(report, 'JT-02')).toMatchObject({ 'lv-1/r-1': 'pass', 'lv-2/r-1': 'indeterminate' });
+    expect(report.results.find(row => row.status === 'pass')).toMatchObject({
+      clearHeightEvidence: { source: '合成复核图', ratio: 1 / 3 },
     });
   });
 

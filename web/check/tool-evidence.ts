@@ -11,7 +11,7 @@ type ObjectRef = EngineeringDatum['object'];
 type Target = ScalarEvidenceSet['targets'][number];
 type Applicable = Target['applicability'][number] & { object: ObjectRef; applicability: string;
   dwellingCountBasis?: unknown; windowKind?: unknown };
-type Fact = ToolMeasurement & { object: ObjectRef; concept: string; windowSillBasis?: unknown };
+type Fact = ToolMeasurement & { object: ObjectRef; concept: string; windowSillBasis?: unknown; boundaryRef?: unknown };
 export const objectId = ({ scope, table, id }: ObjectRef) => JSON.stringify([scope, table, id]);
 const validRef = (value: ObjectRef | undefined) => value && [value.scope, value.table, value.id].every(textPresent) &&
   !/[/\\:\0]/.test(value.scope) && !['.', '..'].includes(value.scope);

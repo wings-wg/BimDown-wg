@@ -16,7 +16,7 @@ export function RoomClearHeightFields({ rooms, thresholds, entries, edit }: {
 }) {
   return <fieldset className="model-check-levels">
     <legend>房间净高证据</legend>
-    <small>核对新建住宅普通卧室和起居室的房间用途。按完成地面到上方限制面的垂直净距填写最低净高，计入梁、吊顶等限制。使用面积与低净高面积应按同一房间边界计量。</small>
+    <small>核对新建住宅普通卧室和起居室的房间用途。按完成地面到上方限制面的垂直净距填写最低净高，计入梁、吊顶等限制。三项指标均按同一使用面积边界复核。</small>
     {!rooms && <p role="status">正在读取模型房间…</p>}
     {rooms?.length === 0 && <p>模型没有房间记录。</p>}
     {rooms?.map(({ scope, id, name }) => {

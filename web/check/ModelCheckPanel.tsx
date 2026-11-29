@@ -511,7 +511,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
   const comparison = useMemo(() => report && baseline && report !== baseline
     ? compareModelCheckReports(baseline, report) : undefined, [report, baseline]);
   const compiled = input?.items.filter(item => item.plan ? item.plan.kind !== 'blocked' : checkRule(item)).length ?? 0;
-  const affectedRules = [...new Set(baseline?.exportFeedback.map(item => item.ruleId))]
+  const evidenceGapRules = [...new Set(baseline?.exportFeedback.map(item => item.ruleId))]
     .filter(id => activeReady.some(item => item.id === id));
   const reportRules = report?.clauseTrace ?? [];
   const displayedResults = report?.results.filter(row => !ruleFilter || row.ruleId === ruleFilter) ?? [];
@@ -715,9 +715,9 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
           ` · 工程版本 ${baseline.evidenceInventory.revision}`}。更新项目文件后刷新证据并复核条款。</small>
         <div>
           <button type="button" disabled={busy} onClick={() => setRevision(value => value + 1)}>刷新模型证据</button>{' '}
-          <button type="button" disabled={!reviewed || !levelData || !affectedRules.length || busy || importingCandidates ||
+          <button type="button" disabled={!reviewed || !levelData || !evidenceGapRules.length || busy || importingCandidates ||
             !!compileProgress || (hasClearHeight && !roomInventory)}
-            onClick={() => void run(reviewed, affectedRules)}>复跑受影响条款（{affectedRules.length}）</button>{' '}
+            onClick={() => void run(reviewed, evidenceGapRules)}>复跑有证据缺口的条款（{evidenceGapRules.length}）</button>{' '}
           <button type="button" onClick={() => saveJson(baseline, 'model-check-baseline.json')}>下载基线</button>
         </div>
       </fieldset>}
@@ -762,7 +762,9 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
           return <li key={run.ruleId}>
             <strong>{run.ruleId}</strong>
             <small>{run.newExecution ? '本次新增执行' : !changedInputs ? '基线缺少执行指纹，输入变化待核'
-              : changedInputs.length ? `有变化 · ${changedInputs.join('、')}` : '规则、读取的模型证据和本地人工确认均一致'}</small>
+              : changedInputs.length ? `有变化 · ${changedInputs.join('、')}`
+              : run.changes?.evidence === null ? '规则与工具、本地人工确认一致' : '规则、读取的模型证据和本地人工确认均一致'}</small>
+            {!run.newExecution && run.changes?.evidence === null && <small>证据指纹版本不同，证据变化待核。</small>}
             <small>基线 {executionLabel(run.before)}</small>
             <small>本次 {executionLabel(run.after)}</small>
           </li>;
@@ -798,6 +800,8 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
               {clearHeightEvidence && <small>最低净高 {measurement.format(clearHeightEvidence.minimumHeight)} m ·
                 低于 {clearHeightEvidence.belowHeight} m 的面积 {measurement.format(clearHeightEvidence.lowArea)} m² /
                 {' '}{measurement.format(clearHeightEvidence.usableArea)} m²（{percent.format(clearHeightEvidence.ratio)}）</small>}
+              {clearHeightEvidence?.binding &&
+                <small>使用面积边界 {clearHeightEvidence.binding.boundaryRef}</small>}
               {dwellingCount && <>
                 <small>整项目 {dwellingCount.total} 户 · 应配 {dwellingCount.required} 套 ·
                   已确认无障碍住房 {dwellingCount.accessible} 套

@@ -47,8 +47,9 @@ export function buildExportFeedback(items: CheckItem[], results: { ruleId: strin
     if (item.clearHeightRule) return [{ ...base, files: ['<楼层>/space.csv', '<楼层>/space.geojson',
       'engineering_evidence.json', 'project_metadata.json'],
       fields: ['房间用途与作用域', '使用面积 (m²)', '最低完成面净高 (m)',
-        `低于 ${item.clearHeightRule.nominalHeight} m 的面积 (m²)`, 'clearHeightAreas.boundaryRef', '净高分析来源', '逐对象适用性'],
-      advice: '导出已复核的完成面净高、指定限值下面积和同一使用面积边界。梁下、吊顶或包封限制留来源；也可在网页录入复核后的净高指标。',
+        `低于 ${item.clearHeightRule.nominalHeight} m 的面积 (m²)`, 'measurements.boundaryRef', 'clearHeightAreas.boundaryRef',
+        '净高分析来源', '逐对象适用性'],
+      advice: '最低完成面净高和面积分析须引用同一已复核使用面积边界。梁下、吊顶或包封限制留来源。也可在网页按同一边界录入复核后的净高指标。',
       scope: { ruleId: item.clearHeightRule.id, ruleVersion: item.clearHeightRule.version, applicability: item.clearHeightRule.applicability } }];
     if (item.overlapRule) return [{ ...base, files: ['global/level.csv', '<楼层>/space.csv', '<楼层>/space.geojson',
       'project_metadata.json', 'engineering_evidence.json'],

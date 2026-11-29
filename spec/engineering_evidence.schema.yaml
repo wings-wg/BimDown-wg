@@ -26,6 +26,7 @@ fields:
       confirmed: "boolean"
       measurementGroup: "same point and vertical datum for operands of a difference, or same reviewed portion for paired window evidence"
       windowSillBasis: "finished-floor or walkable-surface, required for concept window.sill-clear-height"
+      boundaryRef: "reviewed usable-floor boundary reference required on space.finished-minimum-clear-height when combined with clearHeightAreas"
   - name: sourceRevision
     type: object
     required: false
@@ -155,13 +156,16 @@ fields:
   - name: clearHeightAreas
     type: array
     required: false
-    description: One confirmed record per scoped space and belowHeightMetres. Whole and low areas use the same finished usable-floor boundary. Minimum height is a measurement with concept space.finished-minimum-clear-height.
+    description: >
+      One confirmed record per scoped space and belowHeightMetres. The whole area, low area and minimum height
+      use the same reviewed finished usable-floor boundary. The space.finished-minimum-clear-height measurement
+      must carry the same boundaryRef when used with this record.
     items:
       object: { scope: "level directory", table: "space", id: "room ID" }
       belowHeightMetres: "constant height in metres, exclusive upper bound for the low area"
       usableAreaM2: "finite total usable-floor area in square metres"
       lowAreaM2: "finite part of that area strictly below the height limit, in square metres"
-      boundaryRef: "reference to the single reviewed usable-floor boundary shared by both areas"
+      boundaryRef: "reference to the single reviewed usable-floor boundary shared by both areas and the minimum height"
       source: "reviewed analysis or drawing"
       confirmed: "boolean"
   - name: spaceRelations

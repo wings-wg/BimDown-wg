@@ -46,7 +46,7 @@ for (const file of ['index.ts', 'factor.ts', 'project-input.ts', 'door-assignmen
   copyChanged(join(root, 'cli', 'src', 'area', file), join(area, 'core', file));
 for (const file of ['ModelCheckPanel.tsx', 'ModelCheckLibrary.tsx', 'RoomClearHeightFields.tsx', 'check-import.ts', 'check-import.test.ts', 'check-model.ts', 'check-xlsx.ts',
   'pal-plan.ts', 'pal-readiness.ts', 'pal-candidate-package.ts', 'pal-offline.test.ts', 'pal-offline-fixture.ts', 'tool-evidence.ts', 'door-width.ts', 'space-overlap.ts', 'export-feedback.ts', 'report-comparison.ts',
-  'storey-height.ts', 'storey-height.test.ts', 'check-run-fingerprint.ts', 'component-minimum.ts', 'stair-headroom.ts',
+  'storey-height.ts', 'storey-height.test.ts', 'check-run-fingerprint.ts', 'check-evidence-fingerprint.ts', 'component-minimum.ts', 'stair-headroom.ts',
   'stair-headroom.test.ts', 'dwelling-minimum.ts', 'dwelling-minimum-rule.ts', 'dwelling-minimum.test.ts',
   'conditional-requirement.ts', 'window-sill-protection.ts', 'window-sill-protection.test.ts', 'model-check.css'])
   copyChanged(join(root, 'web', 'check', file), join(check, file));

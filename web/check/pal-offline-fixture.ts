@@ -76,9 +76,10 @@ const assign = (ruleId: keyof typeof applicability, object: ReturnType<typeof sc
 const fact = (object: ReturnType<typeof scoped>, concept: string, value: number) => ({
   object, concept, value, unit: 'mm', source: fixtureSource, confirmed: true,
 });
+const boundaryRef = (object: ReturnType<typeof room>) => `合成边界:${object.scope}/${object.id}`;
 const usableAreas = (object: ReturnType<typeof room>, lowAreaM2: number) => ({
   object, lowAreaM2, usableAreaM2: 12, belowHeightMetres: 2.6,
-  boundaryRef: `合成边界:${object.scope}/${object.id}`, source: fixtureSource, confirmed: true,
+  boundaryRef: boundaryRef(object), source: '合成净高面积分析', confirmed: true,
 });
 
 export type OfflineCase = 'baseline' | 'complete' | 'wrong-concept' | 'stale';
@@ -121,7 +122,7 @@ export function offlineModel(scenario: OfflineCase) {
     version: 1,
     modelRevision: scenario === 'stale' ? 'prior-revision' : fixtureRevision,
     measurements: [
-      ...lower.map((object, index) => fact(object, minimumHeight, index ? 2199 : 2200)),
+      ...lower.map((object, index) => ({ ...fact(object, minimumHeight, index ? 2199 : 2200), boundaryRef: boundaryRef(object) })),
       ...upper.map((object, index) => fact(object, minimumHeight, index === 1 ? 2199 : 2200)),
       ...slabs.map((object, index) => fact(object,
         scenario === 'wrong-concept' ? 'slab.nominal-thickness' : slabThickness, index ? 99 : 100)),
