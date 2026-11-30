@@ -4,6 +4,8 @@ import { calculateProjectAreasFromText, projectGeometryPath } from './core/proje
 import type { ProjectAreaConfig } from './core/project-input.js';
 import { applyDoorAssignment, applyFloorDoorAssignments, assignedEntranceIds, previewDoorAssignment, type DoorAssignmentPreview, type FloorDoorAssignmentPreview } from './core/door-assignment.js';
 import { AutomaticRooms } from './AutomaticRooms.tsx';
+import { FloorRoomAreaEvidence } from './RoomAreaEvidence.tsx';
+import { inspectRoomAreas, readRoomAreaFiles } from './room-area-evidence.js';
 import { UnitRoomList } from './UnitRoomList.tsx';
 import { CommonRoomAllocations } from './CommonRoomAllocations.tsx';
 import { ManualRoomAssignment } from './ManualRoomAssignment.tsx';
@@ -13,7 +15,7 @@ import { listCommonRooms, roomPoolId, saveSelectedRoomAllocations, type RoomRefe
 import { AREA_CONFIG_PATH, getProjectAreaStore, parseProjectAreaConfig } from './project-area-storage.js';
 import { ModelQuestionPanel } from './ModelQuestionPanel.tsx';
 import { ModelCheckPanel } from '../check/ModelCheckPanel.tsx';
-import type { ModelQaConnection } from './model-qa-types.js';
+import type { ModelQaConnection, RoomEvidenceTarget } from './model-qa-types.js';
 import { AreaPalPlan } from './AreaPalPlan.tsx';
 import { ShanghaiPropertyArea } from './ShanghaiPropertyArea.tsx';
 import { DevelopmentFeedback } from './DevelopmentFeedback.tsx';
@@ -54,10 +56,11 @@ export function AreaWorkspace() {
   const [modelConnection, setModelConnection] = useState<ModelQaConnection>();
   const [libraryRevision, setLibraryRevision] = useState(0);
   const [textDraft, setTextDraft] = useState('');
+  const [checkRoom, setCheckRoom] = useState<RoomEvidenceTarget>();
   const [command, setCommand] = useState<WorkspaceCommandRequest>();
   const [developmentDraft, setDevelopmentDraft] = useState<DevelopmentRequest>();
   const ds = useDataSource();
-  useEffect(() => { setTextDraft(''); setCommand(undefined); setDevelopmentDraft(undefined); }, [ds]);
+  useEffect(() => { setTextDraft(''); setCheckRoom(undefined); setCommand(undefined); setDevelopmentDraft(undefined); }, [ds]);
 
   function openPanel(target: WorkspacePanel) {
     if (target === 'check') setCheckMounted(true);
@@ -70,7 +73,14 @@ export function AreaWorkspace() {
   }
 
   function openCheck(text?: string) {
-    if (text !== undefined) setTextDraft(text);
+    if (text !== undefined) {
+      setTextDraft(text);
+      setCheckRoom(undefined);
+    }
+    openPanel('check');
+  }
+  function openRoomCheck(room: RoomEvidenceTarget) {
+    setCheckRoom({ ...room });
     openPanel('check');
   }
   return (
@@ -89,14 +99,15 @@ export function AreaWorkspace() {
             aria-controls="development-feedback" onClick={() => setPanel(panel === 'feedback' ? undefined : 'feedback')}>功能建议</button>
         </div>
         <AreaPanel open={panel === 'area'} configText={configText} setConfigText={setConfigText} report={report} setReport={setReport}
-          connection={modelConnection} openCheck={openCheck} runWorkspaceCommand={runWorkspaceCommand}
+          connection={modelConnection} openCheck={openCheck} openRoomCheck={openRoomCheck} runWorkspaceCommand={runWorkspaceCommand}
           command={command?.plan.action === 'editor.run-check' ? undefined : command} />
         {checkMounted && <ModelCheckPanel open={panel === 'check'} close={() => setPanel(undefined)} connection={modelConnection}
-          libraryRevision={libraryRevision} textDraft={textDraft} setTextDraft={setTextDraft}
+          libraryRevision={libraryRevision} textDraft={textDraft} setTextDraft={setTextDraft} roomTarget={checkRoom}
           command={command?.plan.action === 'editor.run-check' ? command : undefined} />}
         <DevelopmentFeedback open={panel === 'feedback'} draft={developmentDraft} close={() => setPanel(undefined)} />
       </div>
       <ModelQuestionPanel areaDraft={configText} report={report} onConnectionChange={setModelConnection} openCheck={openCheck}
+        openRoomCheck={openRoomCheck}
         openPanel={openPanel} runWorkspaceCommand={runWorkspaceCommand}
         toolDrafted={() => setLibraryRevision(value => value + 1)}
         openDevelopment={task => { setDevelopmentDraft(task); openPanel('feedback'); }} />
@@ -104,7 +115,7 @@ export function AreaWorkspace() {
   );
 }
 
-function AreaPanel({ open, configText, setConfigText, report, setReport, connection, openCheck, runWorkspaceCommand, command }: {
+function AreaPanel({ open, configText, setConfigText, report, setReport, connection, openCheck, openRoomCheck, runWorkspaceCommand, command }: {
   open: boolean;
   configText: string;
   setConfigText: (value: string) => void;
@@ -112,6 +123,7 @@ function AreaPanel({ open, configText, setConfigText, report, setReport, connect
   setReport: (value: Report | undefined) => void;
   connection?: ModelQaConnection;
   openCheck: (text: string) => void;
+  openRoomCheck: (room: RoomEvidenceTarget) => void;
   runWorkspaceCommand: (request: WorkspaceCommandRequest) => void;
   command?: WorkspaceCommandRequest;
 }) {
@@ -132,6 +144,7 @@ function AreaPanel({ open, configText, setConfigText, report, setReport, connect
   const [outlineScope, setOutlineScope] = useState<'level' | 'project'>('level');
   const [outlineResult, setOutlineResult] = useState<Awaited<ReturnType<typeof generateMeasurementOutlines>>>();
   const [outlineRevision, setOutlineRevision] = useState(0);
+  const [showRoomAreaEvidence, setShowRoomAreaEvidence] = useState(false);
   const [outlineError, setOutlineError] = useState('');
   const [doorPreview, setDoorPreview] = useState<DoorPreview>();
   const [floorDoorPreview, setFloorDoorPreview] = useState<FloorDoorPreview>();
@@ -293,13 +306,15 @@ function AreaPanel({ open, configText, setConfigText, report, setReport, connect
   }
 
   async function findMissingContours(level: string, rooms: { elementId: string; uuid: string }[]) {
-    const geometry = await ds.fetchText(projectGeometryPath({ level, table: 'space' }));
-    const features: { properties?: { id?: unknown; redundant?: boolean }; geometry?: { type?: string } }[] =
-      geometry ? JSON.parse(geometry).features ?? [] : [];
-    return new Set(rooms.filter(room => {
-      const matches = features.filter(feature => String(feature.properties?.id) === room.elementId);
-      return matches.length !== 1 || matches[0].geometry?.type !== 'Polygon' || matches[0].properties?.redundant === true;
-    }).map(room => room.uuid));
+    if (!rooms.length) return new Set<string>();
+    try {
+      const files = await readRoomAreaFiles(ds, level);
+      const missing = new Set(inspectRoomAreas(state, level, files, rooms.map(room => room.elementId))
+        .filter(entry => entry.status === 'unavailable').map(entry => entry.elementId));
+      return new Set(rooms.filter(room => missing.has(room.elementId)).map(room => room.uuid));
+    } catch {
+      return new Set(rooms.map(room => room.uuid));
+    }
   }
 
   function confirmEntrance() {
@@ -413,9 +428,13 @@ function AreaPanel({ open, configText, setConfigText, report, setReport, connect
       rooms.push(item.elementId);
       roomsByLevel.set(item.level, rooms);
     }
+    let projectManifest: Promise<string[]> | undefined;
     for (const [level, roomIds] of roomsByLevel) {
       const path = projectGeometryPath({ level, table: 'space' });
-      files.set(path, centerlineRoomMeasurementGeometry(state, level, roomIds, files.get(path) ?? null));
+      const geometry = files.get(path) ?? null;
+      if (geometry === null && ds.listFiles && (await (projectManifest ??= ds.listFiles())).includes(path))
+        throw new Error(`无法读取 ${path}。`);
+      files.set(path, centerlineRoomMeasurementGeometry(state, level, roomIds, geometry));
     }
     const missing = config.selections.find(item => !files.get(projectGeometryPath(item)));
     if (missing) {
@@ -622,9 +641,15 @@ function AreaPanel({ open, configText, setConfigText, report, setReport, connect
       {saveStatus?.phase === 'error' && draft && <button type="button" disabled={busy}
         onClick={() => void run(() => update(configText))}>重试保存配置</button>}
       {open && <AutomaticRooms />}
-      <details ref={outlineDetails}>
+      <details ref={outlineDetails} onToggle={event => setShowRoomAreaEvidence(event.currentTarget.open)}>
         <summary>测算轮廓</summary>
         <p>沿墙中心线提取已有房间的边界，补齐对应楼层的测算轮廓文件。</p>
+        {open && showRoomAreaEvidence && currentLevel && <FloorRoomAreaEvidence key={currentLevel} level={currentLevel}
+          revision={outlineRevision} openCheck={elementId => openRoomCheck({ level: currentLevel, elementId })}
+          locate={elementId => {
+            if (state.viewMode !== '2d') dispatch({ type: 'SET_VIEW_MODE', mode: '2d' });
+            locate({ level: currentLevel, elementId });
+          }} />}
         {command?.plan.action === 'editor.area-workflow' && command.plan.task.startsWith('outlines-') && !outlineResult &&
           <p role="status">请核对楼层范围后点击「生成测算轮廓」。</p>}
         <label>轮廓生成范围<select value={outlineScope} disabled={busy} onChange={event => {

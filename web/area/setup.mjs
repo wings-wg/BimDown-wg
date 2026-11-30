@@ -20,7 +20,8 @@ function copyChanged(from, to) {
   if (existsSync(to) && readFileSync(to).equals(next)) return;
   writeFileSync(to, next);
 }
-for (const file of ['AreaWorkspace.tsx', 'AutomaticRooms.tsx', 'UnitRoomList.tsx', 'CommonRoomAllocations.tsx',
+for (const file of ['AreaWorkspace.tsx', 'AutomaticRooms.tsx', 'RoomAreaEvidence.tsx', 'room-area-evidence.ts',
+  'room-area-evidence.test.ts', 'UnitRoomList.tsx', 'CommonRoomAllocations.tsx',
   'unit-list-order.ts', 'unit-list-order.test.ts', 'UnitRoomList.test.tsx',
   'common-room-allocation.ts', 'common-room-allocation.test.ts',
   'ManualRoomAssignment.tsx', 'manual-room-assignment.ts', 'manual-room-assignment.test.ts',
@@ -44,12 +45,14 @@ for (const file of ['pruneRoomOutlines.ts', 'pruneRoomOutlines.test.ts'])
   copyChanged(join(root, 'web', 'area', file), join(editor, 'editor', 'src', 'utils', file));
 for (const file of ['index.ts', 'factor.ts', 'project-input.ts', 'door-assignment.ts'])
   copyChanged(join(root, 'cli', 'src', 'area', file), join(area, 'core', file));
-for (const file of ['ModelCheckPanel.tsx', 'ModelCheckLibrary.tsx', 'RoomClearHeightFields.tsx', 'check-import.ts', 'check-import.test.ts', 'check-model.ts', 'check-xlsx.ts',
+for (const file of ['ModelCheckPanel.tsx', 'ModelCheckLibrary.tsx', 'RoomClearHeightFields.tsx', 'ProjectClearHeightFields.tsx',
+  'clear-height-review.ts', 'clear-height-review.test.ts', 'check-room-model.ts', 'check-import.ts', 'check-import.test.ts', 'check-model.ts', 'check-xlsx.ts',
   'pal-plan.ts', 'pal-readiness.ts', 'pal-candidate-package.ts', 'pal-offline.test.ts', 'pal-offline-fixture.ts', 'tool-evidence.ts', 'door-width.ts', 'space-overlap.ts', 'export-feedback.ts', 'report-comparison.ts',
   'storey-height.ts', 'storey-height.test.ts', 'check-run-fingerprint.ts', 'check-evidence-fingerprint.ts', 'component-minimum.ts', 'stair-headroom.ts',
   'stair-headroom.test.ts', 'dwelling-minimum.ts', 'dwelling-minimum-rule.ts', 'dwelling-minimum.test.ts',
   'grouped-count.ts', 'grouped-count-rule.ts', 'grouped-count.test.ts',
-  'conditional-requirement.ts', 'window-sill-protection.ts', 'window-sill-protection.test.ts', 'model-check.css'])
+  'conditional-requirement.ts', 'window-sill-protection.ts', 'window-sill-protection.test.ts', 'window-sill-review.ts', 'WindowSillReviewFields.tsx',
+  'room-placement.ts', 'room-placement-rule.ts', 'room-placement-review.ts', 'RoomPlacementFields.tsx', 'room-placement.test.ts', 'model-check.css'])
   copyChanged(join(root, 'web', 'check', file), join(check, file));
 for (const file of ['index.ts', 'rule-set.ts', 'clear-height.ts', 'decimal.ts', 'dwelling-count.ts', 'inventory-count.ts', 'tool-recipes.ts'])
   copyChanged(join(root, 'cli', 'src', 'engineering', file), join(check, 'core', file));
@@ -493,6 +496,8 @@ edit('editor/src/exports.ts', [
     "export { floorAssignmentColors } from './state/floorAssignmentColors.ts';\nexport { usePropertyBoundaryPreview } from './components/FloorAssignmentOverlay.tsx';"],
   ["export { usePropertyBoundaryPreview } from './components/FloorAssignmentOverlay.tsx';",
     "export { usePropertyBoundaryPreview } from './components/FloorAssignmentOverlay.tsx';\nexport { centerlineRoomMeasurementGeometry } from './state/measurementOutlines.ts';"],
+  ["export { centerlineRoomMeasurementGeometry } from './state/measurementOutlines.ts';",
+    "export { centerlineRoomMeasurementGeometry } from './state/measurementOutlines.ts';\nexport { inspectRoomMeasurementEvidence, type RoomMeasurementEvidence } from './state/measurementOutlines.ts';"],
 ]);
 edit('app/vite.config.ts', [
   ["import fs from 'fs'", "import fs from 'fs'\nimport { modelQaPlugin } from './model-qa-server.ts'"],

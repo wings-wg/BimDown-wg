@@ -20,10 +20,13 @@ type Feature = {
   geometry: { type: 'Polygon'; coordinates: [number, number][][] };
 };
 type SavedFeature = {
-  properties?: { id?: string | number; redundant?: boolean; boundary_basis?: string };
+  properties?: { id?: string | number; redundant?: boolean; boundary_basis?: string; boundary_source?: string; net_area?: number };
   geometry?: { type?: string; coordinates?: unknown };
 };
 type Result = { generated: number; preserved: number; issues: Issue[] };
+export type RoomMeasurementEvidence = Room & { recordedNetArea?: number; recordedOutline?: SavedFeature } & (
+  { status: 'saved' | 'derived'; feature: SavedFeature } | { status: 'unavailable'; reason: string }
+);
 
 function deriveOutlines(state: EditorState, level: Level, upm: number, spans: ReturnType<typeof spanningRoomWalls>['spans']) {
   const elements = [...levelElements(state, level.id).values()];
@@ -101,24 +104,44 @@ function mergeOutlines(level: string, content: string | null, candidates: Return
   return { result, text };
 }
 
-/** Build the selected centre-line geometry for an area run without writing the project. */
-export function centerlineRoomMeasurementGeometry(state: EditorState, levelId: string, roomIds: string[], content: string | null) {
+/** Read the same centre-line evidence the measurement run will use. */
+export function inspectRoomMeasurementEvidence(state: EditorState, levelId: string, content: string | null,
+  roomIds?: readonly string[]): RoomMeasurementEvidence[] {
   const level = state.project?.levels.find(item => item.id === levelId);
   if (!level) throw new Error(`未找到房间所属楼层 ${levelId}。`);
   const { savedById } = existingOutlines(content);
+  const rooms = new Map([...levelElements(state, levelId).values()]
+    .filter(element => element.tableName === 'space').map(element => [element.id, element.attrs.name || element.id]));
   let derived: Map<string, ReturnType<typeof deriveOutlines>[number]> | undefined;
-  const features = [...new Set(roomIds)].map(id => {
+  return [...new Set(roomIds ?? rooms.keys())].map(id => {
+    const room = { elementId: id, name: rooms.get(id) ?? id };
     const saved = savedById.get(id);
     if (saved && (saved.length !== 1 || saved[0].properties?.redundant))
-      throw new Error(`${level.name || levelId} · ${id} 的房间轮廓重复，请核对房间。`);
-    if (saved?.[0].properties?.boundary_basis === 'wall-centerline' && saved[0].geometry?.type === 'Polygon')
-      return saved[0];
+      return { ...room, status: 'unavailable', reason: '房间轮廓重复，请核对房间。' };
+    const polygon = saved?.[0].geometry?.type === 'Polygon' ? saved[0] : undefined;
+    const net = polygon?.properties?.net_area;
+    const recordedNetArea = typeof net === 'number' && Number.isFinite(net) && net > 0 ? net : undefined;
+    const recorded = { recordedNetArea, recordedOutline: polygon };
+    if (polygon?.properties?.boundary_basis === 'wall-centerline')
+      return { ...room, ...recorded, status: 'saved', feature: polygon };
     derived ??= new Map(deriveOutlines(state, level, unitsPerMetreOf(getProjectUnits(state)), spanningRoomWalls(state).spans)
       .map(entry => [entry.room.elementId, entry]));
     const entry = derived.get(id);
     if (!entry?.feature)
-      throw new Error(`${level.name || levelId} · ${entry?.room.name ?? id} 缺少有效的墙中心线轮廓。${entry?.reason ?? '请核对房间定位点和围合墙线。'}`);
-    return { ...entry.feature, properties: { ...entry.feature.properties, boundary_source: 'model-wall-graph' } };
+      return { ...room, ...recorded, status: 'unavailable',
+        reason: `缺少有效的墙中心线轮廓。${entry?.reason ?? '请核对房间定位点和围合墙线。'}` };
+    return { ...room, ...recorded, status: 'derived', feature: {
+      ...entry.feature, properties: { ...entry.feature.properties, boundary_source: 'model-wall-graph' },
+    } };
+  });
+}
+
+/** Build the selected centre-line geometry for an area run without writing the project. */
+export function centerlineRoomMeasurementGeometry(state: EditorState, levelId: string, roomIds: string[], content: string | null) {
+  const levelName = state.project?.levels.find(level => level.id === levelId)?.name || levelId;
+  const features = inspectRoomMeasurementEvidence(state, levelId, content, roomIds).map(entry => {
+    if (entry.status === 'unavailable') throw new Error(`${levelName} · ${entry.name}：${entry.reason}`);
+    return entry.feature;
   });
   return JSON.stringify({ type: 'FeatureCollection', features });
 }

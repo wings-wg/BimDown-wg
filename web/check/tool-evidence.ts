@@ -7,11 +7,17 @@ import { DOOR_WIDTH, doorUses, type DoorUse } from './door-width.js';
 
 export const TOOL_EVIDENCE_PATH = 'engineering_evidence.json';
 type Reader = Pick<DataSource, 'fetchText'>;
+export async function readEngineeringEvidenceText(ds: Reader & Pick<DataSource, 'listFiles'>) {
+  const raw = await ds.fetchText(TOOL_EVIDENCE_PATH);
+  if (raw === '' || (raw === null && (await ds.listFiles?.())?.includes(TOOL_EVIDENCE_PATH)))
+    throw new Error('工程证据文件存在但无法读取，请检查文件后再复核。');
+  return raw;
+}
 type ObjectRef = EngineeringDatum['object'];
 type Target = ScalarEvidenceSet['targets'][number];
 type Applicable = Target['applicability'][number] & { object: ObjectRef; applicability: string;
-  dwellingCountBasis?: unknown; windowKind?: unknown };
-type Fact = ToolMeasurement & { object: ObjectRef; concept: string; windowSillBasis?: unknown; boundaryRef?: unknown };
+  dwellingCountBasis?: unknown; windowKind?: unknown; roomReviewFingerprint?: unknown; windowReviewFingerprint?: unknown };
+type Fact = ToolMeasurement & { object: ObjectRef; concept: string; windowSillBasis?: unknown; boundaryRef?: unknown; windowReviewFingerprint?: unknown };
 export const objectId = ({ scope, table, id }: ObjectRef) => JSON.stringify([scope, table, id]);
 const validRef = (value: ObjectRef | undefined) => value && [value.scope, value.table, value.id].every(textPresent) &&
   !/[/\\:\0]/.test(value.scope) && !['.', '..'].includes(value.scope);
@@ -53,11 +59,12 @@ export function parseEvidence(text: string | null, projectRevision?: string) {
   const observations = new Map<string, Observation>();
   const empty = { facts, duplicate, applicability, classifications, clearHeightAreas, observations };
   if (!text) return { ...empty, spaceRelations: undefined, roomExport: undefined, stairHeadroomCoverage: undefined,
-    dwellingInventory: undefined, windowGuards: undefined, countInventories: undefined, roomPlacement: undefined };
+    dwellingInventory: undefined, windowGuards: undefined, countInventories: undefined, roomPlacement: undefined, roomClearHeightReviews: undefined };
   const value = JSON.parse(text) as { version?: number; modelRevision?: string; measurements?: Fact[];
     applicability?: Applicable[]; doorUses?: DoorUseEvidence[]; clearHeightAreas?: ClearHeightAreas[];
     spaceRelations?: unknown; observations?: unknown; roomExport?: unknown; stairHeadroomCoverage?: unknown;
-    dwellingInventory?: unknown; windowGuards?: unknown; countInventories?: Record<string, unknown>; roomPlacement?: unknown };
+    dwellingInventory?: unknown; windowGuards?: unknown; countInventories?: Record<string, unknown>; roomPlacement?: unknown;
+    roomClearHeightReviews?: unknown };
   if (value?.version !== 1 || !Array.isArray(value.measurements) || !Array.isArray(value.applicability) ||
       (value.doorUses !== undefined && !Array.isArray(value.doorUses)) ||
       (value.clearHeightAreas !== undefined && !Array.isArray(value.clearHeightAreas)) ||
@@ -119,7 +126,7 @@ export function parseEvidence(text: string | null, projectRevision?: string) {
   }
   return { ...empty, spaceRelations: value.spaceRelations, roomExport: readRoomExport(value.roomExport),
     stairHeadroomCoverage: value.stairHeadroomCoverage, dwellingInventory: value.dwellingInventory, windowGuards: value.windowGuards,
-    countInventories: value.countInventories, roomPlacement: value.roomPlacement };
+    countInventories: value.countInventories, roomPlacement: value.roomPlacement, roomClearHeightReviews: value.roomClearHeightReviews };
 }
 
 export function toolDataContract(recipe: ToolRecipe) {
@@ -161,11 +168,13 @@ export async function readScopedToolMeasurements(ds: Reader, tool: ToolEntry, ob
   });
 }
 
+export type ScopedObjectRow = { object: ObjectRef; name: string; row: Record<string, string> };
+
 export async function readScopedObjectRows(ds: Reader, levels: { id: string; name: string }[], tables: readonly string[]) {
   const sources = await Promise.all(levels.flatMap(level => tables.map(async table => ({
       level, table, text: await ds.fetchText(`${level.id}/${table}.csv`),
     }))));
-  const objects = new Map<string, { object: ObjectRef; name: string }>();
+  const objects = new Map<string, ScopedObjectRow>();
   const ambiguous = new Set<string>();
   const missingIds = new Set<string>();
   for (const { level, table, text: csv } of sources) {
@@ -178,7 +187,7 @@ export async function readScopedObjectRows(ds: Reader, levels: { id: string; nam
       const object = { scope: level.id, table, id: row.id };
       const key = objectId(object);
       if (objects.has(key)) ambiguous.add(key);
-      objects.set(key, { object, name: `${level.name} · ${row.name || row.number || row.id}` });
+      objects.set(key, { object, name: `${level.name} · ${row.name || row.number || row.id}`, row });
     }
   }
   return { sources, objects, ambiguous, missingIds };

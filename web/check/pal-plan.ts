@@ -4,7 +4,7 @@ import { sameDwellingMinimum, validDwellingMinimum } from './core/dwelling-count
 import type { DwellingMinimumRule } from './dwelling-minimum-rule.js';
 import type { ConditionalRequirementRule } from './conditional-requirement.js';
 import type { GroupedCountRule } from './grouped-count-rule.js';
-import { hasRoomPlacementConflict, roomPlacementConflict } from './room-placement.js';
+import { hasRoomPlacementConflict, roomPlacementConflict } from './room-placement-rule.js';
 
 export const HEIGHT = 'storey.architectural-height';
 export const ROOM_NET_AREA = 'space.model-recorded-net-area';

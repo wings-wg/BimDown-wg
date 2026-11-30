@@ -14,12 +14,14 @@ export const CLOUD_QA_PROVIDERS = {
 export type CloudQaProvider = keyof typeof CLOUD_QA_PROVIDERS;
 export const MAX_QUESTION_LENGTH = 1_200;
 export const MAX_EVIDENCE_ITEMS = 20;
+export type RoomEvidenceTarget = { level: string; elementId: string };
 
 export interface ModelEvidence {
   label: string;
   source: string;
   facts: Record<string, unknown>;
-  target?: { level: string; elementId: string };
+  target?: RoomEvidenceTarget;
+  roomEvidence?: boolean;
 }
 
 export interface ModelQuestion {

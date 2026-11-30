@@ -1,8 +1,8 @@
-import { parseCsv, type DataSource } from 'bimdown-editor';
+import type { DataSource } from 'bimdown-editor';
 import { runScalarRuleSet, type ScalarEvidenceSet } from './core/rule-set.js';
 import { checkClearHeight } from './core/clear-height.js';
 import { HEIGHT, ROOM_NET_AREA, type CheckItem } from './check-import.js';
-import { isStoreyPair, manualHeightMetres, storeyHeightMetres, type ModelLevel, type StoreyChoice } from './storey-height.js';
+import { isStoreyPair, manualHeightMetres, storeyHeightMetres, type StoreyChoice } from './storey-height.js';
 import { buildExportFeedback } from './export-feedback.js';
 import { objectId, parseEvidence, readScopedObjectRows, readToolEvidence, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import { DOOR_WIDTH } from './door-width.js';
@@ -15,10 +15,13 @@ import { checkStairHeadroom, readStairHeadroomInventory } from './stair-headroom
 import { checkDwellingMinimum, inspectDwellingInventory } from './dwelling-minimum.js';
 import { checkGroupedCount, inspectGroupedInventory } from './grouped-count.js';
 import { checkWindowSillProtection, readWindowGuards } from './window-sill-protection.js';
+import { checkRoomPlacement, indexRoomPlacement } from './room-placement.js';
+import { clearHeightReviewKey, clearHeightRoomFingerprint, indexClearHeightReviews, resolveClearHeightReview } from './clear-height-review.js';
+import { checkNumber, readCheckLevels, readCheckRooms } from './check-room-model.js';
+export { readCheckLevels, readCheckRooms } from './check-room-model.js';
 
 type Reader = Pick<DataSource, 'fetchText'>;
 type Target = ScalarEvidenceSet['targets'][number];
-type Geometry = { type?: unknown; geometry?: { type?: unknown; coordinates?: unknown }; properties?: Record<string, unknown> };
 export interface RoomClearHeightEntry {
   applicability: 'pending' | 'applies' | 'excluded' | 'sloped';
   minimumHeight: string;
@@ -27,57 +30,6 @@ export interface RoomClearHeightEntry {
   source: string;
 }
 export const roomCheckKey = (scope: string, id: string) => JSON.stringify([scope, id]);
-const scales = new Map([['m', 1], ['mm', 0.001], ['ft', 0.3048], ['in', 0.0254]]);
-const validScope = (value: string) => !!value && !/[/\\:\0]/.test(value) && value !== '.' && value !== '..';
-const number = (value: string | undefined) =>
-  value?.trim() && Number.isFinite(Number(value)) ? Number(value) : undefined;
-
-export async function readCheckLevels(ds: Reader) {
-  const [metadata, table] = await Promise.all([ds.fetchText('project_metadata.json'), ds.fetchText('global/level.csv')]);
-  const unit: unknown = metadata ? JSON.parse(metadata)?.units : undefined;
-  const levels: ModelLevel[] = table ? parseCsv(table.replace(/^\uFEFF/, '')).map(row => ({
-    id: row.id, name: row.name || row.number || row.id, elevation: number(row.elevation),
-    usage: row.usage || undefined, elevationBasis: row.elevation_basis || undefined,
-    elevationSource: row.elevation_source || undefined, upperLevelId: row.upper_level_id || undefined,
-  })) : [];
-  if (levels.some(level => !validScope(level.id)) || new Set(levels.map(level => level.id)).size !== levels.length)
-    throw new Error('楼层表有缺失、无效或重复的楼层 ID。');
-  return { levels, unit: typeof unit === 'string' ? unit : undefined,
-    scale: typeof unit === 'string' ? scales.get(unit) : undefined, raw: [metadata, table] };
-}
-
-async function readRooms(ds: Reader, level: ModelLevel) {
-  const path = `${level.id}/space`;
-  const raw = await Promise.all([ds.fetchText(`${path}.csv`), ds.fetchText(`${path}.geojson`)]);
-  const csv = raw[0] ? parseCsv(raw[0].replace(/^\uFEFF/, '')) : [];
-  const byId = new Map<string, { name: string; features: Geometry[] }>();
-  for (const row of csv) {
-    if (!row.id?.trim() || byId.has(row.id)) throw new Error(`${level.name}的房间表有缺失或重复的 ID。`);
-    byId.set(row.id, { name: row.name || row.id, features: [] });
-  }
-  const geojson = raw[1] ? JSON.parse(raw[1]) : undefined;
-  if (geojson && (geojson.type !== 'FeatureCollection' || !Array.isArray(geojson.features)))
-    throw new Error(`${level.name}的房间轮廓不是有效的 GeoJSON 要素集。`);
-  for (const feature of (geojson?.features ?? []) as Geometry[]) {
-    const id = feature?.properties?.id;
-    if (typeof id !== 'string' && typeof id !== 'number') continue;
-    const key = String(id);
-    if (!key.trim()) continue;
-    const room = byId.get(key) ?? { name: key, features: [] };
-    byId.set(key, room);
-    room.features.push(feature);
-  }
-  return { level, byId, csvIds: new Set(csv.map(row => row.id)), path, raw };
-}
-
-export async function readCheckRooms(ds: Reader, levels: ModelLevel[]) {
-  const data = await Promise.all(levels.map(level => readRooms(ds, level)));
-  const rooms = data.flatMap(({ level, byId }) => [...byId].map(([id, room]) => ({
-    id, scope: level.id, name: `${level.name} · ${room.name} · ${id}`,
-  })));
-  const snapshot = JSON.stringify(data.map(room => [room.level.id, room.raw]));
-  return { data, rooms, snapshot };
-}
 
 export async function runModelCheck(
   ds: Reader, items: CheckItem[], choices: ReadonlyMap<string, StoreyChoice>, reviewedLevels: Awaited<ReturnType<typeof readCheckLevels>>['raw'],
@@ -93,6 +45,7 @@ export async function runModelCheck(
   const dwellingRules = items.flatMap(item => item.dwellingMinimumRule ? [{ ...item.dwellingMinimumRule, reviewed: true }] : []);
   const groupedRules = items.flatMap(item => item.groupedCountRule ? [{ ...item.groupedCountRule, reviewed: true }] : []);
   const conditionalRules = items.flatMap(item => item.conditionalRequirementRule ? [{ ...item.conditionalRequirementRule, reviewed: true }] : []);
+  const placementRules = items.flatMap(item => item.roomPlacementRule ? [{ ...item.roomPlacementRule, reviewed: true }] : []);
   const { levels, unit, scale, raw } = await readCheckLevels(ds);
   if ((heightRules.length || clearHeightRules.length) && raw.some((text, i) => text !== reviewedLevels[i]))
     throw new Error('模型标高或单位已变化，请重新确认层高。');
@@ -102,11 +55,13 @@ export async function runModelCheck(
   const toolEvidence = toolItems.length ? await readToolEvidence(ds, levels, toolItems, raw[0], evidenceText) : undefined;
   const stairs = componentRules.length ? await readStairHeadroomInventory(ds, levels) : undefined;
   const windows = conditionalRules.length ? await readScopedObjectRows(ds, levels, ['window']) : undefined;
+  const placementRooms = placementRules.length ? await readScopedObjectRows(ds, levels, ['space']) : undefined;
   if (clearHeightRules.length && clearHeightInput && clearHeightInput.snapshot !== inventory?.snapshot)
     throw new Error('模型的房间清单或轮廓已变化，请重新核对净高证据。');
   if (heightRules.length * levels.length + (roomRules.length + clearHeightRules.length + overlapRules.length) *
       (inventory?.rooms.length ?? 0) + componentRules.length * (stairs?.objects.size ?? 0) +
-      conditionalRules.length * (windows?.objects.size ?? 0) > 20000)
+      conditionalRules.length * (windows?.objects.size ?? 0) +
+      placementRules.length * (placementRooms?.objects.size ?? 0) > 20000)
     throw new Error('条款与对象的组合超过 20,000 项，请拆分规则文件。');
   const resolvedNames = new Map<string, string>();
   const key = (object: Target['object']) => JSON.stringify([object.scope, object.table, object.id]);
@@ -166,13 +121,38 @@ export async function runModelCheck(
     try { sidecar = parseEvidence(evidenceText, projectRevision); }
     catch (error) { sidecarError = error instanceof Error ? error.message : '工程证据文件无法读取。'; }
   }
-  const clearHeightResults = clearHeightRules.map(rule => {
+  const projectHeightReviews = indexClearHeightReviews(sidecar?.roomClearHeightReviews);
+  const roomSources = new Map(inventory?.data.map(floor => [floor.level.id, floor]));
+  const roomFingerprints = new Map<string, Promise<string>>();
+  const clearHeightResults = (await Promise.all(clearHeightRules.map(async rule => {
     const base = { ruleId: rule.id, ruleVersion: rule.version, source: rule.source, modelVersion, tool: CLEAR_HEIGHT_EXECUTOR,
       clearHeight: { nominalHeight: rule.nominalHeight, minimumHeight: rule.minimumHeight, maxLowAreaFraction: rule.maxLowAreaFraction } };
     const rooms = inventory?.rooms ?? [];
     if (!rooms.length) return [{ ...base, object: null, name: undefined, status: 'indeterminate' as const, reason: '模型没有房间记录。' }];
-    return rooms.map(({ scope, id, name }) => {
-      const row = { ...base, object: { scope, table: 'space', id }, name };
+    return Promise.all(rooms.map(async ({ scope, id, name }) => {
+      const row = { ...base, object: { scope, table: 'space' as const, id }, name };
+      const reviewKey = clearHeightReviewKey(row.object, rule);
+      const resolution = await resolveClearHeightReview(projectHeightReviews, reviewKey, async () => {
+        const roomKey = roomCheckKey(scope, id);
+        if (!roomFingerprints.has(roomKey)) {
+          const floor = roomSources.get(scope)!;
+          roomFingerprints.set(roomKey, clearHeightRoomFingerprint(floor.level, unit, floor.byId.get(id)!));
+        }
+        return roomFingerprints.get(roomKey);
+      });
+      if (resolution.reason) return { ...row, status: 'indeterminate' as const, reason: resolution.reason, blocker: resolution.blocker };
+      if (resolution.status === 'verified') {
+        const saved = resolution.review;
+        const reviewed = { ...row, applicabilitySource: saved.applicabilitySource };
+        if (saved.decision !== 'applies') return { ...reviewed, status: 'not-applicable' as const,
+          reason: saved.decision === 'sloped' ? '已复核为坡屋顶卧室或起居室，需按坡屋顶条款另行核查。' : '已复核该房间不在本条范围内。' };
+        const data = saved.measurement;
+        const checked = checkClearHeight(rule, { minimumHeight: data.minimumHeightM, usableArea: data.usableAreaM2,
+          lowArea: data.lowAreaM2, belowHeight: saved.belowHeightMetres, source: data.source });
+        return { ...reviewed, status: checked.status, reason: checked.reason,
+          clearHeightEvidence: 'evidence' in checked ? { ...checked.evidence, binding: { boundaryRef: data.boundaryRef,
+            areaSource: data.source, minimum: { value: data.minimumHeightM, unit: 'm' as const, source: data.source } } } : undefined };
+      }
       const entry = clearHeightInput?.entries.get(roomCheckKey(scope, id));
       if (!entry && sidecar) {
         const key = objectId(row.object);
@@ -215,13 +195,13 @@ export async function runModelCheck(
       };
       if (!entry || entry.applicability !== 'applies')
         return { ...row, status: 'indeterminate' as const, reason: sidecarError ?? '请确认房间用途和本条适用性。' };
-      const checked = checkClearHeight(rule, { minimumHeight: number(entry.minimumHeight), usableArea: number(entry.usableArea),
-        lowArea: number(entry.lowAreas[rule.nominalHeight]), belowHeight: rule.nominalHeight, source: entry.source.trim() });
+      const checked = checkClearHeight(rule, { minimumHeight: checkNumber(entry.minimumHeight), usableArea: checkNumber(entry.usableArea),
+        lowArea: checkNumber(entry.lowAreas[rule.nominalHeight]), belowHeight: rule.nominalHeight, source: entry.source.trim() });
       const { status, reason } = checked;
       return { ...row, status, reason,
         clearHeightEvidence: 'evidence' in checked ? { ...checked.evidence, binding: undefined } : undefined };
-    });
-  }).flat();
+    }));
+  }))).flat();
   const scalarResults = result.results.map(row => ({
     ...row, name: row.object ? resolvedNames.get(key(row.object)) : undefined,
   }));
@@ -268,14 +248,17 @@ export async function runModelCheck(
   const groupedResults = groupedRules.map(rule =>
     checkGroupedCount(rule, projectId, groupedInspections.get(rule.profile)!, modelVersion, sidecar, sidecarError));
   const guards = windows && readWindowGuards(sidecar?.windowGuards);
-  const conditionalResults = windows && guards ? conditionalRules.flatMap(rule =>
-    checkWindowSillProtection(rule, windows, guards, modelVersion, sidecar, sidecarError)) : [];
+  const conditionalResults = windows && guards ? (await Promise.all(conditionalRules.map(rule =>
+    checkWindowSillProtection(rule, windows, guards, modelVersion, levelIndex, sidecar, sidecarError)))).flat() : [];
+  const placement = placementRooms && indexRoomPlacement(sidecar?.roomPlacement);
+  const placementResults = placementRooms && placement ? (await Promise.all(placementRules.map(rule =>
+    checkRoomPlacement(rule, placementRooms, levelIndex, modelVersion, sidecar, sidecarError, placement)))).flat() : [];
   const roomOutlines = new Set(inventory?.data.flatMap(({ level, byId }) =>
     [...byId].filter(([, room]) => room.features.length === 1 && room.features[0].geometry?.type === 'Polygon' &&
       room.features[0].properties?.redundant !== true)
       .map(([id]) => objectId({ scope: level.id, table: 'space', id }))));
   const results = diagnosePalResults(items, [...scalarResults, ...clearHeightResults, ...toolResults, ...overlapResults,
-    ...componentResults, ...dwellingResults, ...groupedResults, ...conditionalResults], {
+    ...componentResults, ...dwellingResults, ...groupedResults, ...conditionalResults, ...placementResults], {
     levels, scale, evidence: sidecar, evidenceError: sidecarError, roomOutlines, manualRoomEntries: clearHeightInput?.entries,
   });
   const observedByTable: Record<string, number> = Object.create(null);
@@ -287,7 +270,7 @@ export async function runModelCheck(
   function tableEvidence(table: string) {
     if (!tableHashes.has(table)) {
       const tableInput = table === 'level' ? null : table === 'space/geometry' ? inventory?.snapshot : table === 'stair/components' ? stairs?.snapshot
-        : table === 'window/sill' ? windows?.sources
+        : table === 'window/sill' ? windows?.sources : table === 'space/placement' ? placementRooms?.sources
         : toolEvidence?.sources.filter(source => source.table === table)
           .map(source => [source.level.id, source.text]);
       tableHashes.set(table, table === 'project' ? fingerprint(projectId ?? null)
@@ -305,7 +288,8 @@ export async function runModelCheck(
   const noReview = fingerprint(null);
   const clauseTrace = await Promise.all(items.map(async item => {
     const ran = executed.has(item.id);
-    const table = item.conditionalRequirementRule ? 'window/sill' : item.componentMinimumRule ? 'stair/components'
+    const table = item.roomPlacementRule ? 'space/placement'
+      : item.conditionalRequirementRule ? 'window/sill' : item.componentMinimumRule ? 'stair/components'
       : item.libraryTool ? item.rule?.targetTable ?? 'door'
       : item.clearHeightRule || item.overlapRule || item.rule?.concept === ROOM_NET_AREA ? 'space/geometry'
       : item.dwellingMinimumRule || item.groupedCountRule ? 'project' : 'level';
@@ -326,6 +310,7 @@ export async function runModelCheck(
     confirmedMeasurements: [...(sidecar?.facts.values() ?? [])].reduce((sum, facts) => sum + [...facts.values()]
       .filter(fact => fact.confirmed && !sidecar?.duplicate.has(JSON.stringify([objectId(fact.object), fact.concept]))).length, 0),
     applicabilityRecords: sidecar?.applicability.size ?? 0,
+    savedClearHeightReviews: projectHeightReviews.invalid ? 0 : projectHeightReviews.entries.size - projectHeightReviews.duplicates.size,
     roomExport: sidecar?.roomExport,
     dwellingInventory: dwellingInventory?.inventory,
   }, exportFeedback: buildExportFeedback(items, results),

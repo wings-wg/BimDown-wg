@@ -9,7 +9,7 @@ import { validateComponentMinimum, type ComponentMinimumRule } from './component
 import { validateDwellingMinimumRule, type DwellingMinimumRule } from './dwelling-minimum-rule.js';
 import { validateConditionalRequirement, type ConditionalRequirementRule } from './conditional-requirement.js';
 import { groupedCountProfiles, validateGroupedCountRule, type GroupedCountRule } from './grouped-count-rule.js';
-import { hasRoomPlacementConflict, roomPlacementConflict, validateRoomPlacementRule, type RoomPlacementRule } from './room-placement.js';
+import { hasRoomPlacementConflict, roomPlacementConflict, validateRoomPlacementRule, type RoomPlacementRule } from './room-placement-rule.js';
 
 export { HEIGHT, ROOM_NET_AREA } from './pal-plan.js';
 type Rule = ScalarRuleSet['rules'][number];

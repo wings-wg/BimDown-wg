@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useDataSource, useEditorDispatch, useEditorState, useSelectionState } from 'bimdown-editor';
-import { collectModelEvidence, collectToolMeasurements } from './model-qa-evidence.js';
+import { collectModelEvidence, collectRoomClearHeightReviewEvidence, collectToolMeasurements, isRoomClearHeightReviewQuestion } from './model-qa-evidence.js';
 import { ModelQuestionSettings } from './ModelQuestionSettings.tsx';
-import { MAX_QUESTION_LENGTH, MODEL_QA_PATH, MODEL_QA_SESSION_HEADER, type ModelEvidence, type ModelQaConnection, type ModelQaInfo } from './model-qa-types.js';
+import { MAX_QUESTION_LENGTH, MODEL_QA_PATH, MODEL_QA_SESSION_HEADER, type ModelEvidence, type ModelQaConnection, type ModelQaInfo,
+  type RoomEvidenceTarget } from './model-qa-types.js';
 import type { calculateProjectAreasFromText } from './core/project-input.js';
 import { TOOL_PROFILES } from '../check/core/tool-recipes.js';
 import { MAX_CLAUSE_TEXT_LENGTH } from '../check/check-import.js';
@@ -37,11 +38,12 @@ function formatFact(value: unknown): string {
   return String(value);
 }
 
-export function ModelQuestionPanel({ report, areaDraft, onConnectionChange, openCheck, openPanel, runWorkspaceCommand, toolDrafted, openDevelopment }: {
+export function ModelQuestionPanel({ report, areaDraft, onConnectionChange, openCheck, openRoomCheck, openPanel, runWorkspaceCommand, toolDrafted, openDevelopment }: {
   report?: ReturnType<typeof calculateProjectAreasFromText>;
   areaDraft: string;
   onConnectionChange?: (connection: ModelQaConnection) => void;
   openCheck: (text?: string) => void;
+  openRoomCheck: (room: RoomEvidenceTarget) => void;
   openPanel: (panel: WorkspacePanel) => void;
   runWorkspaceCommand: (request: WorkspaceCommandRequest) => void;
   toolDrafted: () => void;
@@ -229,6 +231,10 @@ export function ModelQuestionPanel({ report, areaDraft, onConnectionChange, open
       let compilation: Awaited<ReturnType<typeof compilePalIntent>> | undefined;
       const local = localEditorIntent(prompt);
       const localDraft = localDevelopmentDraft(prompt);
+      if (!local && !localDraft && isRoomClearHeightReviewQuestion(prompt)) {
+        result.evidence = await collectRoomClearHeightReviewEvidence(state, selectedIds, ds, prompt, previousQuestion);
+        return;
+      }
       if (localDraft) {
         result.plan = { action: 'development.draft', task: localDraft };
         if (provider) {
@@ -319,7 +325,7 @@ export function ModelQuestionPanel({ report, areaDraft, onConnectionChange, open
         {turn.error && <p role="alert" className="model-qa-error">{turn.error}</p>}
         {turn.operation && <p role="status">{turn.operation}</p>}
         {turn.plan?.action === 'editor.help' && <ul className="model-qa-commands">
-          {editorCommandExamples.map(example => <li key={example}>
+          {[...editorCommandExamples, '查看所选房间的净高复核'].map(example => <li key={example}>
             <button type="button" onClick={() => setQuestion(example)}>{example}</button>
           </li>)}
         </ul>}
@@ -350,11 +356,17 @@ export function ModelQuestionPanel({ report, areaDraft, onConnectionChange, open
               <div className="model-qa-source-heading">
                 <strong>[E{index + 1}] {evidence.label}</strong>
                 {evidence.target && <button type="button" onClick={() => locate(evidence.target!)}>定位</button>}
+                {evidence.target && evidence.roomEvidence && <button type="button" onClick={() => openRoomCheck(evidence.target!)}>打开净高复核</button>}
               </div>
               <small>{evidence.source}</small>
               <dl>
                 {Object.entries(evidence.facts).filter(([, value]) => value !== undefined).map(([key, value]) =>
-                  <div key={key}><dt>{key}</dt><dd>{formatFact(value)}</dd></div>)}
+                  key === '项目净高复核记录' && Array.isArray(value) ?
+                    <div key={key} className="model-qa-review-facts"><dt>{key}</dt><dd>
+                      {value.map((record, index) => <dl key={index}>
+                        {Object.entries(record).map(([field, fact]) => <div key={field}><dt>{field}</dt><dd>{formatFact(fact)}</dd></div>)}
+                      </dl>)}
+                    </dd></div> : <div key={key}><dt>{key}</dt><dd>{formatFact(value)}</dd></div>)}
               </dl>
             </li>)}
           </ol>

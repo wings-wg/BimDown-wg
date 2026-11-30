@@ -209,7 +209,7 @@ describe('offline BIMDown PAL benchmark', () => {
     });
     expect(statuses(report, 'JT-02')).toMatchObject({ 'lv-1/r-1': 'pass', 'lv-1/r-2': 'fail', 'lv-2/r-1': 'not-applicable' });
     expect(report.results.find(row => row.ruleId === 'JT-02' && row.status === 'pass')).toMatchObject({
-      tool: 'clear-height-with-local-exception@2',
+      tool: 'clear-height-with-local-exception@3',
       clearHeightEvidence: { minimumHeight: 2.2, usableArea: 12, lowArea: 4, belowHeight: 2.6, binding: {
         boundaryRef: '合成边界:lv-1/r-1', areaSource: '合成净高面积分析',
         minimum: { value: 2200, unit: 'mm', source: '合成算例，经构造验证' },

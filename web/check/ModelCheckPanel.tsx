@@ -3,11 +3,13 @@ import { unitRoomView, useDataSource, useEditorDispatch, useEditorState, ZOOM_TO
 import { HEIGHT, MAX_CLAUSE_TEXT_LENGTH, ROOM_NET_AREA, bindLocalStoreyHeight, bindPalPlan, importJsonRules,
   importSheetRules, importTextRule, type CheckItem } from './check-import.js';
 import { PAL_BATCH_SIZE } from './pal-plan.js';
-import { MODEL_PAL_LIBRARY_PATH, type ModelQaConnection } from '../area/model-qa-types.js';
+import { MODEL_PAL_LIBRARY_PATH, type ModelQaConnection, type RoomEvidenceTarget } from '../area/model-qa-types.js';
 import { compilePalClauses } from '../area/pal-client.js';
 import { readCheckLevels, readCheckRooms, runModelCheck, type RoomClearHeightEntry } from './check-model.js';
 import { isRoofDatum, isStoreyPair, storeyHeightMetres, suggestStoreyChoices, type StoreyChoice } from './storey-height.js';
 import { RoomClearHeightFields } from './RoomClearHeightFields.tsx';
+import { RoomPlacementFields } from './RoomPlacementFields.tsx';
+import { WindowSillReviewFields } from './WindowSillReviewFields.tsx';
 import { ModelCheckLibrary } from './ModelCheckLibrary.tsx';
 import { TOOL_PROFILES, type ToolEntry } from './core/tool-recipes.js';
 import { doorUses, type DoorUse } from './door-width.js';
@@ -19,6 +21,7 @@ import { compareModelCheckReports, readComparisonBaseline, type ComparisonBaseli
 import { checkRule, type CheckRunFingerprint } from './check-run-fingerprint.js';
 import { stairHeadroomBranches } from './component-minimum.js';
 import { sillBases, windowKinds } from './window-sill-protection.js';
+import { roomPositions, roomUses } from './room-placement.js';
 import type { WorkspaceCommandRequest } from '../area/editor-commands.js';
 import { groupedCountProfiles } from './grouped-count-rule.js';
 import './model-check.css';
@@ -54,10 +57,11 @@ function saveJson(value: unknown, fileName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function ModelCheckPanel({ open, close, connection, libraryRevision, textDraft, setTextDraft, command }: {
+export function ModelCheckPanel({ open, close, connection, libraryRevision, textDraft, setTextDraft, command, roomTarget }: {
   open: boolean; close: () => void; connection?: ModelQaConnection;
   libraryRevision: number; textDraft: string; setTextDraft: (value: string) => void;
   command?: WorkspaceCommandRequest;
+  roomTarget?: RoomEvidenceTarget;
 }) {
   const ds = useDataSource();
   const state = useEditorState();
@@ -100,16 +104,18 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
   const activeItems = input?.items.map(item => excludedRules.has(item.id)
     ? { ...item, rule: undefined, clearHeightRule: undefined, doorWidthRule: undefined, overlapRule: undefined,
       componentMinimumRule: undefined, dwellingMinimumRule: undefined, conditionalRequirementRule: undefined, groupedCountRule: undefined,
+      roomPlacementRule: undefined,
       libraryTool: undefined, reason: '本次未审核放行。' } : item) ?? [];
   const hasHeight = activeItems.some(item => item.rule?.concept === HEIGHT);
   const hasRoomArea = activeItems.some(item => item.rule?.concept === ROOM_NET_AREA);
-  const clearHeightThresholds = [...new Set(activeItems.flatMap(item => item.clearHeightRule ? [item.clearHeightRule.nominalHeight] : []))];
-  const hasClearHeight = clearHeightThresholds.length > 0;
+  const clearHeightRules = activeItems.flatMap(item => item.clearHeightRule ? [item.clearHeightRule] : []);
+  const hasClearHeight = clearHeightRules.length > 0;
   const hasLibraryRules = activeItems.some(item => item.libraryTool && (item.rule || item.doorWidthRule));
   const hasOverlap = activeItems.some(item => item.overlapRule);
   const hasComponentMinimum = activeItems.some(item => item.componentMinimumRule);
   const hasDwellingMinimum = activeItems.some(item => item.dwellingMinimumRule);
-  const hasWindowProtection = activeItems.some(item => item.conditionalRequirementRule);
+  const windowRules = activeItems.flatMap(item => item.conditionalRequirementRule ? [item.conditionalRequirementRule] : []);
+  const hasWindowProtection = windowRules.length > 0;
   const needsReview = activeItems.some(checkRule);
 
   useEffect(() => {
@@ -529,6 +535,10 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
 
   return <aside className="area-panel model-check-panel" id="model-check-panel" aria-labelledby="model-check-title" hidden={!open}>
     <div className="model-check-head"><h2 id="model-check-title">模型核查</h2><button type="button" onClick={close}>关闭</button></div>
+    {roomTarget && !hasClearHeight && <p role="status">
+      已指定房间 {levels.find(level => level.id === roomTarget.level)?.name ?? roomTarget.level} · {roomTarget.elementId}。
+      导入并启用 JT-02 净高规则后可继续复核。
+    </p>}
     <ModelCheckLibrary tools={library} disabled={!!compileProgress || busy || importingCandidates} approve={approveTool} />
     {input?.items.some(item => item.clause) && <details>
       <summary>导入 Codex 候选包</summary>
@@ -599,7 +609,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
       {ready.length > 0 && <details open>
         <summary>可执行条款与审核</summary>
         <ul className="model-check-list">{ready.map(({ id, title, source, rule, clearHeightRule, doorWidthRule, overlapRule,
-          componentMinimumRule, dwellingMinimumRule, conditionalRequirementRule, groupedCountRule, plan, libraryTool, compiledLocally }) =>
+          componentMinimumRule, dwellingMinimumRule, conditionalRequirementRule, groupedCountRule, roomPlacementRule, plan, libraryTool, compiledLocally }) =>
           <li key={id}><strong>{id} · {title}</strong>
             {compiledLocally && <small>限值从原表本地解析 · 确认建筑标高及适用楼层后执行</small>}
             {rule && <small>{libraryTool ? TOOL_PROFILES[libraryTool.recipe.concept].title
@@ -619,6 +629,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
               ? `每个设电梯的住宅单元至少 ${groupedCountRule.minimum} 台满足担架电梯条件`
               : '全部固定车位须具备已复核的充电设施或安装预留条件'}</small>}
             {conditionalRequirementRule && <small>外窗窗台净高低于 {conditionalRequirementRule.sillThreshold} m 时须设防护</small>}
+            {roomPlacementRule && <small>分别核查地下室禁设用途和半地下室布置及措施</small>}
             {plan && ('quote' in plan || 'quotes' in plan) &&
               <small>原文限值：{'quote' in plan ? plan.quote : Object.values(plan.quotes).join('、')}</small>}
             <small>{source.locator} · {source.text}</small>
@@ -681,9 +692,24 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
           </div>;
         })}
       </fieldset>}
-      {hasClearHeight && <RoomClearHeightFields rooms={roomInventory?.rooms} thresholds={clearHeightThresholds}
+      {hasClearHeight && <RoomClearHeightFields inventory={roomInventory} rules={clearHeightRules} roomTarget={roomTarget}
+        currentLevel={state.currentLevel} levelData={levelData} revision={revision} locate={locate} busy={busy}
+        onSaved={() => {
+          if (originalSource.current !== ds) return;
+          setReviewed(false);
+          invalidateReport();
+        }}
         entries={clearHeightEntries} edit={(key, entry) => {
           setClearHeightEntries(previous => new Map(previous).set(key, entry));
+          setReviewed(false);
+          invalidateReport();
+        }} />}
+      {activeItems.flatMap(item => item.roomPlacementRule ? [<RoomPlacementFields key={item.id} ds={ds}
+        levelData={levelData} revision={revision} currentLevel={state.currentLevel} rule={item.roomPlacementRule}
+        busy={busy} locate={locate} onSaved={invalidateReport} />] : [])}
+      {hasWindowProtection && <WindowSillReviewFields levelData={levelData} currentLevel={state.currentLevel} rules={windowRules}
+        busy={busy} locate={locate} onSaved={() => {
+          if (originalSource.current !== ds) return;
           setReviewed(false);
           invalidateReport();
         }} />}
@@ -742,6 +768,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
         {report.evidenceInventory.status === 'loaded' ? <p>
           {Object.entries(observationTables).map(([table, label]) => `${label} ${report.evidenceInventory.observedByTable[table] ?? 0} 条观测`).join(' · ')}
           。已确认量测 {report.evidenceInventory.confirmedMeasurements} 条，规则适用性记录 {report.evidenceInventory.applicabilityRecords} 条。
+          {!!report.evidenceInventory.savedClearHeightReviews && `已保存的房间净高复核 ${report.evidenceInventory.savedClearHeightReviews} 条。`}
         </p> : <p>{report.evidenceInventory.error ?? '项目缺少 engineering_evidence.json。'}</p>}
         {report.evidenceInventory.roomExport && <p>
           {roomExportLabels[report.evidenceInventory.roomExport.status]}。宿主房间 {report.evidenceInventory.roomExport.hostRooms}，
@@ -798,6 +825,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
             const dwellingCount = 'dwellingCount' in row ? row.dwellingCount : undefined;
             const groupedCount = 'groupedCount' in row ? row.groupedCount : undefined;
             const windowProtection = 'windowProtection' in row ? row.windowProtection : undefined;
+            const roomPlacement = 'roomPlacement' in row ? row.roomPlacement : undefined;
             const evidenceFiles = row.object && status === 'indeterminate'
               ? report.exportFeedback.find(item => item.ruleId === row.ruleId)?.files.map(path => path.replace('<楼层>', row.object!.scope))
               : undefined;
@@ -835,6 +863,14 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
                   : ' 防护状态待复核' : ' 未触发防护要求'}
                 {windowProtection.guard && ` · ${windowProtection.guard.source}`}
               </small>}
+              {roomPlacement && <small>{roomUses[roomPlacement.use]} · {roomPositions[roomPlacement.position]} · {roomPlacement.source}</small>}
+              {roomPlacement?.conditions && <details>
+                <summary>半地下室复核明细</summary>
+                {roomPlacement.conditions.map(condition => <small key={condition.key}>
+                  {condition.label} · {condition.provided === null ? '待复核' : condition.provided ? '已确认满足' : '已确认未满足'}
+                  {condition.source && ` · ${condition.source}`}
+                </small>)}
+              </details>}
               {'reason' in row && row.reason && <small>{row.reason}</small>}
               {row.diagnosis && <small>{row.diagnosis.blockers.map(kind => blockerLabels[kind]).join('、')}</small>}
               {!!evidenceFiles?.length && <small>补证据文件 {evidenceFiles.join('、')}</small>}

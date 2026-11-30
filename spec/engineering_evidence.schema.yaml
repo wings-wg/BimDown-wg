@@ -26,6 +26,7 @@ fields:
       confirmed: "boolean"
       measurementGroup: "same point and vertical datum for operands of a difference, or same reviewed portion for paired window evidence"
       windowSillBasis: "finished-floor or walkable-surface, required for concept window.sill-clear-height"
+      windowReviewFingerprint: "optional SHA-256 binding a web sill review to the level ID, name, elevation and window CSV row"
       boundaryRef: "reviewed usable-floor boundary reference required on space.finished-minimum-clear-height when combined with clearHeightAreas"
   - name: sourceRevision
     type: object
@@ -89,7 +90,9 @@ fields:
       applicability: "exact applicability text of the reviewed rule"
       decision: "applies or does-not-apply"
       source: "reason and source for the explicit decision"
+      roomReviewFingerprint: "optional ZT-02 SHA-256 of the reviewed level ID, name, elevation and room CSV row"
       windowKind: "ordinary, full-height, or bay, required for applies on window-sill-protection"
+      windowReviewFingerprint: "optional SHA-256 binding a web window applicability review to the level ID, name, elevation and window CSV row"
       dwellingCountBasis:
         required: "for applies on a project-level dwelling-count-minimum rule"
         source: "reviewed applicable regulation or approved project requirement, including local requirements where applicable"
@@ -159,6 +162,20 @@ fields:
               confirmed: "true when all applicable engineering checks and their source have been reviewed"
               source: "reviewed measurements or engineering assessment reference"
               checks: "named boolean results for the selected profile, or null for unresolved checks"
+  - name: roomPlacement
+    type: array
+    required: false
+    description: Reviewed residential room use and location for GB 55038-2025 clause 4.1.3.
+    items:
+      object: { scope: "level directory", table: "space", id: "room ID in space.csv" }
+      use: "bedroom, living, kitchen or other"
+      position: "above-grade, basement or semi-basement, based on reviewed section and site grading"
+      source: "reviewed plan, section and designed outdoor ground reference"
+      confirmed: "boolean"
+      roomReviewFingerprint: "optional SHA-256 of the reviewed level ID, name, elevation and room CSV row"
+      provisions:
+        keys: "layout, ventilation, moistureProtection, drainage, safetyProtection"
+        fields: "Each entry has boolean provided, boolean confirmed, and source text. Required for a pass on the semi-basement branch."
   - name: windowGuards
     type: array
     required: false
@@ -174,6 +191,7 @@ fields:
       location: "same reference as the sill measurementGroup"
       source: "reviewed detail, analysis or inspection source"
       confirmed: "boolean"
+      windowReviewFingerprint: "optional SHA-256 binding a web guard review to the level ID, name, elevation and window CSV row"
   - name: doorUses
     type: array
     required: false
@@ -203,6 +221,29 @@ fields:
       coversServices: "boolean, confirms coverage of applicable ducts and other services"
       source: "reviewed analysis or drawing identifying the scope and limiting obstructions"
       confirmed: "boolean"
+  - name: roomClearHeightReviews
+    type: array
+    required: false
+    description: >
+      Saved room-by-room reviews of a clear-height-with-local-exception rule. One entry per scoped room,
+      rule ID, rule version, applicability text and nominal limit. A valid matching review supplies the
+      evidence for that rule execution. The standalone measurements and clearHeightAreas records remain available.
+    items:
+      object: { scope: "level directory", table: "space", id: "room-table object ID" }
+      ruleId: "reviewed rule identifier"
+      ruleVersion: "reviewed rule version"
+      applicability: "exact applicability text of the reviewed rule"
+      belowHeightMetres: "nominal limit for the strictly lower area, in m"
+      decision: "applies, excluded or sloped"
+      applicabilitySource: "reviewed use or exclusion basis"
+      roomFingerprint: "SHA-256 of the canonical level ID, name, elevation, model unit, room CSV row and associated GeoJSON features"
+      measurement:
+        required: "when decision is applies"
+        minimumHeightM: "reviewed minimum height from finished floor to limiting surface in m"
+        usableAreaM2: "reviewed usable area in m²"
+        lowAreaM2: "reviewed area strictly below belowHeightMetres in m²"
+        boundaryRef: "one reviewed usable-floor boundary reference shared by the height and both areas"
+        source: "reviewed plan, section, analysis or field measurement source"
   - name: clearHeightAreas
     type: array
     required: false

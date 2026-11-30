@@ -1,20 +1,17 @@
 import { describeRoomBoundaries, type DataSource, type EditorState } from 'bimdown-editor';
-import { polygonArea } from './core/index.js';
 import type { calculateProjectAreasFromText } from './core/project-input.js';
 import { AREA_CONFIG_PATH, parseProjectAreaConfig } from './project-area-storage.js';
 import { MAX_EVIDENCE_ITEMS, type ModelEvidence } from './model-qa-types.js';
 import type { QueryScope } from './pal-intent.js';
 import { parseToolRecipe, TOOL_PROFILES, toolId, type ToolEntry } from '../check/core/tool-recipes.js';
 import { readScopedToolMeasurements, toolDataContract, TOOL_EVIDENCE_PATH } from '../check/tool-evidence.js';
+import { readCheckLevels, readCheckRoomFloor } from '../check/check-room-model.js';
+import { clearHeightRoomFingerprint, readClearHeightReviews, resolveClearHeightReview, type SavedClearHeightReview } from '../check/clear-height-review.js';
+import { inspectRoomAreas, readRoomAreaFiles, type RoomArea } from './room-area-evidence.js';
 
 type AreaReport = Pick<ReturnType<typeof calculateProjectAreasFromText>, 'units' | 'ruleSource'>;
 type Level = NonNullable<EditorState['project']>['levels'][number];
 type ObjectRow = { level: string; table: string; id: string; attrs: Record<string, string> };
-type Outline = {
-  properties?: { id?: string | number; redundant?: boolean; net_area?: number };
-  geometry?: { type?: string; coordinates?: number[][][] };
-};
-
 const unitsInMetres = new Map(Object.entries({ m: 1, mm: 0.001, ft: 0.3048, in: 0.0254 }));
 const objectFields = ['name', 'number', 'material', 'function', 'type_id', 'width', 'height', 'thickness',
   'host_id', 'position', 'base_level_id', 'top_level_id', 'base_offset', 'top_offset', 'operation', 'system_type'];
@@ -110,23 +107,6 @@ async function readJson(ds: DataSource, path: string) {
   }
 }
 
-function outlineFacts(outlines: readonly Outline[], id: string, scale: number | undefined) {
-  const [outline, duplicate] = outlines.filter(item => String(item?.properties?.id) === id);
-  if (duplicate || outline?.properties?.redundant || outline?.geometry?.type !== 'Polygon' ||
-      !outline.geometry.coordinates) return { 测算轮廓: '缺少唯一有效的房间多边形' };
-  if (scale === undefined) return { 测算轮廓: '已记录，项目坐标单位待核对' };
-  try {
-    const area = polygonArea(outline.geometry.coordinates.map(ring => ring.map(([x, y]) => [x * scale, y * scale])));
-    const net = outline.properties?.net_area;
-    return {
-      测算轮廓: '已记录', 轮廓面积m2: fixed(area),
-      ...(typeof net === 'number' && Number.isFinite(net) && net > 0 && { 墙面净面积m2: fixed(net * scale ** 2) }),
-    };
-  } catch {
-    return { 测算轮廓: '多边形无效' };
-  }
-}
-
 /** Only local, scoped facts and deterministic measurements are collected for each question. */
 export async function collectModelEvidence(
   state: EditorState, selected: ReadonlySet<string>, ds: DataSource, question: string,
@@ -178,10 +158,14 @@ export async function collectModelEvidence(
     if (saved) config = parseProjectAreaConfig(saved);
   } catch { /* Other model facts remain useful when the area configuration is invalid. */ }
   const roomLevels = new Set(objects.filter(row => row.table === 'space').map(row => row.level));
-  const outlines = new Map<string, readonly Outline[]>(await Promise.all([...roomLevels].map(async level => {
-    if (!level || /[\\/:]/.test(level) || level === '.' || level === '..') return [level, []] as const;
-    const file = await readJson(ds, `${level}/space.geojson`);
-    return [level, Array.isArray(file?.features) ? file.features as Outline[] : []] as const;
+  const areaByLevel = new Map<string, { rooms?: ReadonlyMap<string, RoomArea>; error?: string }>(await Promise.all([...roomLevels].map(async level => {
+    try {
+      const files = await readRoomAreaFiles(ds, level);
+      const ids = objects.filter(row => row.table === 'space' && row.level === level).map(row => row.id);
+      return [level, { rooms: new Map(inspectRoomAreas(state, level, files, ids).map(room => [room.elementId, room])) }] as const;
+    } catch (reason) {
+      return [level, { error: reason instanceof Error ? reason.message : '读取房间面积证据失败。' }] as const;
+    }
   })));
   const boundaries = new Map(scale === undefined ? [] : [...roomLevels].map(level => [level, describeRoomBoundaries(state, level,
     objects.filter(row => row.table === 'space' && row.level === level).map(row => row.id))]));
@@ -198,13 +182,21 @@ export async function collectModelEvidence(
     const item = candidates.length === 1 ? candidates[0] : undefined;
     const node = config?.nodes.find(entry => entry.id === item?.owner);
     const group = node?.type === 'pool' ? config?.groups.find(entry => entry.pool === node.id) : undefined;
-    const area = outlineFacts(outlines.get(row.level) ?? [], row.id, scale);
+    const floorArea = areaByLevel.get(row.level);
+    const area = floorArea?.rooms?.get(row.id);
+    const areaFacts = area && area.status !== 'unavailable'
+      ? { 墙中心线面积m2: fixed(area.areaM2), 墙中心线来源: area.status === 'saved' ? `${row.level}/space.geojson` : '当前墙线推导' }
+      : { 测算轮廓: area?.status === 'unavailable' ? area.reason : floorArea?.error ?? '缺少有效的房间墙中心线轮廓',
+        BIMDown导出建议: `核对 ${row.level} 的房间定位点、围合墙线和已有轮廓。` };
     evidence.push({
-      label: `${text(row.attrs.name) || row.id} · 测算与轮廓`, target,
+      label: `${text(row.attrs.name) || row.id} · 测算与轮廓`, target, roomEvidence: true,
       source: `${row.level}/space.geojson · 墙体图层 · project-config.json`,
       facts: {
-        ...area, 平面墙线证据: boundaries.get(row.level)?.get(row.id),
-        ...(!('轮廓面积m2' in area) && { BIMDown导出建议: `补充 ${row.level}/space.geojson 的有效轮廓与洞口，保持房间 ID 和模型坐标单位一致。` }),
+        ...areaFacts,
+        ...(area?.netM2 !== undefined && { 模型记载净面积m2: fixed(area.netM2) }),
+        ...(area?.originalOutline && { 模型既有轮廓面积m2: fixed(area.originalOutline.areaM2),
+          既有轮廓口径: area.originalOutline.basis ?? '未声明' }),
+        平面墙线证据: boundaries.get(row.level)?.get(row.id),
         ...(item && { 配置归属: text(item.owner), 配置计入系数: item.factor }),
         ...(group && Array.isArray(group.recipients) && {
           配置分摊方式: group.method, 配置接收户: group.recipients.slice(0, 12).map(r => text(r?.id)),
@@ -232,4 +224,78 @@ export async function collectModelEvidence(
       facts: { 诊断: '可读取楼层标高、二维轮廓及可核实的墙体高度；本次查询未测量完成面至上方障碍的净高，也未核实顶盖和全高围护。' } });
   }
   return evidence.slice(0, MAX_EVIDENCE_ITEMS);
+}
+
+export function isRoomClearHeightReviewQuestion(question: string) {
+  return (/净高复核/.test(question) || /\bJT-02\b/i.test(question) && /复核|记录|证据/.test(question)) &&
+    /查询|查看|查阅|已保存|记录|证据|依据/.test(question);
+}
+
+/** Read the saved review contract locally for an explicitly scoped room. */
+export async function collectRoomClearHeightReviewEvidence(state: EditorState, selected: ReadonlySet<string>, ds: DataSource,
+  question: string, previousQuestion?: string): Promise<ModelEvidence[]> {
+  const labels = { applies: '适用', excluded: '不适用', sloped: '坡屋顶 · 另行核查' } as const;
+  const diagnostic = (reason: string): ModelEvidence[] => [{ label: '房间净高复核', source: TOOL_EVIDENCE_PATH, facts: { 诊断: reason } }];
+  const query = [question, previousQuestion].filter(Boolean).join(' ');
+  const useSelection = /所选|选中/.test(question);
+  const named = state.project?.levels.filter(level => levelMatches(query, level)) ?? [];
+  if ((!useSelection && named.length > 4) || (useSelection && selected.size > 8))
+    return diagnostic('请将查询缩小到四层以内或选中不超过八间房。');
+  const candidates = useSelection ? selectedRows(state, selected) :
+    (named.length ? named.map(level => level.id) : [state.currentLevel]).flatMap(level => recordsAt(state, level))
+      .filter(row => matchesObject(query, row));
+  const targets = candidates.filter(row => row.table === 'space');
+  if (targets.length > 8) return diagnostic('匹配到超过八间房，请缩小楼层或房间编号范围。');
+  if (!targets.length) return diagnostic('请指定房间的楼层和编号，或选中房间后查询。');
+  const card = (row: ObjectRow, facts: ModelEvidence['facts']): ModelEvidence => ({
+    label: `${text(row.attrs.name) || row.id} · ${keyOf(row)} · 净高复核`, source: TOOL_EVIDENCE_PATH,
+    target: { level: row.level, elementId: row.id }, roomEvidence: true, facts,
+  });
+  try {
+    const levelData = await readCheckLevels(ds);
+    const modelRevision: unknown = levelData.raw[0] && JSON.parse(levelData.raw[0])?.engineering_revision;
+    if (typeof modelRevision !== 'string' || !modelRevision.trim())
+      return targets.map(row => card(row, { 诊断: '项目缺少工程版本标识。' }));
+    const index = await readClearHeightReviews(ds, modelRevision);
+    const requestedRule = /\bJT-02\b/i.test(query) ? 'JT-02' : undefined;
+    const requested = new Map<string, [string, SavedClearHeightReview][]>(targets.map(row => [keyOf(row), []]));
+    for (const [key, review] of index.entries) {
+      if (!requestedRule || review.ruleId === requestedRule)
+        requested.get(`${review.object.scope}/space/${review.object.id}`)?.push([key, review]);
+    }
+    const floorData = new Map(levelData.levels.filter(level => targets.some(row => row.level === level.id))
+      .map(level => [level.id, level]));
+    const floors = new Map<string, ReturnType<typeof readCheckRoomFloor>>();
+    return await Promise.all(targets.map(async row => {
+      const matches = requested.get(keyOf(row)) ?? [];
+      if (!matches.length) return card(row, { 诊断: '当前项目未保存该房间的净高复核。' });
+      const level = floorData.get(row.level);
+      if (!level) return card(row, { 诊断: '当前楼层表无法定位该房间的楼层。' });
+      try {
+        const compute = async () => {
+          if (!floors.has(row.level)) floors.set(row.level, readCheckRoomFloor(ds, level));
+          const floor = await floors.get(row.level);
+          const room = floor?.byId.get(row.id);
+          return room && clearHeightRoomFingerprint(level, levelData.unit, room);
+        };
+        let digest: ReturnType<typeof compute> | undefined;
+        const records = await Promise.all(matches.slice(0, 4).map(async ([key, review]) => {
+          const base = { 条款: review.ruleId, 条款版本: review.ruleVersion, 常规限值m: review.belowHeightMetres };
+          const resolved = await resolveClearHeightReview(index, key, () => digest ??= compute());
+          if (resolved.status !== 'verified') return { ...base, 诊断: resolved.reason ?? '复核记录缺失。' };
+          const saved = resolved.review;
+          const measured = saved.decision === 'applies' ? saved.measurement : undefined;
+          return { ...base, 适用性: labels[saved.decision], 适用性依据: text(saved.applicabilitySource),
+            ...(measured && { 最低完成面净高m: measured.minimumHeightM, 使用面积m2: measured.usableAreaM2,
+              低净高面积m2: measured.lowAreaM2, 使用面积边界: text(measured.boundaryRef), 来源: text(measured.source) }) };
+        }));
+        return card(row, { 工程版本: modelRevision, 项目净高复核记录: records,
+          ...(matches.length > records.length && { 诊断: `共匹配 ${matches.length} 条，显示前 ${records.length} 条。` }) });
+      } catch (error) {
+        return card(row, { 诊断: error instanceof Error ? error.message : '无法核对当前房间。' });
+      }
+    }));
+  } catch (error) {
+    return targets.map(row => card(row, { 诊断: error instanceof Error ? error.message : '无法读取净高复核记录。' }));
+  }
 }

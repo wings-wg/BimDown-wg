@@ -1,3 +1,5 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { bindPalPlan, importJsonRules, importTextRule } from './check-import.js';
 import { readCheckLevels, runModelCheck } from './check-model.js';
@@ -5,6 +7,10 @@ import { validatePalResponse, type PalClause } from './pal-plan.js';
 import { verifyCandidatePackage } from './pal-candidate-package.js';
 import { compareModelCheckReports } from './report-comparison.js';
 import { WINDOW_SILL_HEIGHT } from './conditional-requirement.js';
+import { objectId, readScopedObjectRows, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
+import { windowReviewFingerprint } from './window-sill-protection.js';
+import { blankWindowSillReview, getWindowSillReview, readWindowSillReviewEvidence, saveWindowSillReview,
+  type WindowSillReview } from './window-sill-review.js';
 
 const clause: PalClause = {
   id: 'JT-11', target: '外窗', attribute: '窗台净高 + 防护措施属性',
@@ -56,6 +62,26 @@ function fixture() {
   return { evidence, files, run };
 }
 
+async function reviewFixture() {
+  const { files, evidence } = fixture();
+  const original = { ...evidence, sourceRevision: { marker: 'original' }, observations: [] };
+  files.set(TOOL_EVIDENCE_PATH, JSON.stringify(original));
+  const ds = { fetchText: async (path: string) => files.get(path) ?? null,
+    saveFile: async (path: string, content: string) => { files.set(path, content); } };
+  const levelData = await readCheckLevels(ds);
+  const level = levelData.levels[0];
+  const inventory = await readScopedObjectRows(ds, [level], ['window']);
+  const target = inventory.objects.get(objectId(equal))!;
+  const rule = item.conditionalRequirementRule!;
+  const modelFiles = new Map([['project_metadata.json', levelData.raw[0]], ['global/level.csv', levelData.raw[1]],
+    ['lv-1/window.csv', inventory.sources[0].text]]);
+  const read = () => readWindowSillReviewEvidence(ds, levelData.raw[0]);
+  const run = () => runModelCheck(ds, [item], new Map(), levelData.raw);
+  const draft = { ...blankWindowSillReview, decision: 'applies', applicabilitySource: '合成外窗范围图', kind: 'bay', height: '850', unit: 'mm',
+    location: '幕墙节点 B-10', sillSource: '合成窗台剖面', guard: 'missing', guardSource: '合成防护节点' } as const;
+  return { ds, files, original, level, target, rule, modelFiles, read, run, draft };
+}
+
 describe('conditional sill protection', () => {
   it('requires both the threshold and the original conditional requirement, including strict comparison', () => {
     const { plans } = verifyCandidatePackage({ version: 1, origin: '合成测试',
@@ -84,7 +110,7 @@ describe('conditional sill protection', () => {
   it('evaluates equality, zero height, explicit presence and absence, and pending evidence across scopes', async () => {
     const { run } = fixture();
     const report = await run();
-    expect(report.clauseTrace[0].execution?.executor).toBe('conditional-requirement@1');
+    expect(report.clauseTrace[0].execution?.executor).toBe('conditional-requirement@2');
     expect(report.results).toEqual(expect.arrayContaining([
       expect.objectContaining({ object: equal, status: 'pass', windowProtection: { threshold: 0.9, triggered: false,
         sill: expect.objectContaining({ valueM: 0.9, inputValue: 900 }), applicabilitySource: expect.any(String) } }),
@@ -120,4 +146,76 @@ describe('conditional sill protection', () => {
     files.delete('lv-2/window.csv');
     expect((await run()).results).toMatchObject([{ object: null, status: 'indeterminate', diagnosis: { blockers: ['missing-object'] } }]);
   });
+
+  it('saves the reviewed window and scope, rereads sources and measures equality without requiring a guard', async () => {
+    const { ds, original, level, target, rule, modelFiles, read, run, draft } = await reviewFixture();
+    const digest = await windowReviewFingerprint(level, target.row);
+    const store = async (next: WindowSillReview = draft) => saveWindowSillReview(ds, target, level, rule, await read(), modelFiles, next);
+    const updated = await store();
+    expect(getWindowSillReview(updated, target, rule, digest)).toEqual({ draft, saved: true, stale: false });
+    expect(JSON.parse(updated.raw)).toMatchObject({ sourceRevision: original.sourceRevision, observations: original.observations,
+      applicability: expect.arrayContaining(original.applicability.filter(entry => entry.object !== equal)),
+      measurements: expect.arrayContaining(original.measurements.filter(entry => entry.object !== equal)),
+    });
+    const output = await run();
+    expect(output.results.find(row => row.object?.scope === equal.scope && row.object.id === equal.id)).toMatchObject({
+      status: 'fail', windowProtection: { sill: { valueM: 0.85, inputValue: 850, inputUnit: 'mm', basis: 'walkable-surface',
+        location: draft.location }, guard: { provided: false, location: draft.location, source: draft.guardSource } },
+    });
+    expect(output.results.find(row => row.object?.scope === absent.scope && row.object.id === absent.id))
+      .toMatchObject({ status: 'fail', windowProtection: { sill: { valueM: 0 } } });
+    await store({ ...draft, height: '900' });
+    expect((await run()).results[0]).toMatchObject({ status: 'pass', windowProtection: { triggered: false } });
+    const decision = await read();
+    await saveWindowSillReview(ds, target, level, rule, decision, modelFiles,
+      { ...blankWindowSillReview, decision: 'does-not-apply', applicabilitySource: '合成范围确认' });
+    expect((await run()).results[0]).toMatchObject({ status: 'not-applicable', reason: '合成范围确认' });
+  });
+
+  it('retains pending guard evidence and prevents stale or competing writes and conclusions', async () => {
+    const { ds, files, level, target, rule, modelFiles, read, run, draft } = await reviewFixture();
+    const save = async (evidence?: Awaited<ReturnType<typeof read>>) => saveWindowSillReview(ds, target, level, rule, evidence ?? await read(), modelFiles,
+      { ...draft, guard: '' });
+    await saveWindowSillReview(ds, target, level, rule, await read(), modelFiles, draft);
+    const pending = await save();
+    expect(pending.guards.records.get(objectId(equal))).toMatchObject({ confirmed: false, source: draft.guardSource });
+    expect((await run()).results[0]).toMatchObject({ status: 'indeterminate', diagnosis: { blockers: ['confirm-window-guard'] } });
+    const stale = await read();
+    files.set(TOOL_EVIDENCE_PATH, stale.raw + '\n');
+    await expect(save(stale)).rejects.toThrow('工程证据已更新');
+    files.set('lv-1/window.csv', files.get('lv-1/window.csv')!.replace('窗1,1.20', '新窗1,1.20'));
+    await expect(save()).rejects.toThrow('外窗或楼层记录已变化');
+    expect((await run()).results[0]).toMatchObject({ status: 'indeterminate', reason: expect.stringContaining('已变化'),
+      diagnosis: { blockers: ['confirm-applicability'] } });
+  });
+});
+
+const replayDir = process.env.BIMDOWN_WINDOW_REPLAY_DIR;
+it.skipIf(!replayDir)('replays the actual window inventory without writing the project', async () => {
+  const root = resolve(replayDir!);
+  const isInProject = (file: string) => {
+    const path = relative(root, file);
+    return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`);
+  };
+  const ds = { async fetchText(path: string) {
+    const file = resolve(root, path);
+    if (!isInProject(file)) throw new Error('Unexpected path outside the model');
+    try { return await readFile(file, 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  } };
+  const { levels, raw } = await readCheckLevels(ds);
+  const inventory = await readScopedObjectRows(ds, levels, ['window']);
+  const report = await runModelCheck(ds, [item], new Map(), raw);
+  expect(inventory.objects.size).toBeGreaterThan(0);
+  expect(report.results.filter(row => row.object?.table === 'window')).toHaveLength(inventory.objects.size);
+  const output = process.env.BIMDOWN_WINDOW_REPLAY_REPORT;
+  if (output) {
+    const path = resolve(output);
+    if (isInProject(path)) throw new Error('Report must be outside the model directory');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ purpose: 'Read-only replay with a synthetic rule', report }, null, 2));
+  }
 });

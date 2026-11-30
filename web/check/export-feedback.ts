@@ -50,7 +50,7 @@ export function buildExportFeedback(items: CheckItem[], results: { ruleId: strin
       fields: ['房间用途与作用域', '使用面积 (m²)', '最低完成面净高 (m)',
         `低于 ${item.clearHeightRule.nominalHeight} m 的面积 (m²)`, 'measurements.boundaryRef', 'clearHeightAreas.boundaryRef',
         '净高分析来源', '逐对象适用性'],
-      advice: '最低完成面净高和面积分析须引用同一已复核使用面积边界。梁下、吊顶或包封限制留来源。也可在网页按同一边界录入复核后的净高指标。',
+      advice: '最低完成面净高和面积分析须引用同一已复核使用面积边界。梁下、吊顶或包封限制留来源。也可在网页保存同一边界下的逐房间净高复核。',
       scope: { ruleId: item.clearHeightRule.id, ruleVersion: item.clearHeightRule.version, applicability: item.clearHeightRule.applicability } }];
     if (item.overlapRule) return [{ ...base, files: ['global/level.csv', '<楼层>/space.csv', '<楼层>/space.geojson',
       'project_metadata.json', 'engineering_evidence.json'],
@@ -80,9 +80,15 @@ export function buildExportFeedback(items: CheckItem[], results: { ruleId: strin
     }
     if (item.conditionalRequirementRule) return [{ ...base, files: ['<楼层>/window.csv', 'project_metadata.json', 'engineering_evidence.json'],
       fields: ['逐外窗适用性和 windowKind', 'window.sill-clear-height', 'windowSillBasis', 'measurementGroup', 'windowGuards'],
-      advice: '以室内完成地面为普通外窗和落地窗的起算面，飘窗核对可踏面。低窗台需补同部位已复核的防护设置状态和来源。',
+      advice: '以室内完成地面为普通外窗和落地窗的起算面，飘窗核对可踏面。可在外窗窗台与防护复核中保存量测和同部位的防护状态及来源。',
       scope: { ruleId: item.conditionalRequirementRule.id, ruleVersion: item.conditionalRequirementRule.version,
         applicability: item.conditionalRequirementRule.applicability } }];
+    if (item.roomPlacementRule) return [{ ...base, files: ['<楼层>/space.csv', 'project_metadata.json', 'engineering_evidence.json'],
+      fields: ['roomPlacement.object', 'roomPlacement.use', 'roomPlacement.position', 'roomPlacement.source',
+        'roomPlacement.provisions', '逐房间适用性'],
+      advice: '用设计剖面和室外设计地面资料复核房间所处位置。对半地下室逐项核对布局、通风、防潮、排水和安全防护，并记录每项来源。',
+      scope: { ruleId: item.roomPlacementRule.id, ruleVersion: item.roomPlacementRule.version,
+        applicability: item.roomPlacementRule.applicability } }];
     return [];
   });
 }

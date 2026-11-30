@@ -35,6 +35,9 @@
 .area-panel details { margin-block: 0.75rem; border-top: 1px solid var(--panel-border, #c0cbd0); padding-top: 0.65rem; }
 .area-panel summary { font-weight: 650; cursor: pointer; }
 .area-panel label { display: grid; gap: 0.25rem; margin-block: 0.55rem; }
+.area-room-evidence-values { display: grid; gap: 0.2rem; margin-block: 0.65rem; }
+.area-room-evidence-values dt { font-weight: 650; }
+.area-room-evidence-values dd { margin: 0 0 0.25rem; overflow-wrap: anywhere; }
 .area-panel small { font-size: 0.8rem; color: var(--text-secondary, #4f6268); overflow-wrap: anywhere; }
 .area-panel input:not([type=checkbox]), .area-panel select, .area-panel textarea, .area-panel button {
   border: 1px solid var(--panel-border, #aebdc2);

@@ -1,9 +1,13 @@
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { LineElement, PointElement } from '../model/elements.ts';
+import { initialState } from './editorReducer.ts';
 import { createHarness } from '../test/authorHarness.ts';
 import { fc, memoryDataSource } from '../test/memoryDataSource.ts';
+import { loadProject, parseCsv } from '../utils/loader.ts';
 import { persistDocument } from '../utils/persist.ts';
-import { centerlineRoomMeasurementGeometry, generateMeasurementOutlines } from './measurementOutlines.ts';
+import { centerlineRoomMeasurementGeometry, generateMeasurementOutlines, inspectRoomMeasurementEvidence } from './measurementOutlines.ts';
 
 const path = 'lv-1/space.geojson';
 const level = { id: 'lv-1', name: 'F1', number: '1', elevation: 0 };
@@ -76,6 +80,28 @@ describe('measurement outlines', () => {
     expect(ds.files[path]).toBe(original);
   });
 
+  it('reports the saved and derived centre lines, stored net area, and missing evidence independently', () => {
+    const h = createHarness([level]);
+    h.dispatch({ type: 'CREATE_ELEMENTS', elements: [...square('w-a', 0, 0), ...square('w-b', 5, 0),
+      room('sp-1', 2, 2), room('sp-2', 7, 2), room('sp-3', 20, 20), room('sp-4', 25, 25)] });
+    const geometry = { type: 'Polygon', coordinates: [[[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]],
+      [[1, 1], [1, 2], [2, 2], [2, 1], [1, 1]]] };
+    const saved = { type: 'Feature', properties: { id: 'sp-1', boundary_basis: 'wall-centerline', net_area: 12 }, geometry };
+    const finished = { ...saved, properties: { id: 'sp-2', boundary_basis: 'revit-room-finish', net_area: 13 } };
+    const duplicate = { ...saved, properties: { ...saved.properties, id: 'sp-4' } };
+    const content = fc([saved, finished, duplicate, duplicate]);
+    const records = inspectRoomMeasurementEvidence(h.state, level.id, content);
+    expect(records).toMatchObject([
+      { elementId: 'sp-1', status: 'saved', recordedNetArea: 12, feature: saved },
+      { elementId: 'sp-2', status: 'derived', recordedNetArea: 13, feature: { properties: { boundary_source: 'model-wall-graph' } } },
+      { elementId: 'sp-3', status: 'unavailable', reason: expect.stringContaining('未落在闭合') },
+      { elementId: 'sp-4', status: 'unavailable', reason: expect.stringContaining('轮廓重复') },
+    ]);
+    expect(JSON.parse(centerlineRoomMeasurementGeometry(h.state, level.id, ['sp-1', 'sp-2'], content)).features)
+      .toEqual(records.flatMap(entry => entry.status === 'unavailable' ? [] : [entry.feature]));
+    expect(inspectRoomMeasurementEvidence(h.state, level.id, null, ['sp-2'])[0].recordedNetArea).toBeUndefined();
+  });
+
   it('reports missing, duplicated and nested boundaries without writing unsafe polygons', async () => {
     const h = createHarness([level]);
     h.dispatch({ type: 'CREATE_ELEMENTS', elements: [
@@ -113,4 +139,44 @@ describe('measurement outlines', () => {
     expect((await generateMeasurementOutlines(h.state, fresh, 'project')).generated).toBe(2);
     expect(JSON.parse(fresh.files[secondPath]).features[0].geometry.coordinates[0]).toContainEqual([10, 0]);
   });
+});
+
+const replayDir = process.env.BIMDOWN_ROOM_AREA_REPLAY_DIR;
+it.skipIf(!replayDir)('reads the real project and reports room outline coverage without modifying it', async () => {
+  const root = resolve(replayDir!);
+  const inProject = (file: string) => {
+    const path = relative(root, file);
+    return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`));
+  };
+  const ds = memoryDataSource({});
+  ds.listFiles = async () => (await readdir(root, { recursive: true, withFileTypes: true }))
+    .filter(entry => entry.isFile()).map(entry => relative(root, resolve(entry.parentPath, entry.name)).split(sep).join('/'));
+  ds.fetchText = async path => {
+    const file = resolve(root, path);
+    if (!inProject(file)) throw new Error('Unexpected path outside replay project');
+    try { return await readFile(file, 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  const project = await loadProject(ds);
+  const state = { ...initialState, project };
+  const levels = await Promise.all(project.levels.map(async level => {
+    const [csv, geometry] = await Promise.all([ds.fetchText(`${level.id}/space.csv`), ds.fetchText(`${level.id}/space.geojson`)]);
+    const rooms = csv ? parseCsv(csv) : [];
+    const evidence = inspectRoomMeasurementEvidence(state, level.id, geometry, rooms.map(row => row.id));
+    expect(evidence).toHaveLength(rooms.length);
+    return { level: level.id, name: level.name, rooms: rooms.length, saved: evidence.filter(row => row.status === 'saved').length,
+      derived: evidence.filter(row => row.status === 'derived').length, recordedNetArea: evidence.filter(row => row.recordedNetArea !== undefined).length,
+      pending: evidence.flatMap(row => row.status === 'unavailable' ? [{ id: row.elementId, reason: row.reason }] : []) };
+  }));
+  expect(levels.some(level => level.rooms > 0)).toBe(true);
+  const output = process.env.BIMDOWN_ROOM_AREA_REPLAY_REPORT;
+  if (output) {
+    const path = resolve(output);
+    if (inProject(path)) throw new Error('Report must be outside the replay project');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ levels }, null, 2));
+  }
 });

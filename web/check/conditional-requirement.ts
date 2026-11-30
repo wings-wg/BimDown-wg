@@ -1,7 +1,7 @@
 import { validateRule, type EngineeringRule } from './core/index.js';
 
 export const WINDOW_SILL_HEIGHT = 'window.sill-clear-height';
-export const WINDOW_PROTECTION_TOOL = 'conditional-requirement@1';
+export const WINDOW_PROTECTION_TOOL = 'conditional-requirement@2';
 export type ConditionalRequirementRule = Pick<EngineeringRule, 'id' | 'version' | 'reviewed' | 'source' | 'applicability'> & {
   kind: 'conditional-requirement';
   profile: 'window-sill-protection';
