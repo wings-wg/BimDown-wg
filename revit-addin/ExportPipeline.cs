@@ -157,7 +157,7 @@ internal static class ExportPipeline
             RunStep(exporter.TableName, errors, () =>
             {
                 var rows = exporter.Export(doc);
-                if (exporter.TableName is "level" or "space" or "structure_slab" or "door")
+                if (exporter.TableName is "level" or "space" or "slab" or "structure_slab" or "roof" or "door")
                     foreach (var row in rows)
                         if (row.GetValueOrDefault("id") is { Length: > 0 } uid) row["_engineering_uid"] = uid;
                 if (rows.Count > 0)

@@ -79,6 +79,7 @@ const feature = (id, type, coordinates) => ({ type: 'Feature', properties: { id 
 for (const [id, x0, x1] of [['sp-102', 10, 13], ['sp-103', -3, 0]]) {
   roomGeometry.features.push(feature(id, 'Polygon', [[[x0, 0], [x1, 0], [x1, 8], [x0, 8], [x0, 0]]]));
 }
+for (const room of roomGeometry.features) room.properties.boundary_basis = 'wall-centerline';
 const sampleWalls = [
   [[0, 0], [0, 8]], [[10, 0], [10, 8]], [[-3, 0], [-3, 8]], [[13, 0], [13, 8]],
   [[-3, 0], [0, 0]], [[0, 0], [10, 0]], [[10, 0], [13, 0]],
@@ -122,6 +123,55 @@ function edit(file, replacements) {
   }
   if (content !== original) writeFileSync(path, content);
 }
+
+edit('editor/src/annotation/rooms.ts', [
+  [` * match the CLI's space.geojson (wall centre lines). The area shown is the
+ * net area at the wall faces (geometry/roomArea.ts, the CLI's \`net_area\`);
+ * the centre-line area is the gross area (the CLI's \`area\`).`,
+   " * match the CLI's space.geojson (wall centre lines). Room labels use the centre-line area."],
+  ['/** Net area of a room for tags and labels (memoised per render pass), or null without an outline. */\nexport function roomNetAreaFromCtx',
+   '/** Wall-centre-line area for tags and labels, or null without an outline. */\nexport function roomCenterlineAreaFromCtx'],
+  ['return ctx.memo<number>(`space-net-area:${space.id}`, () => roomAreasOf(poly, boundaryWallsFromCtx(ctx)).area);',
+   'return ctx.memo<number>(`space-centerline-area:${space.id}`, () => polygonArea(poly));'],
+]);
+edit('editor/src/elements/tag.tsx', [
+  ['import { roomNetAreaFromCtx }', 'import { roomCenterlineAreaFromCtx }'],
+  ['room ? roomNetAreaFromCtx(host, ctx)', 'room ? roomCenterlineAreaFromCtx(host, ctx)'],
+]);
+edit('editor/src/elements/space.tsx', [
+  ['boundaryWallsFromCtx, redundantRoomsFromCtx, roomAreasOf', 'polygonArea, redundantRoomsFromCtx'],
+  ['Net area at the wall faces (polygon rooms)', 'Wall-centre-line area (polygon rooms)'],
+  ['roomAreasOf(derived, boundaryWallsFromCtx(ctx)).area', 'polygonArea(derived)'],
+  ['roomAreasOf(poly.vertices, boundaryWallsFromCtx(ctx)).area', 'polygonArea(poly.vertices)'],
+]);
+edit('editor/src/export/annotationExport.ts', [
+  ["import { boundaryWalls, redundantRooms, roomPolygon } from '../annotation/rooms.ts';\nimport { roomAreas } from '../geometry/roomArea.ts';",
+   "import { boundaryWalls, polygonArea, redundantRooms, roomPolygon } from '../annotation/rooms.ts';"],
+  ['roomAreas(poly, walls, metre(unit)).area', 'polygonArea(poly)'],
+  ['  metre, draft, add, sub, mul, mid, len, type Lookup,', '  draft, add, sub, mul, mid, len, type Lookup,'],
+]);
+edit('editor/src/export/drawing/plan.ts', [
+  ['formatArea(roomAreas(f.vertices, walls, src.upm).area, src.unit)',
+   'formatArea(roomAreas(f.vertices, walls, src.upm).grossArea, src.unit)'],
+]);
+edit('editor/src/export/drawing/plan.test.ts', [
+  ["['客厅', '101', '10.64 m²', '1', 'A']", "['客厅', '101', '12.00 m²', '1', 'A']"],
+  ["i.text === '10.64 m²'", "i.text === '12.00 m²'"],
+]);
+edit('editor/src/schedule/quantities.ts', [
+  [` *   - room area / perimeter: net, at the wall faces (geometry/roomArea.ts, the
+ *     CLI's \`net_area\`), of the boundary derived from wall centre lines of the
+ *     level plus global/ walls (space.geojson); gross_area = the centre-line
+ *     area (the CLI's \`area\`)`,
+   ' *   - room area and gross_area use wall centre lines; perimeter follows wall faces'],
+  ['      q.area = r.area;\n      q.gross_area = r.grossArea;', '      q.area = r.grossArea;\n      q.gross_area = r.grossArea;'],
+]);
+edit('editor/src/schedule/schedule.test.ts', [
+  ['lists rooms on every level: net area / perimeter at the wall faces, centre-line gross area',
+   'lists rooms on every level: centre-line area and wall-face perimeter'],
+  ['expect(v[0][1]).toBeCloseTo(9.8 * 4.8, 9);', 'expect(v[0][1]).toBeCloseTo(50, 9);'],
+  ['expect(v[1][1]).toBeCloseTo(5.8 * 4.8, 9);', 'expect(v[1][1]).toBeCloseTo(30, 9);'],
+]);
 
 edit('app/src/EditorView.tsx', [
   ["import { useCallback } from 'react';", "import { useCallback } from 'react';\nimport { AreaWorkspace } from './area/AreaWorkspace.tsx';"],
@@ -441,6 +491,8 @@ edit('editor/src/exports.ts', [
 edit('editor/src/exports.ts', [
   ["export { floorAssignmentColors } from './state/floorAssignmentColors.ts';",
     "export { floorAssignmentColors } from './state/floorAssignmentColors.ts';\nexport { usePropertyBoundaryPreview } from './components/FloorAssignmentOverlay.tsx';"],
+  ["export { usePropertyBoundaryPreview } from './components/FloorAssignmentOverlay.tsx';",
+    "export { usePropertyBoundaryPreview } from './components/FloorAssignmentOverlay.tsx';\nexport { centerlineRoomMeasurementGeometry } from './state/measurementOutlines.ts';"],
 ]);
 edit('app/vite.config.ts', [
   ["import fs from 'fs'", "import fs from 'fs'\nimport { modelQaPlugin } from './model-qa-server.ts'"],

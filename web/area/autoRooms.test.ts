@@ -38,7 +38,7 @@ describe('automatic room creation', () => {
     const preview = previewAutomaticRooms(h.state, 'project');
     expect(preview.existing).toBe(1);
     expect(preview.rooms.map(room => room.levelName)).toEqual(['F1', 'F2']);
-    for (const room of preview.rooms) expect(room.areaM2).toBeCloseTo(18.24);
+    for (const room of preview.rooms) expect(room.areaM2).toBeCloseTo(20);
 
     const patches = automaticRoomPatches(h.state, preview.rooms, preview.firstNumber);
     h.dispatch({ type: 'APPLY_LEVEL_EDITS', description: 'Create rooms', patches });
@@ -62,6 +62,6 @@ describe('automatic room creation', () => {
     h.dispatch({ type: 'CREATE_ELEMENTS', elements: rectangle(1, 0, 0, 4000, 5000, 200) });
     const project = h.state.project!;
     const preview = previewAutomaticRooms({ ...h.state, project: { ...project, metadata: { ...project.metadata, units: 'mm' } } }, 'level');
-    expect(preview.rooms[0].areaM2).toBeCloseTo(18.24);
+    expect(preview.rooms[0].areaM2).toBeCloseTo(20);
   });
 });

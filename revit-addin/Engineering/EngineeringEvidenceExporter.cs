@@ -64,7 +64,10 @@ internal static class EngineeringEvidenceExporter
                 {
                     ("level", Level level) => LevelEvidence(entry, level, candidates.GetValueOrDefault(entry.Object.Id)),
                     ("space", Room room) => RoomEvidence(entry, room, footprints.GetValueOrDefault(entry.Object.Scope)),
-                    ("structure_slab", Floor floor) => SlabEvidence(entry, floor),
+                    ("slab" or "structure_slab", Floor floor) => SlabEvidence(entry, floor),
+                    ("roof", RoofBase roof) => new(entry.Object, entry.RevitUniqueId,
+                        new { physicalSurfaces = PhysicalSurfaceEvidence.Read(roof) },
+                        ["Confirm roof cover, construction layers and the applicable property measurement boundary."]),
                     ("door", FamilyInstance door) => DoorEvidence(entry, door),
                     _ => new(entry.Object, entry.RevitUniqueId, null, ["Revit object no longer resolves to the exported table."])
                 });
@@ -210,7 +213,8 @@ internal static class EngineeringEvidenceExporter
             nominalThicknessM = Number(entry.Row, "thickness"),
             structuralMaterialIndex = compound?.StructuralMaterialIndex,
             variableLayerIndex = compound?.VariableLayerIndex,
-            layers
+            layers,
+            physicalSurfaces = PhysicalSurfaceEvidence.Read(floor)
         }, ["Confirm construction type, cast-in-place solid and cantilever status, and measure effective structural thickness."]);
     }
 

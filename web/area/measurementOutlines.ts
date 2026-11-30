@@ -20,7 +20,7 @@ type Feature = {
   geometry: { type: 'Polygon'; coordinates: [number, number][][] };
 };
 type SavedFeature = {
-  properties?: { id?: string | number; redundant?: boolean };
+  properties?: { id?: string | number; redundant?: boolean; boundary_basis?: string };
   geometry?: { type?: string; coordinates?: unknown };
 };
 type Result = { generated: number; preserved: number; issues: Issue[] };
@@ -57,7 +57,7 @@ function deriveOutlines(state: EditorState, level: Level, upm: number, spans: Re
   });
 }
 
-function mergeOutlines(level: string, content: string | null, candidates: ReturnType<typeof deriveOutlines>) {
+function existingOutlines(content: string | null) {
   const collection: { type: string; features: SavedFeature[] } = content === null
     ? { type: 'FeatureCollection', features: [] }
     : JSON.parse(content);
@@ -72,6 +72,11 @@ function mergeOutlines(level: string, content: string | null, candidates: Return
     entries.push(feature);
     savedById.set(key, entries);
   }
+  return { collection, savedById };
+}
+
+function mergeOutlines(level: string, content: string | null, candidates: ReturnType<typeof deriveOutlines>) {
+  const { collection, savedById } = existingOutlines(content);
   const added: Feature[] = [];
   const result: Result = { generated: 0, preserved: 0, issues: [] };
   for (const { room, feature, reason } of candidates) {
@@ -94,6 +99,28 @@ function mergeOutlines(level: string, content: string | null, candidates: Return
   result.generated = added.length;
   const text = added.length ? JSON.stringify({ ...collection, features: [...collection.features, ...added] }, null, 2) + '\n' : undefined;
   return { result, text };
+}
+
+/** Build the selected centre-line geometry for an area run without writing the project. */
+export function centerlineRoomMeasurementGeometry(state: EditorState, levelId: string, roomIds: string[], content: string | null) {
+  const level = state.project?.levels.find(item => item.id === levelId);
+  if (!level) throw new Error(`未找到房间所属楼层 ${levelId}。`);
+  const { savedById } = existingOutlines(content);
+  let derived: Map<string, ReturnType<typeof deriveOutlines>[number]> | undefined;
+  const features = [...new Set(roomIds)].map(id => {
+    const saved = savedById.get(id);
+    if (saved && (saved.length !== 1 || saved[0].properties?.redundant))
+      throw new Error(`${level.name || levelId} · ${id} 的房间轮廓重复，请核对房间。`);
+    if (saved?.[0].properties?.boundary_basis === 'wall-centerline' && saved[0].geometry?.type === 'Polygon')
+      return saved[0];
+    derived ??= new Map(deriveOutlines(state, level, unitsPerMetreOf(getProjectUnits(state)), spanningRoomWalls(state).spans)
+      .map(entry => [entry.room.elementId, entry]));
+    const entry = derived.get(id);
+    if (!entry?.feature)
+      throw new Error(`${level.name || levelId} · ${entry?.room.name ?? id} 缺少有效的墙中心线轮廓。${entry?.reason ?? '请核对房间定位点和围合墙线。'}`);
+    return { ...entry.feature, properties: { ...entry.feature.properties, boundary_source: 'model-wall-graph' } };
+  });
+  return JSON.stringify({ type: 'FeatureCollection', features });
 }
 
 /** Fill missing room outlines with wall-centre polygons for the current model snapshot. */

@@ -9,6 +9,92 @@ namespace BimDown.RevitTests;
 public class EngineeringExportTests : RevitApiTest
 {
     [Test]
+    public async Task Export_RecordsFloorTopBottomAndHoleInHostCoordinates()
+    {
+        var doc = RevitTestHelper.CreateTempDocument(Application);
+        var directory = Directory.CreateTempSubdirectory("bimdown-surfaces-");
+        try
+        {
+            var level = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>()
+                .OrderBy(item => item.Elevation).First();
+            string floorUid;
+            using (var tx = new Transaction(doc, "Create offset floor with an opening"))
+            {
+                tx.Start();
+                var floorType = new FilteredElementCollector(doc).OfClass(typeof(FloorType)).Cast<FloorType>()
+                    .First(type => !type.IsFoundationSlab);
+                var floor = Floor.Create(doc,
+                    [CurveLoop.Create(Rectangle(0, 0, 12, 10, 0).Cast<Curve>().ToList()),
+                        CurveLoop.Create(Rectangle(2, 2, 4, 4, 0).Cast<Curve>().ToList())],
+                    floorType.Id, level.Id);
+                floor.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM).Set(2.0);
+                floorUid = floor.UniqueId;
+                tx.Commit();
+            }
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "slab", "structure_slab"], ExportMesh = false, WriteIdsToModel = false
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
+            using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory.FullName, "engineering_evidence.json")));
+            var observation = evidence.RootElement.GetProperty("observations").EnumerateArray()
+                .Single(item => item.GetProperty("revitUniqueId").GetString() == floorUid);
+            var scoped = observation.GetProperty("object");
+            var scope = scoped.GetProperty("scope").GetString();
+            var table = scoped.GetProperty("table").GetString();
+            await Assert.That(File.Exists(Path.Combine(directory.FullName, scope!, $"{table}.csv"))).IsTrue();
+            var surfaces = observation.GetProperty("modelFacts").GetProperty("physicalSurfaces");
+            await Assert.That(surfaces.GetProperty("status").GetString()).IsEqualTo("unreviewed");
+            var top = surfaces.GetProperty("top").GetProperty("faces").EnumerateArray().Single();
+            var bottom = surfaces.GetProperty("bottom").GetProperty("faces").EnumerateArray().Single();
+            await Assert.That(top.GetProperty("kind").GetString()).IsEqualTo("horizontal");
+            await Assert.That(top.GetProperty("loopsM").GetArrayLength()).IsEqualTo(2);
+            RevitTestHelper.AssertClose(UnitConverter.Length(level.ProjectElevation + 2),
+                top.GetProperty("horizontalElevationM").GetDouble());
+            await Assert.That(bottom.GetProperty("horizontalElevationM").GetDouble())
+                .IsLessThan(top.GetProperty("horizontalElevationM").GetDouble());
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
+    public async Task Export_RequestedLocalModel()
+    {
+        var input = Environment.GetEnvironmentVariable("BIMDOWN_EXPORT_TEST_MODEL")
+            ?? throw new InvalidOperationException("Set BIMDOWN_EXPORT_TEST_MODEL to a local RVT copy.");
+        var output = Environment.GetEnvironmentVariable("BIMDOWN_EXPORT_TEST_OUTPUT")
+            ?? throw new InvalidOperationException("Set BIMDOWN_EXPORT_TEST_OUTPUT to a fresh directory.");
+        if (Directory.Exists(output) || File.Exists(output))
+            throw new InvalidOperationException("The output directory must be new.");
+        Directory.CreateDirectory(output);
+        var doc = Application.OpenDocumentFile(input);
+        try
+        {
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "wall", "structure_wall", "curtain_wall", "room_separator", "space",
+                    "slab", "structure_slab", "roof", "opening", "door", "window", "railing", "stair"],
+                ExportMesh = false, WriteIdsToModel = false,
+            }, output);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
+            using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "engineering_evidence.json")));
+            await Assert.That(evidence.RootElement.GetProperty("observations").EnumerateArray()
+                .Any(item => item.GetProperty("modelFacts").ValueKind == JsonValueKind.Object &&
+                    item.GetProperty("modelFacts").TryGetProperty("physicalSurfaces", out var surfaces) &&
+                    surfaces.GetProperty("top").GetProperty("faces").GetArrayLength() > 0)).IsTrue();
+        }
+        finally
+        {
+            doc.Close(false);
+        }
+    }
+
+    [Test]
     public async Task Export_ReportsNoHostRoomsWhenRoomCategoryIsEnabled()
     {
         var doc = RevitTestHelper.CreateTempDocument(Application);

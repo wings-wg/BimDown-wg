@@ -24,6 +24,8 @@ const diagnosticLabels: Record<string, string> = {
   'missing-model-revision': '缺工程导出版本',
   'engineering-revision-mismatch': '工程观测与导出版本不匹配',
   'invalid-engineering-evidence': '工程观测文件无效',
+  'duplicate-surface-observation': '同一构件的实体面观测重复',
+  'invalid-physical-surfaces': '实体面坐标、标高或来源无效',
   'missing-id': '缺对象编号',
   'duplicate-id': '文件内对象编号重复',
   'invalid-feature-collection': '轮廓文件无效',
@@ -66,6 +68,26 @@ function download(name: string, value: string) {
 }
 
 type Locate = (level: string, id?: string) => void;
+type PhysicalSurfaces = NonNullable<PropertyModelEvidence['levels'][number]['surfaces'][number]['physicalSurfaces']>;
+const elevation = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 });
+
+function PhysicalSurfaceView({ surfaces }: { surfaces: PhysicalSurfaces }) {
+  return <details>
+    <summary>Revit 实体顶底面（待复核）</summary>
+    <p>标高以 Revit 宿主内部坐标为基准。斜面和曲面只显示已导出边界点的高程范围。</p>
+    {([['顶面', surfaces.top], ['底面', surfaces.bottom]] as const).map(([label, side]) => <div key={label}>
+      <strong>{label} · {side.faces.length} 个面</strong>
+      {side.status === 'unavailable' ? ' · 未取得几何' : side.status === 'partial' ? ' · 提取不完整' : ''}
+      <ul>{side.faces.map((face, i) => <li key={i}>
+        {face.kind === 'horizontal' ? `水平面标高 ${elevation.format(face.horizontalElevationM!)} m`
+          : `${face.kind === 'inclined' ? '倾斜面' : '非平面'}边界标高 ${elevation.format(face.minBoundaryZM)} 至 ${elevation.format(face.maxBoundaryZM)} m`}
+        {' · '}{face.boundaryLoopCount} 个边界环
+      </li>)}</ul>
+      {side.diagnostics.map((diagnostic, i) => <p key={i}><small>{diagnostic}</small></p>)}
+    </div>)}
+    <small>{surfaces.path} · {surfaces.source}</small>
+  </details>;
+}
 
 function ModelEvidenceView({ evidence, locate, currentLevel, active, configText }: {
   evidence: PropertyModelEvidence; locate: Locate; currentLevel: string; active: boolean; configText: string;
@@ -114,6 +136,7 @@ function ModelEvidenceView({ evidence, locate, currentLevel, active, configText 
       {level.surfaces.map(item => <li key={`${item.table}/${item.id}`}>
         {objectLink(item.id, `${item.table} · ${item.id}`)}{' '}
         {area.format(item.polygonAreaM2)} m² <small>{item.path}</small>
+        {item.physicalSurfaces && <PhysicalSurfaceView surfaces={item.physicalSurfaces} />}
       </li>)}
     </ul></details>}
     {!!level.openings.length && <details><summary>洞口来源（{level.openings.length}）</summary><ul>
@@ -210,7 +233,7 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
 
   function inspectModel() {
     return run(async current => {
-      const evidence = await inspectPropertyModelEvidence(read);
+      const evidence = await inspectPropertyModelEvidence(read, { centerlineRooms: true });
       if (current()) setModelEvidence(evidence);
     });
   }

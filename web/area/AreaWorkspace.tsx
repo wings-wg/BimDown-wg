@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { EditorShell, FloorAssignmentPreviewProvider, floorAssignmentColors, useFloorAssignmentPreview, generateMeasurementOutlines, parseCsv, parseLayer, previewFloorDoorAssignments, previewPlanDoorAssignment, previewTransferredFloorDoors, stageTransferredDoorMarks, useDataSource, useEditorDispatch, useEditorState, useSelectionState } from 'bimdown-editor';
+import { EditorShell, FloorAssignmentPreviewProvider, floorAssignmentColors, useFloorAssignmentPreview, centerlineRoomMeasurementGeometry, generateMeasurementOutlines, parseCsv, parseLayer, previewFloorDoorAssignments, previewPlanDoorAssignment, previewTransferredFloorDoors, stageTransferredDoorMarks, useDataSource, useEditorDispatch, useEditorState, useSelectionState } from 'bimdown-editor';
 import { calculateProjectAreasFromText, projectGeometryPath } from './core/project-input.js';
 import type { ProjectAreaConfig } from './core/project-input.js';
 import { applyDoorAssignment, applyFloorDoorAssignments, assignedEntranceIds, previewDoorAssignment, type DoorAssignmentPreview, type FloorDoorAssignmentPreview } from './core/door-assignment.js';
@@ -406,16 +406,26 @@ function AreaPanel({ open, configText, setConfigText, report, setReport, connect
     const metadata = files.get('project_metadata.json');
     if (!metadata || !['m', 'mm', 'ft', 'in'].includes(JSON.parse(metadata)?.units))
       throw new Error('请补导出 project_metadata.json，并在 units 声明与模型轮廓一致的坐标单位。');
+    const roomsByLevel = new Map<string, string[]>();
+    for (const item of config.selections) {
+      if (item.table !== 'space') continue;
+      const rooms = roomsByLevel.get(item.level) ?? [];
+      rooms.push(item.elementId);
+      roomsByLevel.set(item.level, rooms);
+    }
+    for (const [level, roomIds] of roomsByLevel) {
+      const path = projectGeometryPath({ level, table: 'space' });
+      files.set(path, centerlineRoomMeasurementGeometry(state, level, roomIds, files.get(path) ?? null));
+    }
     const missing = config.selections.find(item => !files.get(projectGeometryPath(item)));
     if (missing) {
       const floor = levelNames.get(missing.level) ?? missing.level;
-      const repair = missing.table === 'space' ? '请生成房间轮廓，或' : '请';
-      throw new Error(`${floor} 缺少测算几何。${repair}从 BIMDown 补导出 ${projectGeometryPath(missing)}，保留与构件表一致的 ID、边界和坐标单位。`);
+      throw new Error(`${floor} 缺少测算几何。请从 BIMDown 补导出 ${projectGeometryPath(missing)}，保留与构件表一致的 ID、边界和坐标单位。`);
     }
     const result = calculateProjectAreasFromText(path => files.get(path) ?? undefined, config);
     if (request === sequence.current) {
       setReport({ ...result, pendingCommonRooms });
-      setNotice('计算完成');
+      setNotice('计算完成。房间面积按墙中心线计算。');
     }
   }
 

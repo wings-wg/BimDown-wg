@@ -3,7 +3,7 @@ import type { LineElement, PointElement } from '../model/elements.ts';
 import { createHarness } from '../test/authorHarness.ts';
 import { fc, memoryDataSource } from '../test/memoryDataSource.ts';
 import { persistDocument } from '../utils/persist.ts';
-import { generateMeasurementOutlines } from './measurementOutlines.ts';
+import { centerlineRoomMeasurementGeometry, generateMeasurementOutlines } from './measurementOutlines.ts';
 
 const path = 'lv-1/space.geojson';
 const level = { id: 'lv-1', name: 'F1', number: '1', elevation: 0 };
@@ -26,6 +26,18 @@ function square(prefix: string, x: number, y: number, size = 4) {
 }
 
 describe('measurement outlines', () => {
+  it('measures from centre lines even when a saved room polygon uses a different basis', () => {
+    const h = createHarness([level]);
+    h.dispatch({ type: 'CREATE_ELEMENTS', elements: [...square('w', 0, 0), room('sp-1', 2, 2)] });
+    const content = fc([{ type: 'Feature', properties: { id: 'sp-1', boundary_basis: 'revit-room-finish', net_area: 14.44 },
+      geometry: { type: 'Polygon', coordinates: [[[0.1, 0.1], [3.9, 0.1], [3.9, 3.9], [0.1, 3.9], [0.1, 0.1]]] } }]);
+    const read = (saved: string | null) => JSON.parse(centerlineRoomMeasurementGeometry(h.state, level.id, ['sp-1'], saved)).features[0];
+    expect(read(content)).toEqual(read(null));
+    expect(read(content)).toMatchObject({ properties: { boundary_basis: 'wall-centerline', boundary_source: 'model-wall-graph' } });
+    expect(read(content).geometry.coordinates[0]).toEqual(expect.arrayContaining([[0, 0], [4, 0], [4, 4], [0, 4]]));
+    expect(() => centerlineRoomMeasurementGeometry(h.state, level.id, ['sp-missing'], content)).toThrow('缺少有效的墙中心线轮廓');
+  });
+
   it('writes a wall-centre polygon and uses the existing save queue to keep room deletions consistent', async () => {
     const h = createHarness([level]);
     h.dispatch({ type: 'CREATE_ELEMENTS', elements: [...square('w', 0, 0),

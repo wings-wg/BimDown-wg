@@ -9,6 +9,7 @@ import { validateComponentMinimum, type ComponentMinimumRule } from './component
 import { validateDwellingMinimumRule, type DwellingMinimumRule } from './dwelling-minimum-rule.js';
 import { validateConditionalRequirement, type ConditionalRequirementRule } from './conditional-requirement.js';
 import { groupedCountProfiles, validateGroupedCountRule, type GroupedCountRule } from './grouped-count-rule.js';
+import { hasRoomPlacementConflict, roomPlacementConflict, validateRoomPlacementRule, type RoomPlacementRule } from './room-placement.js';
 
 export { HEIGHT, ROOM_NET_AREA } from './pal-plan.js';
 type Rule = ScalarRuleSet['rules'][number];
@@ -24,6 +25,7 @@ export interface CheckItem {
   dwellingMinimumRule?: DwellingMinimumRule;
   conditionalRequirementRule?: ConditionalRequirementRule;
   groupedCountRule?: GroupedCountRule;
+  roomPlacementRule?: RoomPlacementRule;
   reason?: string;
   clause?: PalClause;
   plan?: PalPlan;
@@ -54,7 +56,12 @@ export function importJsonRules(text: string, tools: readonly ToolEntry[] = []):
   const parsed = JSON.parse(text);
   if (!Array.isArray(parsed?.rules)) throw new Error('JSON 文件须包含 rules 数组。');
   return ensureItems(parsed.rules.map((rule: (Rule & { registeredToolId?: string }) | ClearHeightRule | DoorWidthRule |
-    SpaceOverlapRule | ComponentMinimumRule | DwellingMinimumRule | ConditionalRequirementRule | GroupedCountRule): CheckItem => {
+    SpaceOverlapRule | ComponentMinimumRule | DwellingMinimumRule | ConditionalRequirementRule | GroupedCountRule | RoomPlacementRule): CheckItem => {
+    if (rule && 'kind' in rule && rule.kind === 'residential-room-placement') {
+      validateRoomPlacementRule(rule);
+      const base = { id: rule.id, source: rule.source, title: '地下室与半地下室房间布置' };
+      return rule.reviewed ? { ...base, roomPlacementRule: rule } : { ...base, reason: '规则包中的条款尚未审核。' };
+    }
     if (rule && 'kind' in rule && rule.kind === 'grouped-count-minimum') {
       validateGroupedCountRule(rule);
       const base = { id: rule.id, source: rule.source, title: groupedCountProfiles[rule.profile].title };
@@ -114,7 +121,9 @@ export function bindPalPlan(item: CheckItem, plan: PalPlan, tools: readonly Tool
   if (!item.clause) return item;
   const base = { ...item, plan, rule: undefined, clearHeightRule: undefined, doorWidthRule: undefined,
     overlapRule: undefined, componentMinimumRule: undefined, dwellingMinimumRule: undefined, conditionalRequirementRule: undefined,
-    groupedCountRule: undefined, libraryTool: undefined, reason: undefined };
+    groupedCountRule: undefined, roomPlacementRule: undefined, libraryTool: undefined, reason: undefined };
+  if (hasRoomPlacementConflict(item.id, item.clause.limit))
+    return { ...base, plan: { kind: 'blocked', gap: 'clarification', reason: roomPlacementConflict }, reason: roomPlacementConflict };
   if (plan.kind === 'blocked') return { ...base, reason: plan.reason };
   const common = { id: item.id, source: item.source, version: 'pal-1', reviewed: false,
     applicability: item.clause.applicability || item.clause.target || '适用范围须由审核人确认' };
@@ -222,6 +231,9 @@ export function importSheetRules(document: string, sheet: string, rows: SheetRow
     if (columns.some(([column]) => row.formulaColumns.has(column))) return { ...base, reason: '条款字段含公式，请提供静态条款。' };
     if (!condition && !limit) return { ...base, reason: '条款缺少判定条件或限值。' };
     const clause = parsePalClause({ id, target, attribute, condition, limit, reference, applicability, note });
-    return clause ? { ...base, clause, reason: '等待 PAL 编译。' } : { ...base, reason: '条款过长，请拆成可独立核查的条款。' };
+    if (!clause) return { ...base, reason: '条款过长，请拆成可独立核查的条款。' };
+    if (hasRoomPlacementConflict(id, limit)) return { ...base, clause, reason: roomPlacementConflict,
+      plan: { kind: 'blocked' as const, gap: 'clarification' as const, reason: roomPlacementConflict } };
+    return { ...base, clause, reason: '等待 PAL 编译。' };
   }));
 }

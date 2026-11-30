@@ -1,6 +1,6 @@
 import { boundaryWalls } from '../annotation/rooms.ts';
 import { insidePoint } from '../geometry/pickBoundary.ts';
-import { roomAreas } from '../geometry/roomArea.ts';
+import { signedArea } from '../geometry/roomArea.ts';
 import { BOUNDARY_TABLES, findSpaceBoundary, getSpaceFaceGraph, pointInPolygon, type SpaceFaceGraph } from '../geometry/spaceBoundary.ts';
 import type { CanonicalElement, LineElement, Point, PointElement } from '../model/elements.ts';
 import { generateId } from '../model/ids.ts';
@@ -10,13 +10,13 @@ import type { EditorState } from './editorTypes.ts';
 import { levelElements, takenIds, type LevelPatches } from './levelEdits.ts';
 import type { Level } from '../types.ts';
 import { getProjectUnits, unitsPerMetreOf } from '../utils/units.ts';
+import { simpleRoomBoundary } from './room-ring.js';
 
 export interface AutomaticRoom {
   levelId: string;
   levelName: string;
   point: Point;
   areaM2: number;
-  centrelineArea: boolean;
 }
 
 type Scope = 'level' | 'project';
@@ -119,22 +119,22 @@ export function previewAutomaticRooms(state: EditorState, scope: Scope) {
     const candidates: AutomaticRoom[] = [];
     for (const face of graph.faces) {
       if (occupied.has(face.polygon)) continue;
-      const seed = insidePoint(face.polygon);
-      if (nested.has(face.polygon) || !seed) {
+      const boundary = simpleRoomBoundary(face.polygon);
+      const seed = boundary && insidePoint(boundary);
+      if (nested.has(face.polygon) || !boundary || !seed) {
         skipped++;
         continue;
       }
-      const { area, netPolygon } = roomAreas(face.polygon, walls, upm);
+      const area = signedArea(boundary);
       // Use the same precision the native CSV save uses, then confirm the seed still resolves.
-      const preferred = (netPolygon && insidePoint(netPolygon)) ?? seed;
-      const point = preferred && { x: Number(cleanNumber(String(preferred.x))), y: Number(cleanNumber(String(preferred.y))) };
-      if (!point || !Number.isFinite(area) || area <= 0 ||
+      const point = { x: Number(cleanNumber(String(seed.x))), y: Number(cleanNumber(String(seed.y))) };
+      if (!Number.isFinite(area) || area <= 0 ||
           findSpaceBoundary(graph, point) !== face.polygon) {
         skipped++;
         continue;
       }
       candidates.push({ levelId: level.id, levelName: level.name.trim() || level.id, point,
-        areaM2: area / (upm * upm), centrelineArea: !netPolygon });
+        areaM2: area / (upm * upm) });
     }
     rooms.push(...candidates.sort((a, b) => b.point.y - a.point.y || a.point.x - b.point.x));
   }

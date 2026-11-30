@@ -13,6 +13,61 @@ const lines = (...polylines: number[][][]) => JSON.stringify({ type: 'FeatureCol
     ({ type: 'Feature', properties: { id: `w-${index + 1}` }, geometry: { type: 'LineString', coordinates } })) });
 
 describe('property model evidence', () => {
+  it('derives centre-line room candidates for Web while retaining the original saved polygon for CLI', async () => {
+    const finish = { ...polygon('sp-1', rect(0.1, 0.1, 3.9, 3.9)),
+      properties: { id: 'sp-1', boundary_basis: 'revit-room-finish' } };
+    const files: Record<string, string> = {
+      'project_metadata.json': metadata(),
+      'global/level.csv': 'id,elevation\nlv-1,0',
+      'lv-1/space.csv': 'id,x,y\nsp-1,2,2',
+      'lv-1/space.geojson': collection(finish),
+      'lv-1/wall.geojson': lines(rect(0, 0, 4, 4)),
+    };
+    const read = (path: string) => files[path];
+    const cli = await inspectPropertyModelEvidence(read);
+    expect(cli.levels[0].rooms.items[0]).toMatchObject({ basis: 'revit-room-finish', status: 'stored' });
+    expect(cli.levels[0].rooms.items[0].areaM2).toBeCloseTo(14.44);
+    const web = await inspectPropertyModelEvidence(read, { centerlineRooms: true });
+    expect(web.levels[0].rooms.items[0]).toMatchObject({ basis: 'wall-centerline', areaM2: 16, status: 'derived' });
+  });
+
+  it('binds valid Revit surface observations by revision, scope and table without reusing another slab’s height', async () => {
+    const side = (z: number) => ({ status: 'available', diagnostics: [], faces: [{
+      kind: 'horizontal', loopsM: [rect(0, 0, 4, 4).map(point => [...point, z])],
+      horizontalElevationM: z, minBoundaryZM: z, maxBoundaryZM: z,
+    }] });
+    const observed = (scope: string, z: number) => ({
+      object: { scope, table: 'structure_slab', id: 'ss-1' }, revitUniqueId: `revit-${scope}`,
+      modelFacts: { physicalSurfaces: { status: 'unreviewed', frame: 'revit-host-internal-xyz', unit: 'm',
+        source: 'Revit host faces', top: side(z), bottom: side(z - 0.05) } },
+    });
+    const files: Record<string, string> = {
+      'project_metadata.json': metadata(),
+      'global/level.csv': 'id,elevation\nlv-1,0\nlv-2,3\nlv-3,6',
+    };
+    for (const level of ['lv-1', 'lv-2', 'lv-3']) {
+      files[`${level}/structure_slab.csv`] = 'id\nss-1';
+      files[`${level}/structure_slab.geojson`] = collection(polygon('ss-1', rect(0, 0, 4, 4)));
+    }
+    const bad = observed('lv-3', 6);
+    bad.modelFacts.physicalSurfaces.top.faces[0].horizontalElevationM = 5;
+    const entries = [observed('lv-1', 0), observed('lv-2', 3), observed('lv-2', 3), bad];
+    const writeEvidence = (modelRevision: string) => {
+      files['engineering_evidence.json'] = JSON.stringify({ version: 1, modelRevision, observations: entries });
+    };
+    writeEvidence('rev-a');
+    const read = (path: string) => files[path];
+    const result = await inspectPropertyModelEvidence(read);
+    expect(result.levels[0].surfaces[0].physicalSurfaces).toMatchObject({
+      revitUniqueId: 'revit-lv-1', status: 'unreviewed', top: { faces: [{ horizontalElevationM: 0 }] },
+    });
+    expect(result.levels.slice(1).map(level => level.surfaces[0].physicalSurfaces)).toEqual([null, null]);
+    expect(result.levels[1].diagnostics).toContainEqual(expect.objectContaining({ code: 'duplicate-surface-observation' }));
+    expect(result.levels[2].diagnostics).toContainEqual(expect.objectContaining({ code: 'invalid-physical-surfaces' }));
+    writeEvidence('older');
+    expect((await inspectPropertyModelEvidence(read)).levels[0].surfaces[0].physicalSurfaces).toBeNull();
+  });
+
   it('measures slab unions and deducts only the same-scope hosted opening, preserving existing holes', async () => {
     const files: Record<string, string> = {
       'project_metadata.json': metadata('mm'),

@@ -81,7 +81,7 @@ export function AutomaticRooms({ request }: { request?: { scope: Scope; level: s
         {!!activePreview.skipped && <p className="area-status">有 {activePreview.skipped} 个嵌套或轮廓异常的区域需手工核对。</p>}
         {!!activePreview.unscopedWalls && <p className="area-status">有 {activePreview.unscopedWalls} 段跨层边界缺少可确认的楼层范围。</p>}
         {!!activePreview.rooms.length && <>
-          <p className="area-status">取消勾选不应建房的区域，例如管井。面积随模型墙线派生。</p>
+          <p className="area-status">取消勾选不应建房的区域，例如管井。预览面积按墙中心线计算。</p>
           <ul className="area-parts area-room-preview">
             {activePreview.rooms.map((room, index) => {
               const checked = !excluded.has(index);
@@ -99,7 +99,7 @@ export function AutomaticRooms({ request }: { request?: { scope: Scope; level: s
                   }} />
                   <span>{name}<br /><small>定位点 {area.format(room.point.x)}, {area.format(room.point.y)}</small></span>
                 </label>
-                <small>{area.format(room.areaM2)} m²{room.centrelineArea ? '（墙中心线）' : ''}</small>
+                <small>{area.format(room.areaM2)} m²</small>
               </li>;
             })}
           </ul>

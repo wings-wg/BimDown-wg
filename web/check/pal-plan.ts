@@ -4,6 +4,7 @@ import { sameDwellingMinimum, validDwellingMinimum } from './core/dwelling-count
 import type { DwellingMinimumRule } from './dwelling-minimum-rule.js';
 import type { ConditionalRequirementRule } from './conditional-requirement.js';
 import type { GroupedCountRule } from './grouped-count-rule.js';
+import { hasRoomPlacementConflict, roomPlacementConflict } from './room-placement.js';
 
 export const HEIGHT = 'storey.architectural-height';
 export const ROOM_NET_AREA = 'space.model-recorded-net-area';
@@ -321,6 +322,8 @@ function doorWidthPlan(candidate: Record<string, unknown>, clause: PalClause): D
 
 /** Models propose tool calls and quotes. The server derives values from the original row. */
 function validateProposal(candidate: Record<string, unknown>, clause: PalClause, tools: readonly ToolEntry[]): PalPlan {
+  if (hasRoomPlacementConflict(clause.id, clause.limit))
+    return { kind: 'blocked', gap: 'clarification', reason: roomPlacementConflict };
   const text = [clause.condition, clause.limit].map(value => value.normalize('NFKC'));
   const quantities = text.flatMap(field => [...field.matchAll(quantity)].map(match => normalized(match[0])));
   const ratios = text.flatMap(field => [...field.matchAll(fraction)].map(match => normalized(match[0])));

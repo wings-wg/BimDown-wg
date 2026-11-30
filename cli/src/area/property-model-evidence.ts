@@ -15,6 +15,46 @@ type OpeningStatus = 'hosted-cut' | 'already-in-host-hole' | 'partially-in-host'
   'outside-host' | 'unresolved-host' | 'cross-level-shaft' | 'missing-geometry' | 'geometry-error';
 const scales = new Map(Object.entries({ m: 1, mm: 0.001, ft: 0.3048, in: 0.0254 }));
 const epsilonM2 = 0.000001;
+const elevationToleranceM = 0.000001;
+const scopedKey = (scope: string, table: string, id: string) => JSON.stringify([scope, table, id]);
+
+function summarizeSurfaceSide(side: any) {
+  if (!['available', 'partial', 'unavailable'].includes(side?.status) || !Array.isArray(side.faces) ||
+      !Array.isArray(side.diagnostics) || !side.diagnostics.every((item: unknown) => typeof item === 'string') ||
+      (side.status === 'unavailable') !== (side.faces.length === 0)) return null;
+  const faces = [];
+  for (const face of side.faces) {
+    if (!['horizontal', 'inclined', 'nonplanar'].includes(face?.kind) ||
+        !Array.isArray(face.loopsM) || !face.loopsM.length ||
+        !Number.isFinite(face.minBoundaryZM) || !Number.isFinite(face.maxBoundaryZM) ||
+        face.minBoundaryZM > face.maxBoundaryZM || (face.kind === 'horizontal'
+          ? !Number.isFinite(face.horizontalElevationM) : face.horizontalElevationM !== null)) return null;
+    const elevations: number[] = [];
+    for (const loop of face.loopsM) {
+      if (!Array.isArray(loop) || loop.length < 4 || !loop.every(point =>
+        Array.isArray(point) && point.length === 3 && point.every(Number.isFinite))) return null;
+      if (!loop[0].every((coordinate: number, axis: number) => coordinate === loop[loop.length - 1][axis])) return null;
+      for (const point of loop) elevations.push(point[2]);
+    }
+    const min = elevations.reduce((a, b) => Math.min(a, b));
+    const max = elevations.reduce((a, b) => Math.max(a, b));
+    if (Math.abs(face.minBoundaryZM - min) > elevationToleranceM || Math.abs(face.maxBoundaryZM - max) > elevationToleranceM ||
+        (face.kind === 'horizontal' && (Math.abs(face.horizontalElevationM - min) > elevationToleranceM ||
+          Math.abs(face.horizontalElevationM - max) > elevationToleranceM))) return null;
+    faces.push({ kind: face.kind as 'horizontal' | 'inclined' | 'nonplanar', boundaryLoopCount: face.loopsM.length,
+      minBoundaryZM: min, maxBoundaryZM: max, horizontalElevationM: face.horizontalElevationM as number | null });
+  }
+  return { status: side.status as 'available' | 'partial' | 'unavailable', faces, diagnostics: side.diagnostics as string[] };
+}
+
+function summarizePhysicalSurfaces(input: any) {
+  if (input?.status !== 'unreviewed' || input.frame !== 'revit-host-internal-xyz' || input.unit !== 'm' ||
+      typeof input.source !== 'string' || !input.source.trim()) return null;
+  const top = summarizeSurfaceSide(input.top);
+  const bottom = summarizeSurfaceSide(input.bottom);
+  return top && bottom ? { frame: 'revit-host-internal-xyz', unit: 'm', status: 'unreviewed',
+    source: input.source as string, top, bottom } : null;
+}
 
 function indexUnique<T>(values: T[], idOf: (value: T) => unknown, path: string, diagnostics: Diagnostic[]) {
   const index = new Map<string, T>();
@@ -32,7 +72,7 @@ function indexUnique<T>(values: T[], idOf: (value: T) => unknown, path: string, 
 }
 
 /** Inventory horizontal projections for review without adopting a property area or inferring ownership. */
-export async function inspectPropertyModelEvidence(read: ReadText) {
+export async function inspectPropertyModelEvidence(read: ReadText, { centerlineRooms = false } = {}) {
   const diagnostics: Diagnostic[] = [];
   const metadata = JSON.parse((await read('project_metadata.json')) ?? 'null');
   const inputUnits = metadata?.units ?? 'm';
@@ -41,15 +81,27 @@ export async function inspectPropertyModelEvidence(read: ReadText) {
     throw new Error('模型取证需要 BIMDown 格式版本 2 及受支持的坐标单位。');
   const modelRevision = typeof metadata.engineering_revision === 'string' && metadata.engineering_revision.trim()
     ? metadata.engineering_revision : null;
+  const engineeringPath = 'engineering_evidence.json';
+  const observedSurfaces = new Map<string, { revitUniqueId: string; input: unknown }[]>();
   if (!modelRevision) diagnostics.push({ code: 'missing-model-revision', path: 'project_metadata.json' });
   else {
-    const path = 'engineering_evidence.json';
+    const path = engineeringPath;
     const text = await read(path);
     if (text) {
       try {
         const evidence = JSON.parse(text);
-        if (evidence?.version !== 1 || evidence.modelRevision !== modelRevision)
+        if (evidence?.version !== 1 || evidence.modelRevision !== modelRevision) {
           diagnostics.push({ code: 'engineering-revision-mismatch', path });
+        } else if (Array.isArray(evidence.observations)) {
+          for (const item of evidence.observations) {
+            const ref = item?.object;
+            if (typeof ref?.scope !== 'string' || !surfaceTables.includes(ref.table) || typeof ref.id !== 'string') continue;
+            const key = scopedKey(ref.scope, ref.table, ref.id);
+            const matches = observedSurfaces.get(key) ?? [];
+            matches.push({ revitUniqueId: item.revitUniqueId, input: item.modelFacts?.physicalSurfaces });
+            observedSurfaces.set(key, matches);
+          }
+        }
       } catch { diagnostics.push({ code: 'invalid-engineering-evidence', path }); }
     }
   }
@@ -199,7 +251,7 @@ export async function inspectPropertyModelEvidence(read: ReadText) {
 
     const roomLayer = await load(id, 'space', issues);
     let walls: Awaited<ReturnType<typeof loadWalls>> = [];
-    if (needsRoomBoundary(roomLayer)) {
+    if (needsRoomBoundary(roomLayer, centerlineRooms)) {
       walls = await loadWalls(id, issues);
       const global = await (globalWalls ??= loadWalls('global', diagnostics).then(walls => walls.filter(wall => {
         const scoped = Number.isFinite(wall.base) && Number.isFinite(wall.top) && wall.top > wall.base;
@@ -210,13 +262,24 @@ export async function inspectPropertyModelEvidence(read: ReadText) {
     }
     const rooms = inspectRoomEvidence(id, roomLayer, scale, {
       segments: walls.flatMap(wall => wall.segments), sourceFiles: [...new Set(walls.map(wall => wall.path))],
-    });
+    }, centerlineRooms);
     if (!rooms.rowCount) issues.push({ code: 'no-space-rows', path: roomLayer.csv });
     if (!rooms.outlineIds.length && !rooms.derivedOutlineIds.length) issues.push({ code: 'no-space-outlines', path: roomLayer.path });
     for (const orphanId of rooms.orphanOutlineIds) issues.push({ code: 'orphan-room-outline', path: roomLayer.path, id: orphanId });
     scans.push({ id, name, elevationM, roleHint, scopeStatus: 'unreviewed' as const, projectedAreaM2, netProjectionM2,
-      surfaces: surfaces.map(surface => ({ ...surface.ref, path: surface.path, modelFunction: surface.modelFunction,
-        polygonAreaM2: surface.polygon.getArea() })),
+      surfaces: surfaces.map(surface => {
+        const matches = observedSurfaces.get(scopedKey(id, surface.ref.table, surface.ref.id));
+        const observation = matches?.length === 1 ? matches[0] : null;
+        const summary = observation?.input && typeof observation.revitUniqueId === 'string' && observation.revitUniqueId.trim()
+          ? summarizePhysicalSurfaces(observation.input) : null;
+        if (matches && (matches.length > 1 || (observation?.input != null && !summary))) {
+          issues.push({ code: matches.length > 1 ? 'duplicate-surface-observation' : 'invalid-physical-surfaces',
+            path: engineeringPath, id: `${id}/${surface.ref.table}/${surface.ref.id}` });
+        }
+        return { ...surface.ref, path: surface.path, modelFunction: surface.modelFunction,
+          polygonAreaM2: surface.polygon.getArea(), physicalSurfaces: summary && observation
+            ? { ...summary, path: engineeringPath, revitUniqueId: observation.revitUniqueId } : null };
+      }),
       openings: openingItems, rooms, diagnostics: issues });
   }
   const idsByElevation = new Map<number, string[]>();

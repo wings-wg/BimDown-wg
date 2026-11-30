@@ -79,6 +79,8 @@ export function calculateProjectAreasFromText(
     parts.push({ id: selection.id, owner: selection.owner, kind: selection.kind, factor: selection.factor,
       source: selection.source, features, rings });
     origins.push({ partId: selection.id, geometry: relative, elementId: selection.elementId,
+      ...(typeof feature.properties?.boundary_basis === 'string' && { boundaryBasis: feature.properties.boundary_basis }),
+      ...(feature.properties?.boundary_source === 'model-wall-graph' && { boundarySource: 'model-wall-graph' }),
       featureEvidence: room ?? null, inputUnits: meta.units });
   }
   const result = calculateAreas({ ...config, parts });

@@ -49,20 +49,21 @@ type RoomSource = {
 };
 type Boundary = { segments: Segment[]; sourceFiles: string[] };
 
-export function needsRoomBoundary(layer: RoomSource) {
+export function needsRoomBoundary(layer: RoomSource, centerlineOnly = false) {
   if (layer.invalidGeometryFile) return false;
-  return [...layer.rows.index.keys()].some(id => !layer.shapes.index.has(id) && !layer.shapes.duplicates.has(id));
+  return [...layer.rows.index.keys()].some(id => !layer.shapes.duplicates.has(id) &&
+    (!layer.shapes.index.has(id) || (centerlineOnly && layer.shapes.index.get(id)?.properties?.boundary_basis !== 'wall-centerline')));
 }
 
 /** Match saved polygons or wall-centre faces to level-scoped room seeds. All areas are candidates. */
-export function inspectRoomEvidence(level: string, layer: RoomSource, scale: number, boundary: Boundary) {
+export function inspectRoomEvidence(level: string, layer: RoomSource, scale: number, boundary: Boundary, centerlineOnly = false) {
   const seeds = new Map<string, RoomSeed>();
   for (const [id, row] of layer.rows.index) {
     if (!hasSeedCoordinate(row.x) || !hasSeedCoordinate(row.y)) continue;
     const xy = metricPosition([Number(row.x), Number(row.y)], scale);
     if (xy) seeds.set(id, { id, x: xy[0], y: xy[1] });
   }
-  const derived = boundary.segments.length && needsRoomBoundary(layer)
+  const derived = boundary.segments.length && needsRoomBoundary(layer, centerlineOnly)
     ? deriveRooms(level, boundary.segments, [...seeds.values()]) : undefined;
   const sharedSeeds = new Set(derived?.roomIssues.filter(issue => issue.kind === 'shared').flatMap(issue => issue.spaceIds));
   const faces = new Map<Face, ReturnType<typeof readPropertyPolygon>>();
@@ -85,7 +86,7 @@ export function inspectRoomEvidence(level: string, layer: RoomSource, scale: num
       unresolved.set(id, 'invalid-or-redundant-saved-outline');
       continue;
     }
-    if (saved) {
+    if (saved && (!centerlineOnly || saved.properties?.boundary_basis === 'wall-centerline')) {
       try {
         const geometry = readPropertyPolygon(saved.geometry, scale);
         if (seed && !geometry.polygon.contains(geoJsonToJsts({ type: 'Point', coordinates: [seed.x, seed.y] })!)) {

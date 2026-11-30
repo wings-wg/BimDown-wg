@@ -67,6 +67,17 @@ fields:
       revitUniqueId: "UniqueId in the source host document"
       modelFacts: "observed values and source API, specific to the table"
       reviewRequired: "open confirmations and extraction diagnostics"
+      physicalSurfaces:
+        path: "modelFacts.physicalSurfaces on slab, structure_slab and roof observations"
+        status: "unreviewed"
+        frame: "revit-host-internal-xyz"
+        unit: "m"
+        source: "HostObjectUtils top/bottom face references and Face.GetEdgesAsCurveLoops"
+        top: "Side with available, partial or unavailable status, faces and diagnostics"
+        bottom: "Same format as top"
+        faces: "Each face records kind, edgeSampling and closed XYZ loopsM in API order"
+        elevation: "horizontalElevationM only for horizontal planar faces. minBoundaryZM and maxBoundaryZM bound only the recorded edge vertices."
+        limitation: "The geometry covers host element faces; it does not establish structural layer boundaries, full cover or clear height."
   - name: applicability
     type: array
     required: true
