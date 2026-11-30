@@ -3,6 +3,7 @@ import { HEIGHT } from './pal-plan.js';
 import { fingerprint } from './check-run-fingerprint.js';
 import { stairHeadroomBranches, stairHeadroomTables } from './component-minimum.js';
 import { WINDOW_SILL_HEIGHT } from './conditional-requirement.js';
+import { groupedCountProfiles } from './grouped-count-rule.js';
 import { TOOL_PROFILES } from './core/tool-recipes.js';
 import type { parseEvidence } from './tool-evidence.js';
 
@@ -41,6 +42,10 @@ export function indexCheckEvidence(evidence: ReturnType<typeof parseEvidence> | 
     for (const field of ['spaceRelations', 'stairHeadroomCoverage', 'dwellingInventory', 'windowGuards'] as const) {
       if (evidence[field] !== undefined) add(field, field, evidence[field]);
     }
+    for (const profile of Object.keys(groupedCountProfiles)) {
+      const inventory = evidence.countInventories?.[profile];
+      if (inventory !== undefined) add(`count-inventory:${profile}`, profile, inventory);
+    }
   }
 
   const hashes = new Map<string, Promise<string>>();
@@ -63,6 +68,7 @@ export function indexCheckEvidence(evidence: ReturnType<typeof parseEvidence> | 
     else if (item.conditionalRequirementRule) selected = [applicability('window', id),
       measurements('window', WINDOW_SILL_HEIGHT), 'windowGuards'];
     else if (item.dwellingMinimumRule) selected = [applicability('project', id), 'dwellingInventory'];
+    else if (item.groupedCountRule) selected = [applicability('project', id), `count-inventory:${item.groupedCountRule.profile}`];
     else if (item.componentMinimumRule) selected = ['stairHeadroomCoverage', ...Object.entries(stairHeadroomTables)
       .flatMap(([table, branch]) => [applicability(table, id), measurements(table, stairHeadroomBranches[branch].concept)])];
     else if (item.libraryTool) {

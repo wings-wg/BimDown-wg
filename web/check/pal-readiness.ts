@@ -23,6 +23,8 @@ export const blockerLabels = {
   'confirm-dwelling-inventory': '项目编号、整项目住房清单或总户数待确认',
   'confirm-dwelling-classification': '逐户无障碍住房分类待确认',
   'confirm-dwelling-rule-basis': '项目适用性与配建依据待确认',
+  'confirm-group-inventory': '分组范围、独立总数或完整成员清单待确认',
+  'confirm-group-classification': '分组成员的工程条件或复核来源待确认',
   'confirm-window-sill': '外窗类型、窗台净高或起算面待确认',
   'confirm-window-guard': '低窗台防护措施待确认',
   'missing-outline': '缺少房间轮廓证据',
@@ -82,7 +84,7 @@ export function diagnosePalResults<T extends Finding>(items: CheckItem[], rows: 
 
   function diagnose(row: T, item: CheckItem): PalDiagnosis {
     const object = row.object;
-    if ((item.componentMinimumRule || item.dwellingMinimumRule || item.conditionalRequirementRule) && row.blocker)
+    if ((item.componentMinimumRule || item.dwellingMinimumRule || item.conditionalRequirementRule || item.groupedCountRule) && row.blocker)
       return { blockers: [row.blocker] };
     if (!object) return { blockers: ['missing-object'] };
     const candidate = candidateFor(object);

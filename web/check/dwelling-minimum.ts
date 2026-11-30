@@ -1,4 +1,5 @@
 import { evaluateDwellingMinimum, sameDwellingMinimum, validDwellingMinimum, type MinimumDwellingCount } from './core/dwelling-count.js';
+import { checkInventoryCount, countClassifiedMembers } from './core/inventory-count.js';
 import { textPresent } from './core/tool-recipes.js';
 import { validateDwellingMinimumRule, type DwellingMinimumRule } from './dwelling-minimum-rule.js';
 import type { Blocker } from './pal-readiness.js';
@@ -21,19 +22,20 @@ export function inspectDwellingInventory(value: unknown, projectId: string | und
       ![unit.building, unit.id].every(textPresent) || (unit.accessible !== null && typeof unit.accessible !== 'boolean') ||
       typeof unit.confirmed !== 'boolean' || (unit.source !== undefined && typeof unit.source !== 'string')))
     return { problem: '逐户记录缺少有效的幢号、户号或分类。', blocker: 'confirm-dwelling-inventory' as const };
-  const keys = new Set(dwellings.map(unit => JSON.stringify([unit.building.trim(), unit.id.trim()])));
-  if (keys.size !== dwellings.length)
+  const countProblem = checkInventoryCount(dwellings.map(unit => JSON.stringify([unit.building.trim(), unit.id.trim()])), expectedCount);
+  if (countProblem === 'duplicate')
     return { problem: '同一楼幢内有重复户号，请核对整项目住房清单。', blocker: 'input-conflict' as const };
   if (complete !== true || typeof expectedCount !== 'number' || !Number.isSafeInteger(expectedCount) || expectedCount <= 0 ||
       !textPresent(scopeSource) || !textPresent(countSource))
     return { problem: '整项目范围和独立核定总户数须经复核，并填写各自来源。', blocker: 'confirm-dwelling-inventory' as const };
-  if (dwellings.length !== expectedCount)
+  if (countProblem)
     return { problem: `逐户记录数 ${dwellings.length} 与独立核定总户数 ${expectedCount} 不一致。`,
       blocker: 'confirm-dwelling-inventory' as const };
   const rows = dwellings.map(({ building, id, accessible, source, confirmed }) => ({ building: building.trim(), id: id.trim(),
     accessible, source: source?.trim(), confirmed: confirmed && accessible !== null && textPresent(source) }));
+  const count = countClassifiedMembers(rows.map(row => row.confirmed ? row.accessible : null));
   return { inventory: { projectId, scope: inventory.scope, complete, scopeSource, countSource, expectedCount, dwellings: rows },
-    confirmedAccessible: rows.filter(row => row.confirmed && row.accessible).length,
+    confirmedAccessible: count.qualifying,
     unconfirmed: rows.filter(row => !row.confirmed) };
 }
 

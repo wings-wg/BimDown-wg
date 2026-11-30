@@ -3,6 +3,7 @@ import type { ComponentMinimumRule, StairHeadroomBranch } from './component-mini
 import { sameDwellingMinimum, validDwellingMinimum } from './core/dwelling-count.js';
 import type { DwellingMinimumRule } from './dwelling-minimum-rule.js';
 import type { ConditionalRequirementRule } from './conditional-requirement.js';
+import type { GroupedCountRule } from './grouped-count-rule.js';
 
 export const HEIGHT = 'storey.architectural-height';
 export const ROOM_NET_AREA = 'space.model-recorded-net-area';
@@ -29,6 +30,7 @@ export type PalPlan =
   | Pick<ComponentMinimumRule, 'kind' | 'profile' | 'thresholds'> & { quotes: Record<StairHeadroomBranch, string> }
   | Pick<DwellingMinimumRule, 'kind' | 'profile' | 'minimumCount' | 'minimumFraction'> & { quotes: [string, string] }
   | Pick<ConditionalRequirementRule, 'kind' | 'profile' | 'sillThreshold'> & { quote: string }
+  | Pick<GroupedCountRule, 'kind' | 'profile' | 'minimum'> & { quote: string }
   | { kind: 'blocked'; reason: string; gap?: 'missing-tool' | 'clarification' | 'external-evidence' };
 export interface PalResult { id: string; plan: PalPlan }
 
@@ -47,6 +49,7 @@ export const PAL_PROMPT = [
   '若明确禁止上层卫生间与下层卧室、起居室、厨房及餐厅投影有正面积相交，可返回 {"id":"...","kind":"space-projection-exclusion"}。适用对象与下层清单须确认。',
   '对于楼梯梯段和平台各有一个明确的净高下限，且无其他限值或例外的条款，返回 {"id":"...","kind":"component-minimum","profile":"stair-headroom","thresholds":{"flight":"梯段原文数字及单位","landing":"平台原文数字及单位"}}。允许原文要求核对梁、风管或管线，量测范围由复核证据确认。',
   '若明确要求新建住宅项目的无障碍住房同时达到全项目总户数的一定比例和一个最少套数，可返回 {"id":"...","kind":"dwelling-count-minimum","profile":"accessible-dwellings","minimumCount":"原文整数","minimumFraction":"原文比例"}。逐户清单和适用配建依据由项目复核。分期、分幢或其他例外不能省略。',
+  '设电梯的住宅单元逐单元核查担架电梯最低台数，或新建住宅整项目要求所有固定车位已建充电设施或预留安装条件时，可返回 {"id":"...","kind":"grouped-count-minimum","profile":"stretcher-elevators 或 ev-ready-fixed-parking","minimum":"原文整数或百分数"}。电梯轿厢、井道和开门净宽及车位的配电、桥架条件由工程证据确认。',
   '若明确要求外窗窗台净高严格低于限值时必须设防护，可返回 {"id":"...","kind":"conditional-requirement","profile":"window-sill-protection","sillThreshold":"原文数字及单位"}。飘窗的起算面按已确认可踏面绑定。其他例外、不同触发方向或防护尺寸条款不得合并省略。',
   '不能用已有原语表达时返回 blocked，可加 gap: missing-tool、clarification 或 external-evidence。楼高不是室内净高，门洞宽度不是通行净宽，楼板名义 thickness 不是已确认结构层厚。',
 ].join('\n');
@@ -91,6 +94,16 @@ const blocked = (reason: string): PalPlan => ({ kind: 'blocked', reason });
 
 function strictlyKeys(candidate: Record<string, unknown>, keys: readonly string[]) {
   return Object.keys(candidate).length === keys.length && keys.every(key => Object.hasOwn(candidate, key));
+}
+
+export function readPalBlockedProposal(candidate: Record<string, unknown>): Extract<PalPlan, { kind: 'blocked' }> | undefined {
+  if (candidate.kind !== 'blocked' || typeof candidate.reason !== 'string' || !candidate.reason.trim()) return;
+  const reason = candidate.reason.trim().slice(0, 240);
+  if (strictlyKeys(candidate, ['id', 'kind', 'reason'])) return { kind: 'blocked', reason };
+  const { gap } = candidate;
+  if (strictlyKeys(candidate, ['id', 'kind', 'reason', 'gap']) &&
+      (gap === 'missing-tool' || gap === 'clarification' || gap === 'external-evidence'))
+    return { kind: 'blocked', reason, gap };
 }
 
 function windowSillProtectionPlan(candidate: Record<string, unknown>, clause: PalClause): PalPlan {
@@ -165,6 +178,34 @@ function dwellingMinimumPlan(candidate: Record<string, unknown>, clause: PalClau
     : unclear('需从原文确认新建住宅项目范围及最低套数和比例。');
 }
 
+function groupedCountPlan(candidate: Record<string, unknown>, clause: PalClause): PalPlan {
+  const unclear = (reason: string): PalPlan => ({ kind: 'blocked', gap: 'clarification', reason });
+  const { profile, minimum: quote } = candidate;
+  if (!strictlyKeys(candidate, ['id', 'kind', 'profile', 'minimum']) || typeof quote !== 'string')
+    return unclear('分组计数方案需绑定原文最低台数或固定车位覆盖率。');
+  const [target, attribute, condition, limit, scope, note] =
+    [clause.target, clause.attribute, clause.condition, clause.limit, clause.applicability, clause.note]
+      .map(text => normalized(text).replace(/[。.]$/, ''));
+  if (profile === 'stretcher-elevators') {
+    const required = /^(?:每单元|每个设电梯的住宅单元)(?:至少|不少于)(\d+)台可容纳担架的电梯$/.exec(limit)?.[1];
+    const failed = /^设电梯(?:的住宅)?单元中担架电梯数少于(\d+)判fail$/.exec(condition)?.[1];
+    const minimum = Number(required);
+    if (target === '担架电梯' && /^(?:电梯属性(?:stretchercapable)?|担架适用性)$/.test(attribute) &&
+        /^(?:所有)?设电梯的住宅单元$/.test(scope) && (!note || /^轿厢与井道尺寸[、,]开门净宽须同时核查$/.test(note)) &&
+        required === normalized(quote) && Number.isSafeInteger(minimum) && minimum > 0 &&
+        (!condition || (failed !== undefined && Number(failed) === minimum)))
+      return { kind: 'grouped-count-minimum', profile, minimum, quote };
+    return unclear('须确认设电梯的住宅单元范围、最低台数、轿厢、井道及开门净宽要求。');
+  }
+  if (profile === 'ev-ready-fixed-parking' && target === '固定车位充电设施' &&
+      /^预留安装条件标志\/充电桩数量$/.test(attribute) && scope === '新建住宅项目' &&
+      /^固定车位100%建设充电设施或预留安装条件$/.test(limit) && normalized(quote) === '100%' &&
+      (!condition || /^预留比例低于100%固定车位判fail$/.test(condition)) &&
+      (!note || /^须与配电箱容量[、,]电缆桥架余量交叉核查$/.test(note)))
+    return { kind: 'grouped-count-minimum', profile, minimum: 100, quote };
+  return unclear('须确认整项目固定车位、设施或预留条件以及配电和桥架核查范围。');
+}
+
 function stairHeadroomPlan(candidate: Record<string, unknown>, clause: PalClause): PalPlan {
   const unclear = (reason: string): PalPlan => ({ kind: 'blocked', gap: 'clarification', reason });
   const proposal = candidate.thresholds as Record<string, unknown> | null;
@@ -207,7 +248,19 @@ function stairHeadroomPlan(candidate: Record<string, unknown>, clause: PalClause
     quotes: { flight: proposal.flight as string, landing: proposal.landing as string } };
 }
 
-/** The explicit table format for a single residential storey lower limit is deterministic. */
+function readStoreyComparison(text: string) {
+  const match = /^(?:(?:从)?本层楼面(?:到|至)(?:上一层|上层|楼上)对应楼面,)?(?:(?:各|全部)?(?:新建)?住宅(?:楼层的?)?)?(?:建筑)?层高(低于|小于|高于|大于|不应低于|不低于|不得低于|不得小于|不小于|至少|不应高于|不高于|不得高于|不得大于|不大于|不应超过|不超过|不得超过|至多|[≥≤])(\d+(?:\.\d+)?(?:mm|m|毫米|米))(判fail)?[。.]?$/
+    .exec(text);
+  if (!match) return undefined;
+  const [, comparison, quote, failure] = match;
+  const rejectsBelow = comparison === '低于' || comparison === '小于';
+  const rejectsAbove = comparison === '高于' || comparison === '大于';
+  if (Boolean(failure) !== (rejectsBelow || rejectsAbove)) return undefined;
+  const operator = rejectsBelow || /低于|小于|至少|≥/.test(comparison) ? '>=' as const : '<=' as const;
+  return { quote, operator, value: readQuantity(quote, 'm') };
+}
+
+/** Parse explicit inclusive storey limits with a confirmed residential scope in the row. */
 export function localStoreyHeightPlan(clause: PalClause): Extract<PalPlan, { kind: 'scalar' }> | undefined {
   const target = normalized(clause.target);
   const attribute = normalized(clause.attribute);
@@ -216,13 +269,12 @@ export function localStoreyHeightPlan(clause: PalClause): Extract<PalPlan, { kin
       !/^(?:全部|各)?(?:新建)?住宅楼层$/.test(normalized(clause.applicability))) return undefined;
   const note = normalized(clause.note);
   if (note && !/^区分结构层高与建筑层高(?:;净高另按[jt\d、,-]+核查)?[。.]?$/.test(note)) return undefined;
-  const match = /^(?:建筑)?层高\s*低于\s*(\d+(?:\.\d+)?\s*(?:mm|m|毫米|米))\s*判fail[。.]?$/i
-    .exec(clause.condition.normalize('NFKC').trim());
-  const limit = /^(?:新建)?住宅(?:建筑)?层高(?:不应低于|不低于|不得低于|不得小于|不小于|至少)(\d+(?:\.\d+)?(?:mm|m|毫米|米))[。.]?$/
-    .exec(normalized(clause.limit));
-  if (!match || !limit || readQuantity(normalized(match[1]), 'm') !== readQuantity(limit[1], 'm')) return undefined;
+  const comparisons = [clause.condition, clause.limit].map(normalized).filter(Boolean).map(readStoreyComparison);
+  const first = comparisons[0];
+  if (!first?.value || comparisons.some(entry => !entry || entry.value !== first.value || entry.operator !== first.operator))
+    return undefined;
   const plan = validateProposal({ id: clause.id, kind: 'scalar', concept: HEIGHT, scope: scalarBindings[HEIGHT].scope,
-    operator: '>=', threshold: match[1] }, clause, []);
+    operator: first.operator, threshold: first.quote }, clause, []);
   return plan.kind === 'scalar' ? plan : undefined;
 }
 
@@ -274,14 +326,8 @@ function validateProposal(candidate: Record<string, unknown>, clause: PalClause,
   const ratios = text.flatMap(field => [...field.matchAll(fraction)].map(match => normalized(match[0])));
   const quoteValue = (quote: unknown, unit: 'm' | 'm2') =>
     typeof quote === 'string' && quantities.includes(normalized(quote)) ? readQuantity(normalized(quote), unit) : undefined;
-  if (candidate.kind === 'blocked' && typeof candidate.reason === 'string' && candidate.reason.trim()) {
-    const reason = candidate.reason.trim().slice(0, 240);
-    if (strictlyKeys(candidate, ['id', 'kind', 'reason'])) return blocked(reason);
-    const { gap } = candidate;
-    if (strictlyKeys(candidate, ['id', 'kind', 'reason', 'gap']) &&
-        (gap === 'missing-tool' || gap === 'clarification' || gap === 'external-evidence'))
-      return { kind: 'blocked', reason, gap };
-  }
+  const diagnostic = readPalBlockedProposal(candidate);
+  if (diagnostic) return diagnostic;
   if (candidate.kind === 'conditional-requirement') return windowSillProtectionPlan(candidate, clause);
   if (/窗台/.test(text.join(' ')) && /防护/.test(text.join(' ')))
     return { kind: 'blocked', gap: 'clarification', reason: '须保留窗台净高触发条件和防护措施要求。' };
@@ -289,6 +335,7 @@ function validateProposal(candidate: Record<string, unknown>, clause: PalClause,
     blocked('四类门的限值、比较方向或原文适用条件未能一致绑定。');
   if (candidate.kind === 'component-minimum') return stairHeadroomPlan(candidate, clause);
   if (candidate.kind === 'dwelling-count-minimum') return dwellingMinimumPlan(candidate, clause);
+  if (candidate.kind === 'grouped-count-minimum') return groupedCountPlan(candidate, clause);
   if (candidate.kind === 'space-projection-exclusion') {
     const words = [clause.target, clause.condition, clause.limit].join(' ');
     const match = /^(?:本层|上层)?卫生间(?:的)?投影(落在|与)下层((?:卧室|起居室(?:\(厅\))?|厨房|餐厅)(?:[、,或和](?:卧室|起居室(?:\(厅\))?|厨房|餐厅)){3})(发生叠合|正面积相交|投影相交|重叠|叠合|相交)?判fail[。.]?$/

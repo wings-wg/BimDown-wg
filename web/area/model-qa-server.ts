@@ -57,14 +57,16 @@ type ModelConfiguration = {
   key?: string;
   cloudProvider?: CloudQaProvider;
   thinking?: boolean;
+  provider?: 'ollama';
 };
 type CloudSession = { configuration: ModelConfiguration; expiresAt: number };
 type ChatMessage = { role: 'system' | 'user'; content: string };
 
 function describe(configuration: ModelConfiguration | undefined): Partial<ModelQaStatus> {
   if (!configuration) return {};
-  const { model, endpoint, cloudProvider, thinking } = configuration;
-  return { model, host: endpoint.host, ...(cloudProvider && { cloudProvider }), ...(thinking !== undefined && { thinking }) };
+  const { model, endpoint, cloudProvider, thinking, provider } = configuration;
+  return { model, host: endpoint.host, ...(cloudProvider && { cloudProvider }), ...(thinking !== undefined && { thinking }),
+    ...(provider === 'ollama' && { palBatchSize: 1 }) };
 }
 
 function parseCloudSettings(value: unknown, current?: ModelConfiguration): ModelConfiguration {
@@ -84,7 +86,8 @@ function parseCloudSettings(value: unknown, current?: ModelConfiguration): Model
   };
 }
 
-async function complete(fetchModel: typeof fetch, configuration: ModelConfiguration, messages: ChatMessage[], timeout: number) {
+async function complete(fetchModel: typeof fetch, configuration: ModelConfiguration, messages: ChatMessage[], timeout: number,
+  format: 'text' | 'pal-rules' = 'text') {
   let response: Response;
   try {
     response = await fetchModel(configuration.endpoint, {
@@ -93,6 +96,9 @@ async function complete(fetchModel: typeof fetch, configuration: ModelConfigurat
       body: JSON.stringify({
         model: configuration.model, stream: false, messages,
         ...(configuration.thinking !== undefined && { thinking: { type: configuration.thinking ? 'enabled' : 'disabled' } }),
+        ...(format === 'pal-rules' && configuration.provider === 'ollama' && {
+          reasoning_effort: 'none', response_format: { type: 'json_object' },
+        }),
       }),
     });
   } catch {
@@ -121,7 +127,9 @@ export function createModelQaHandler(env: Record<string, string>, fetchModel: ty
     if (['http:', 'https:'].includes(candidate.protocol) && !candidate.username && !candidate.password)
       endpoint = candidate;
   } catch { /* An unset or malformed endpoint leaves local evidence queries available. */ }
-  const defaultConfiguration: ModelConfiguration | undefined = endpoint && model ? { endpoint, model, key } : undefined;
+  const defaultConfiguration: ModelConfiguration | undefined = endpoint && model ? {
+    endpoint, model, key, ...(env.BIMDOWN_QA_PROVIDER === 'ollama' && { provider: 'ollama' }),
+  } : undefined;
   const sessions = new Map<string, CloudSession>();
   return async (req: IncomingMessage, res: ServerResponse) => {
     if (req.headers['sec-fetch-site'] === 'cross-site' ||
@@ -236,7 +244,7 @@ export function createModelQaHandler(env: Record<string, string>, fetchModel: ty
         const answer = await complete(fetchModel, configuration, [
           { role: 'system', content: PAL_PROMPT },
           { role: 'user', content: JSON.stringify({ clauses, ...palToolContext(tools) }) },
-        ], 60_000);
+        ], 60_000, 'pal-rules');
         let results;
         try { results = validatePalResponse(answer, clauses.filter(clause => clause !== undefined), tools); }
         catch { return reply(res, 502, { error: '语言模型未返回可验证的 PAL 规则列表。' }); }

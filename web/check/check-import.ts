@@ -8,6 +8,7 @@ import { validateSpaceOverlapRule, type SpaceOverlapRule } from './space-overlap
 import { validateComponentMinimum, type ComponentMinimumRule } from './component-minimum.js';
 import { validateDwellingMinimumRule, type DwellingMinimumRule } from './dwelling-minimum-rule.js';
 import { validateConditionalRequirement, type ConditionalRequirementRule } from './conditional-requirement.js';
+import { groupedCountProfiles, validateGroupedCountRule, type GroupedCountRule } from './grouped-count-rule.js';
 
 export { HEIGHT, ROOM_NET_AREA } from './pal-plan.js';
 type Rule = ScalarRuleSet['rules'][number];
@@ -22,6 +23,7 @@ export interface CheckItem {
   componentMinimumRule?: ComponentMinimumRule;
   dwellingMinimumRule?: DwellingMinimumRule;
   conditionalRequirementRule?: ConditionalRequirementRule;
+  groupedCountRule?: GroupedCountRule;
   reason?: string;
   clause?: PalClause;
   plan?: PalPlan;
@@ -52,7 +54,12 @@ export function importJsonRules(text: string, tools: readonly ToolEntry[] = []):
   const parsed = JSON.parse(text);
   if (!Array.isArray(parsed?.rules)) throw new Error('JSON 文件须包含 rules 数组。');
   return ensureItems(parsed.rules.map((rule: (Rule & { registeredToolId?: string }) | ClearHeightRule | DoorWidthRule |
-    SpaceOverlapRule | ComponentMinimumRule | DwellingMinimumRule | ConditionalRequirementRule): CheckItem => {
+    SpaceOverlapRule | ComponentMinimumRule | DwellingMinimumRule | ConditionalRequirementRule | GroupedCountRule): CheckItem => {
+    if (rule && 'kind' in rule && rule.kind === 'grouped-count-minimum') {
+      validateGroupedCountRule(rule);
+      const base = { id: rule.id, source: rule.source, title: groupedCountProfiles[rule.profile].title };
+      return rule.reviewed ? { ...base, groupedCountRule: rule } : { ...base, reason: '规则包中的条款尚未审核。' };
+    }
     if (rule && 'kind' in rule && rule.kind === 'conditional-requirement') {
       validateConditionalRequirement(rule);
       const base = { id: rule.id, source: rule.source, title: '外窗窗台与防护' };
@@ -107,11 +114,17 @@ export function bindPalPlan(item: CheckItem, plan: PalPlan, tools: readonly Tool
   if (!item.clause) return item;
   const base = { ...item, plan, rule: undefined, clearHeightRule: undefined, doorWidthRule: undefined,
     overlapRule: undefined, componentMinimumRule: undefined, dwellingMinimumRule: undefined, conditionalRequirementRule: undefined,
-    libraryTool: undefined, reason: undefined };
+    groupedCountRule: undefined, libraryTool: undefined, reason: undefined };
   if (plan.kind === 'blocked') return { ...base, reason: plan.reason };
   const common = { id: item.id, source: item.source, version: 'pal-1', reviewed: false,
     applicability: item.clause.applicability || item.clause.target || '适用范围须由审核人确认' };
   try {
+    if (plan.kind === 'grouped-count-minimum') {
+      const { kind, profile, minimum } = plan;
+      const groupedCountRule = { ...common, kind, profile, minimum };
+      validateGroupedCountRule(groupedCountRule);
+      return { ...base, groupedCountRule };
+    }
     if (plan.kind === 'conditional-requirement') {
       const { kind, profile, sillThreshold } = plan;
       const conditionalRequirementRule = { ...common, applicability: item.clause.applicability || '外窗',
@@ -180,7 +193,7 @@ export function bindLocalStoreyHeight(item: CheckItem): CheckItem {
   const plan = localStoreyHeightPlan(clause);
   if (!plan) return item;
   const bound = bindPalPlan({ ...item, clause: {
-    ...clause, applicability: `${clause.applicability} · ${clause.limit}`,
+    ...clause, applicability: [clause.applicability, clause.limit].filter(Boolean).join(' · '),
   } }, plan);
   return bound.rule ? { ...bound, clause: item.clause, compiledLocally: true } : item;
 }

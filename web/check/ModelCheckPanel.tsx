@@ -20,6 +20,7 @@ import { checkRule, type CheckRunFingerprint } from './check-run-fingerprint.js'
 import { stairHeadroomBranches } from './component-minimum.js';
 import { sillBases, windowKinds } from './window-sill-protection.js';
 import type { WorkspaceCommandRequest } from '../area/editor-commands.js';
+import { groupedCountProfiles } from './grouped-count-rule.js';
 import './model-check.css';
 
 const labels = { fail: '不通过', pass: '通过', indeterminate: '无法判断', 'not-applicable': '不适用' } as const;
@@ -98,7 +99,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
   const pendingClauses = input?.items.flatMap(item => item.clause && !item.plan ? [item.clause] : []) ?? [];
   const activeItems = input?.items.map(item => excludedRules.has(item.id)
     ? { ...item, rule: undefined, clearHeightRule: undefined, doorWidthRule: undefined, overlapRule: undefined,
-      componentMinimumRule: undefined, dwellingMinimumRule: undefined, conditionalRequirementRule: undefined,
+      componentMinimumRule: undefined, dwellingMinimumRule: undefined, conditionalRequirementRule: undefined, groupedCountRule: undefined,
       libraryTool: undefined, reason: '本次未审核放行。' } : item) ?? [];
   const hasHeight = activeItems.some(item => item.rule?.concept === HEIGHT);
   const hasRoomArea = activeItems.some(item => item.rule?.concept === ROOM_NET_AREA);
@@ -313,9 +314,12 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
     setReviewed(false);
     invalidateReport();
     setCompileProgress({ done: 0, total: clausesToCompile.length });
+    const configuredSize = configuredModel.palBatchSize;
+    const batchSize = configuredSize && Number.isInteger(configuredSize) && configuredSize > 0
+      ? Math.min(configuredSize, PAL_BATCH_SIZE) : PAL_BATCH_SIZE;
     try {
-      for (let start = 0; start < clausesToCompile.length; start += PAL_BATCH_SIZE) {
-        const clauses = clausesToCompile.slice(start, start + PAL_BATCH_SIZE);
+      for (let start = 0; start < clausesToCompile.length; start += batchSize) {
+        const clauses = clausesToCompile.slice(start, start + batchSize);
         const { results, model, tools } = await compilePalClauses(clauses, connection?.sessionId, controller.signal);
         if (upload !== fileRequest.current || controller.signal.aborted) return;
         const plans = new Map(results.map(result => [result.id, result.plan]));
@@ -387,9 +391,10 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
       const applied = items.filter((item, i) => item !== input.items[i]);
       if (applied.length) {
         setInput({ ...input, items, models: [...new Set([...(input.models ?? []), data.origin])] });
-        setReviewed(false);
+        if (applied.some(item => item.plan?.kind !== 'blocked')) setReviewed(false);
       }
-      setCandidateMessage({ ok: true, text: `验证通过 ${payload.plans.length} 条，补入 ${applied.length} 条待处理方案。工具库已刷新，已有报告可继续查看。` });
+      const candidates = applied.filter(item => item.plan?.kind !== 'blocked').length;
+      setCandidateMessage({ ok: true, text: `已读取 ${payload.plans.length} 条，补入 ${candidates} 条候选和 ${applied.length - candidates} 条待处理说明。工具库已刷新，已有报告可继续查看。` });
     } catch (reason) {
       if (inputId === fileRequest.current)
         setCandidateMessage({ ok: false, text: `候选验证失败 · ${reason instanceof Error ? reason.message : String(reason)}` });
@@ -594,7 +599,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
       {ready.length > 0 && <details open>
         <summary>可执行条款与审核</summary>
         <ul className="model-check-list">{ready.map(({ id, title, source, rule, clearHeightRule, doorWidthRule, overlapRule,
-          componentMinimumRule, dwellingMinimumRule, conditionalRequirementRule, plan, libraryTool, compiledLocally }) =>
+          componentMinimumRule, dwellingMinimumRule, conditionalRequirementRule, groupedCountRule, plan, libraryTool, compiledLocally }) =>
           <li key={id}><strong>{id} · {title}</strong>
             {compiledLocally && <small>限值从原表本地解析 · 确认建筑标高及适用楼层后执行</small>}
             {rule && <small>{libraryTool ? TOOL_PROFILES[libraryTool.recipe.concept].title
@@ -610,6 +615,9 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
             {dwellingMinimumRule && <small>无障碍住房不少于总户数的 {percent.format(
               dwellingMinimumRule.minimumFraction.numerator / dwellingMinimumRule.minimumFraction.denominator)}
               {' '}且每个项目至少 {dwellingMinimumRule.minimumCount} 套</small>}
+            {groupedCountRule && <small>{groupedCountRule.profile === 'stretcher-elevators'
+              ? `每个设电梯的住宅单元至少 ${groupedCountRule.minimum} 台满足担架电梯条件`
+              : '全部固定车位须具备已复核的充电设施或安装预留条件'}</small>}
             {conditionalRequirementRule && <small>外窗窗台净高低于 {conditionalRequirementRule.sillThreshold} m 时须设防护</small>}
             {plan && ('quote' in plan || 'quotes' in plan) &&
               <small>原文限值：{'quote' in plan ? plan.quote : Object.values(plan.quotes).join('、')}</small>}
@@ -788,6 +796,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
             const clearHeightEvidence = 'clearHeightEvidence' in row ? row.clearHeightEvidence : undefined;
             const doorUse = 'doorUse' in row ? row.doorUse as DoorUseEvidence | undefined : undefined;
             const dwellingCount = 'dwellingCount' in row ? row.dwellingCount : undefined;
+            const groupedCount = 'groupedCount' in row ? row.groupedCount : undefined;
             const windowProtection = 'windowProtection' in row ? row.windowProtection : undefined;
             const evidenceFiles = row.object && status === 'indeterminate'
               ? report.exportFeedback.find(item => item.ruleId === row.ruleId)?.files.map(path => path.replace('<楼层>', row.object!.scope))
@@ -808,6 +817,14 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
                   {dwellingCount.shortfall > 0 && ` · 缺 ${dwellingCount.shortfall} 套`}</small>
                 <small>配建依据 {dwellingCount.basisSource} · 总户数来源 {dwellingCount.countSource}</small>
               </>}
+              {groupedCount && <details><summary>{groupedCountProfiles[groupedCount.profile].group}计数明细（{groupedCount.groups.length} 组）</summary>
+                {ordering.flatMap(status => groupedCount.groups.filter(group => group.status === status)).slice(0, 30)
+                  .map(group => <small key={JSON.stringify([group.scope, group.id])}>
+                  {group.scope}/{group.id} · {labels[group.status]} · 满足 {group.qualifying}/{group.total}
+                  {group.total > 0 && ` · 要求 ${group.required}`}{group.unresolved > 0 && ` · 待核 ${group.unresolved}`}
+                </small>)}
+                {groupedCount.groups.length > 30 && <small>完整清单及复核来源可查看下载的核查报告。</small>}
+              </details>}
               {windowProtection?.sill && <small>
                 {windowKinds[windowProtection.sill.kind]} · 净高 {measurement.format(windowProtection.sill.valueM)} m
                 {' · '}{sillBases[windowProtection.sill.basis]} · {windowProtection.sill.location} · {windowProtection.sill.source}

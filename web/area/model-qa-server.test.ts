@@ -71,6 +71,28 @@ describe('model question gateway', () => {
     expect((await invoke(handler, 'POST', pack, {}, route)).data).toMatchObject({ tools: [{ status: 'active' }] });
   });
 
+  it('imports Codex diagnostics with validated candidates and keeps malformed candidates atomic', async () => {
+    const clause = { id: 'FH-10', target: '窗间墙', attribute: '窗间墙宽度', condition: '宽度低于 1.000m 判FAIL',
+      limit: '窗间墙宽度须大于 1.000m', reference: '', applicability: '同层相邻户型', note: '' };
+    const source = { document: '合成工作簿', locator: '规则 · 第 2 行', text: `${clause.condition}；${clause.limit}` };
+    const proposal = { id: clause.id, kind: 'blocked', gap: 'clarification', reason: '原文两列对等于限值的判定有冲突。' };
+    const entry = { clause, source, proposal, verification: [] };
+    const height = { ...clause, id: 'H01', target: '楼层', attribute: '建筑层高', condition: '建筑层高低于 3.000m 判FAIL',
+      limit: '', applicability: '住宅楼层' };
+    const candidate = { clause: height, source: { ...source, locator: '规则 · 第 3 行', text: height.condition },
+      verification: [], proposal: { id: height.id, kind: 'scalar', concept: 'storey.architectural-height',
+        scope: 'project-storeys', operator: '>=', threshold: '3.000m' } };
+    const handler = createModelQaHandler({}, vi.fn<typeof fetch>());
+    const submit = (...entries: object[]) => invoke(handler, 'POST', { version: 1, origin: 'Codex', entries }, {}, '/pal/library/import');
+    expect(await submit(entry, candidate)).toMatchObject({ code: 200, data: { tools: [], plans: [
+      { id: clause.id, plan: { kind: 'blocked', gap: 'clarification', reason: proposal.reason }, checks: [] },
+      { id: height.id, plan: { kind: 'scalar', threshold: 3 } },
+    ] } });
+    expect((await submit({ ...entry, proposal: { ...proposal, extra: true } }, candidate)).code).toBe(400);
+    expect((await submit({ ...entry, verification: ['伪造记录'] }, candidate)).code).toBe(400);
+    expect((await submit(entry, { ...candidate, proposal: { ...candidate.proposal, threshold: '3.001m' } })).code).toBe(400);
+  });
+
   it('recognizes explicit view and room commands locally but leaves how-to questions and scope changes alone', () => {
     expect(localEditorIntent('请帮我切换到 ３Ｄ 视图！')).toEqual({ action: 'editor.set-view', mode: '3d' });
     expect(localEditorIntent('把这个模型的显示方式改为三维视图')).toEqual({ action: 'editor.set-view', mode: '3d' });
@@ -268,10 +290,32 @@ describe('model question gateway', () => {
     expect(JSON.parse(JSON.parse(String(provider.mock.calls[0][1]?.body)).messages[1].content)).toMatchObject({
       clauses: [clause], activeTools: [], profiles: expect.any(Object),
     });
+    expect(JSON.parse(String(provider.mock.calls[0][1]?.body))).not.toHaveProperty('response_format');
     expect(String(provider.mock.calls[0][1]?.body)).not.toMatch(/private geometry|private\/path/);
     expect((await invoke(handler, 'POST', { clauses: [clause, clause] }, {}, '/pal')).code).toBe(400);
     expect((await invoke(createModelQaHandler({}, provider), 'POST', body, {}, '/pal')).code).toBe(503);
     expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('requests Ollama JSON mode for clause compilation and still rejects ungrounded limits', async () => {
+    const clause = { id: 'H1', target: '楼层', attribute: '建筑层高', condition: '建筑层高低于 3m 判FAIL',
+      limit: '', reference: '', applicability: '住宅楼层', note: '' };
+    const proposal = { id: clause.id, kind: 'scalar', scope: 'project-storeys', concept: 'storey.architectural-height',
+      operator: '>=', threshold: '3.1m' };
+    const provider = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: JSON.stringify({ rules: [proposal] }) } }] }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '测试回答' } }] }));
+    const handler = createModelQaHandler({ ...configured, BIMDOWN_QA_PROVIDER: 'ollama' }, provider);
+    expect(await invoke(handler, 'GET')).toMatchObject({ code: 200, data: { palBatchSize: 1 } });
+    expect(await invoke(handler, 'POST', { clauses: [clause] }, {}, '/pal')).toMatchObject({ code: 200,
+      data: { results: [{ id: clause.id, plan: { kind: 'blocked' } }] } });
+    const compiledRequest = JSON.parse(String(provider.mock.calls[0][1]?.body));
+    expect(compiledRequest).toMatchObject({ reasoning_effort: 'none', response_format: { type: 'json_object' } });
+    expect(await invoke(handler, 'POST', { question: '测试问题', evidence: [] })).toMatchObject({ code: 200,
+      data: { answer: '测试回答' } });
+    const questionRequest = JSON.parse(String(provider.mock.calls[1][1]?.body));
+    expect(questionRequest).not.toHaveProperty('response_format');
+    expect(questionRequest).not.toHaveProperty('reasoning_effort');
   });
 
   it('validates and stores a draft, requires approval, and offers the active tool after restart', async () => {

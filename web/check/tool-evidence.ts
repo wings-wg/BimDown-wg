@@ -53,11 +53,11 @@ export function parseEvidence(text: string | null, projectRevision?: string) {
   const observations = new Map<string, Observation>();
   const empty = { facts, duplicate, applicability, classifications, clearHeightAreas, observations };
   if (!text) return { ...empty, spaceRelations: undefined, roomExport: undefined, stairHeadroomCoverage: undefined,
-    dwellingInventory: undefined, windowGuards: undefined };
+    dwellingInventory: undefined, windowGuards: undefined, countInventories: undefined };
   const value = JSON.parse(text) as { version?: number; modelRevision?: string; measurements?: Fact[];
     applicability?: Applicable[]; doorUses?: DoorUseEvidence[]; clearHeightAreas?: ClearHeightAreas[];
     spaceRelations?: unknown; observations?: unknown; roomExport?: unknown; stairHeadroomCoverage?: unknown;
-    dwellingInventory?: unknown; windowGuards?: unknown };
+    dwellingInventory?: unknown; windowGuards?: unknown; countInventories?: Record<string, unknown> };
   if (value?.version !== 1 || !Array.isArray(value.measurements) || !Array.isArray(value.applicability) ||
       (value.doorUses !== undefined && !Array.isArray(value.doorUses)) ||
       (value.clearHeightAreas !== undefined && !Array.isArray(value.clearHeightAreas)) ||
@@ -118,7 +118,8 @@ export function parseEvidence(text: string | null, projectRevision?: string) {
     }
   }
   return { ...empty, spaceRelations: value.spaceRelations, roomExport: readRoomExport(value.roomExport),
-    stairHeadroomCoverage: value.stairHeadroomCoverage, dwellingInventory: value.dwellingInventory, windowGuards: value.windowGuards };
+    stairHeadroomCoverage: value.stairHeadroomCoverage, dwellingInventory: value.dwellingInventory, windowGuards: value.windowGuards,
+    countInventories: value.countInventories };
 }
 
 export function toolDataContract(recipe: ToolRecipe) {

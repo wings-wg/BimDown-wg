@@ -34,6 +34,30 @@ describe('Excel to PAL rule import', () => {
     }
   });
 
+  it('binds explicit one-column, equivalent-unit and upper storey limits without PAL', () => {
+    const header = row(1, ['编号', '核查对象', '核查属性', '判定条件', '阈值或限值', '适用条件']);
+    const load = (condition: string, limit = '') => bindLocalStoreyHeight(importSheetRules('synthetic.xlsx', '条款', [header,
+      row(2, ['LOCAL-H', '楼层', '建筑层高', condition, limit, '住宅楼层']),
+    ])[0]);
+    for (const [condition, limit, threshold, operator] of [
+      ['建筑层高低于 3.000m 判FAIL', '', 3, '>='],
+      ['各住宅楼层的建筑层高不得小于 3.150m。', '', 3.15, '>='],
+      ['从本层楼面到上一层对应楼面，建筑层高至多 3.450m。', '', 3.45, '<='],
+      ['建筑层高低于 3100mm 判FAIL', '新建住宅建筑层高不应低于 3.1m', 3.1, '>='],
+      ['', '住宅楼层建筑层高不得低于 3.100m。', 3.1, '>='],
+    ] as const) {
+      const result = load(condition, limit);
+      expect(result).toMatchObject({ compiledLocally: true, rule: { reviewed: false, threshold, operator } });
+    }
+    for (const [condition, limit] of [
+      ['建筑层高低于 3000mm 判FAIL', '新建住宅建筑层高不应低于 3100mm'],
+      ['建筑层高不低于 3m', '住宅层高至多 3m'],
+      ['建筑层高低于 3m', ''],
+      ['建筑层高不低于 3m，顶层除外', ''],
+      ['净高不低于 3m', ''],
+    ] as const) expect(load(condition, limit).rule).toBeUndefined();
+  });
+
   it('compiles typed and uploaded requirements via the same binder and preserves the typed wording', async () => {
     const item = await importTextRule(wording);
     expect(item.source.text).toBe(wording);

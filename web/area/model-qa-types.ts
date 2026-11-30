@@ -33,6 +33,7 @@ export interface ModelQaStatus {
   host: string;
   cloudProvider?: CloudQaProvider;
   thinking?: boolean;
+  palBatchSize?: number;
 }
 
 export type ModelQaInfo = Partial<ModelQaStatus> & { expired?: boolean };

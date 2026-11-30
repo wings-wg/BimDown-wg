@@ -48,9 +48,10 @@ for (const file of ['ModelCheckPanel.tsx', 'ModelCheckLibrary.tsx', 'RoomClearHe
   'pal-plan.ts', 'pal-readiness.ts', 'pal-candidate-package.ts', 'pal-offline.test.ts', 'pal-offline-fixture.ts', 'tool-evidence.ts', 'door-width.ts', 'space-overlap.ts', 'export-feedback.ts', 'report-comparison.ts',
   'storey-height.ts', 'storey-height.test.ts', 'check-run-fingerprint.ts', 'check-evidence-fingerprint.ts', 'component-minimum.ts', 'stair-headroom.ts',
   'stair-headroom.test.ts', 'dwelling-minimum.ts', 'dwelling-minimum-rule.ts', 'dwelling-minimum.test.ts',
+  'grouped-count.ts', 'grouped-count-rule.ts', 'grouped-count.test.ts',
   'conditional-requirement.ts', 'window-sill-protection.ts', 'window-sill-protection.test.ts', 'model-check.css'])
   copyChanged(join(root, 'web', 'check', file), join(check, file));
-for (const file of ['index.ts', 'rule-set.ts', 'clear-height.ts', 'decimal.ts', 'dwelling-count.ts', 'tool-recipes.ts'])
+for (const file of ['index.ts', 'rule-set.ts', 'clear-height.ts', 'decimal.ts', 'dwelling-count.ts', 'inventory-count.ts', 'tool-recipes.ts'])
   copyChanged(join(root, 'cli', 'src', 'engineering', file), join(check, 'core', file));
 for (const file of ['geojson-to-jsts.ts', 'jsts-exports.ts'])
   copyChanged(join(root, 'cli', 'src', 'geo', file), join(check, 'geo', file));

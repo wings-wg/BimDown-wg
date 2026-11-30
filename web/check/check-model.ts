@@ -13,6 +13,7 @@ import { CLEAR_HEIGHT_EXECUTOR, checkRule, fingerprint, runFingerprint } from '.
 import { indexCheckEvidence } from './check-evidence-fingerprint.js';
 import { checkStairHeadroom, readStairHeadroomInventory } from './stair-headroom.js';
 import { checkDwellingMinimum, inspectDwellingInventory } from './dwelling-minimum.js';
+import { checkGroupedCount, inspectGroupedInventory } from './grouped-count.js';
 import { checkWindowSillProtection, readWindowGuards } from './window-sill-protection.js';
 
 type Reader = Pick<DataSource, 'fetchText'>;
@@ -90,6 +91,7 @@ export async function runModelCheck(
   const overlapRules = items.flatMap(item => item.overlapRule ? [{ ...item.overlapRule, reviewed: true }] : []);
   const componentRules = items.flatMap(item => item.componentMinimumRule ? [{ ...item.componentMinimumRule, reviewed: true }] : []);
   const dwellingRules = items.flatMap(item => item.dwellingMinimumRule ? [{ ...item.dwellingMinimumRule, reviewed: true }] : []);
+  const groupedRules = items.flatMap(item => item.groupedCountRule ? [{ ...item.groupedCountRule, reviewed: true }] : []);
   const conditionalRules = items.flatMap(item => item.conditionalRequirementRule ? [{ ...item.conditionalRequirementRule, reviewed: true }] : []);
   const { levels, unit, scale, raw } = await readCheckLevels(ds);
   if ((heightRules.length || clearHeightRules.length) && raw.some((text, i) => text !== reviewedLevels[i]))
@@ -257,6 +259,14 @@ export async function runModelCheck(
   const dwellingInventory = dwellingRules.length ? inspectDwellingInventory(sidecar?.dwellingInventory, projectId) : undefined;
   const dwellingResults = dwellingInventory ? dwellingRules.map(rule =>
     checkDwellingMinimum(rule, projectId, dwellingInventory, modelVersion, sidecar, sidecarError)) : [];
+  const groupedInspections = new Map([...new Set(groupedRules.map(({ profile }) => profile))].map(profile =>
+    [profile, inspectGroupedInventory(sidecar?.countInventories?.[profile], projectId, profile)] as const));
+  if (groupedRules.reduce((total, { profile }) => {
+    const inspection = groupedInspections.get(profile)!;
+    return 'inventory' in inspection ? total + inspection.memberCount + inspection.inventory.groups.length : total;
+  }, 0) > 20_000) throw new Error('分组清单与条款的组合超过 20,000 项，请拆分规则文件。');
+  const groupedResults = groupedRules.map(rule =>
+    checkGroupedCount(rule, projectId, groupedInspections.get(rule.profile)!, modelVersion, sidecar, sidecarError));
   const guards = windows && readWindowGuards(sidecar?.windowGuards);
   const conditionalResults = windows && guards ? conditionalRules.flatMap(rule =>
     checkWindowSillProtection(rule, windows, guards, modelVersion, sidecar, sidecarError)) : [];
@@ -265,7 +275,7 @@ export async function runModelCheck(
       room.features[0].properties?.redundant !== true)
       .map(([id]) => objectId({ scope: level.id, table: 'space', id }))));
   const results = diagnosePalResults(items, [...scalarResults, ...clearHeightResults, ...toolResults, ...overlapResults,
-    ...componentResults, ...dwellingResults, ...conditionalResults], {
+    ...componentResults, ...dwellingResults, ...groupedResults, ...conditionalResults], {
     levels, scale, evidence: sidecar, evidenceError: sidecarError, roomOutlines, manualRoomEntries: clearHeightInput?.entries,
   });
   const observedByTable: Record<string, number> = Object.create(null);
@@ -298,7 +308,7 @@ export async function runModelCheck(
     const table = item.conditionalRequirementRule ? 'window/sill' : item.componentMinimumRule ? 'stair/components'
       : item.libraryTool ? item.rule?.targetTable ?? 'door'
       : item.clearHeightRule || item.overlapRule || item.rule?.concept === ROOM_NET_AREA ? 'space/geometry'
-      : item.dwellingMinimumRule ? 'project' : 'level';
+      : item.dwellingMinimumRule || item.groupedCountRule ? 'project' : 'level';
     const localReview = item.clearHeightRule ? roomReviewFor(item.clearHeightRule.nominalHeight)
       : item.rule?.concept === HEIGHT && levelReview ? levelReview : noReview;
     return {

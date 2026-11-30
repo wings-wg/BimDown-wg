@@ -1,4 +1,4 @@
-import { PAL_FIELDS, parsePalClause, validatePalResponse, type PalClause } from './pal-plan.js';
+import { PAL_FIELDS, parsePalClause, readPalBlockedProposal, validatePalResponse, type PalClause } from './pal-plan.js';
 import { verifyToolRecipe, type ToolEntry } from './core/tool-recipes.js';
 
 export const candidateLimit = 20;
@@ -38,7 +38,8 @@ export function verifyCandidatePackage(input: unknown, tools: readonly ToolEntry
   const { origin, entries } = readCandidatePackage(input);
   const plans = entries.map(({ clause, proposal, verification }) => {
     const [result] = validatePalResponse(JSON.stringify({ rules: [proposal] }), [clause], tools);
-    if (result.plan.kind === 'blocked') throw new Error(`${clause.id} 验证失败，${result.plan.reason}`);
+    if (result.plan.kind === 'blocked' && !readPalBlockedProposal(proposal))
+      throw new Error(`${clause.id} 验证失败，${result.plan.reason}`);
     const checks = 'recipe' in result.plan ? verifyToolRecipe(result.plan.recipe) : [];
     if (checks.length !== verification.length || checks.some(check => !verification.includes(check)))
       throw new Error(`${clause.id} 的验证记录和本机固定用例不一致。`);

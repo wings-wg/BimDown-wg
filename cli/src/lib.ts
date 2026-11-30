@@ -95,3 +95,4 @@ export { validateRule, diagnose, executeRule, type EngineeringRule, type Enginee
 export { executeAreaAllocation, type AreaAllocationCase } from './engineering/allocation.js';
 export { executeSpaceOverlap, type SpaceOverlapCase } from './engineering/overlap.js';
 export { runScalarRuleSet, type ScalarRuleSet, type ScalarEvidenceSet } from './engineering/rule-set.js';
+export { checkInventoryCount, countClassifiedMembers } from './engineering/inventory-count.js';

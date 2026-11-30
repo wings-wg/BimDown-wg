@@ -2,6 +2,7 @@ import type { CheckItem } from './check-import.js';
 import { HEIGHT, ROOM_NET_AREA } from './pal-plan.js';
 import { toolDataContract } from './tool-evidence.js';
 import type { Blocker, PalDiagnosis } from './pal-readiness.js';
+import { groupedCountProfiles } from './grouped-count-rule.js';
 
 export interface ExportFeedback {
   ruleId: string;
@@ -68,6 +69,15 @@ export function buildExportFeedback(items: CheckItem[], results: { ruleId: strin
       advice: '提供整项目范围与独立核定总户数，以幢号和户号逐户记录已确认的无障碍分类及来源。按规则版本复核适用的配建依据、最低套数和比例。',
       scope: { ruleId: item.dwellingMinimumRule.id, ruleVersion: item.dwellingMinimumRule.version,
         applicability: item.dwellingMinimumRule.applicability } }];
+    if (item.groupedCountRule) {
+      const rule = item.groupedCountRule;
+      const profile = groupedCountProfiles[rule.profile];
+      return [{ ...base, files: ['project_metadata.json', 'engineering_evidence.json'],
+        fields: ['project_number', `countInventories.${rule.profile}`, 'expectedGroupCount', 'groups.expectedCount',
+          ...profile.checks.map(check => `members.checks.${check}`), 'applicability'],
+        advice: `确认整项目的${profile.group}范围及独立核定总数，逐组补齐${profile.member}清单和工程条件的复核来源。`,
+        scope: { ruleId: rule.id, ruleVersion: rule.version, applicability: rule.applicability } }];
+    }
     if (item.conditionalRequirementRule) return [{ ...base, files: ['<楼层>/window.csv', 'project_metadata.json', 'engineering_evidence.json'],
       fields: ['逐外窗适用性和 windowKind', 'window.sill-clear-height', 'windowSillBasis', 'measurementGroup', 'windowGuards'],
       advice: '以室内完成地面为普通外窗和落地窗的起算面，飘窗核对可踏面。低窗台需补同部位已复核的防护设置状态和来源。',

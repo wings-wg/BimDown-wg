@@ -109,6 +109,45 @@ fields:
           accessible: "boolean, or null when eligibility is unresolved"
           confirmed: "boolean"
           source: "reviewed eligibility source, required for a confirmed classification"
+  - name: countInventories
+    type: object
+    required: false
+    description: >
+      Reviewed group and member counts for grouped-count-minimum rules. The applicable rule uses a project-level applicability
+      record with scope global and table project. Each profile is independent and matches the project's engineering revision.
+    profiles:
+      stretcher-elevators:
+        groups: "all residential units in the project, including units confirmed to have zero elevators"
+        groupKey: "building identifier as scope and unit identifier as id"
+        members: "each physical elevator listed once with a scoped identifier"
+        checks: [cabin, shaft, clearDoorWidth]
+        outcome: "all three reviewed conditions must be met for a qualifying elevator"
+      ev-ready-fixed-parking:
+        groups: "one whole-project group with scope global and id equal to project_number"
+        members: "each fixed parking space listed once with a scoped identifier"
+        checks: [installed, reserved, powerCapacity, cableTraySpare]
+        outcome: "established charging facility or confirmed installation provision, with both electrical and cable tray checks"
+    fields:
+      projectId: "same identifier as project_metadata.project_number"
+      complete: "true after reviewing the project coverage"
+      expectedGroupCount: "independently confirmed positive number of distinct groups"
+      scopeSource: "reviewed project scope reference"
+      groupCountSource: "independent evidence for the group count"
+      groups:
+        description: "Each group is unique by scope and id. Members cannot appear in multiple groups within the same profile."
+        items:
+          scope: "group identifier scope"
+          id: "group identifier within its scope"
+          complete: "true after reviewing the complete membership of this group"
+          expectedCount: "independently confirmed non-negative total, including verified zero"
+          countSource: "independent group member count reference"
+          members:
+            items:
+              scope: "member identifier scope"
+              id: "member identifier within its scope"
+              confirmed: "true when all applicable engineering checks and their source have been reviewed"
+              source: "reviewed measurements or engineering assessment reference"
+              checks: "named boolean results for the selected profile, or null for unresolved checks"
   - name: windowGuards
     type: array
     required: false
