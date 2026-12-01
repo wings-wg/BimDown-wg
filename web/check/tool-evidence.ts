@@ -3,7 +3,10 @@ import type { EngineeringDatum } from './core/index.js';
 import type { ScalarEvidenceSet } from './core/rule-set.js';
 import { executeToolRecipe, parseToolRecipe, textPresent, TOOL_PROFILES, toolId, type ToolEntry, type ToolMeasurement, type ToolRecipe } from './core/tool-recipes.js';
 import type { CheckItem } from './check-import.js';
-import { DOOR_WIDTH, doorUses, type DoorUse } from './door-width.js';
+import { DOOR_WIDTH, doorUses, doorReviewFingerprint, type DoorUse } from './door-width.js';
+import { readCheckLevels } from './check-room-model.js';
+import type { ModelLevel } from './storey-height.js';
+import { readToolObjectBindings } from './tool-review-binding.js';
 
 export const TOOL_EVIDENCE_PATH = 'engineering_evidence.json';
 type Reader = Pick<DataSource, 'fetchText'>;
@@ -16,13 +19,13 @@ export async function readEngineeringEvidenceText(ds: Reader & Pick<DataSource, 
 type ObjectRef = EngineeringDatum['object'];
 type Target = ScalarEvidenceSet['targets'][number];
 type Applicable = Target['applicability'][number] & { object: ObjectRef; applicability: string;
-  dwellingCountBasis?: unknown; windowKind?: unknown; roomReviewFingerprint?: unknown; windowReviewFingerprint?: unknown };
-type Fact = ToolMeasurement & { object: ObjectRef; concept: string; windowSillBasis?: unknown; boundaryRef?: unknown; windowReviewFingerprint?: unknown };
+  dwellingCountBasis?: unknown; windowKind?: unknown; roomReviewFingerprint?: unknown; windowReviewFingerprint?: unknown; doorReviewFingerprint?: unknown; stairReviewFingerprint?: unknown; overlapRoomFingerprint?: unknown; toolReviewFingerprint?: unknown };
+type Fact = ToolMeasurement & { object: ObjectRef; concept: string; windowSillBasis?: unknown; boundaryRef?: unknown; toolReviewFingerprint?: unknown; windowReviewFingerprint?: unknown; doorReviewFingerprint?: unknown; stairReviewFingerprint?: unknown };
 export const objectId = ({ scope, table, id }: ObjectRef) => JSON.stringify([scope, table, id]);
 const validRef = (value: ObjectRef | undefined) => value && [value.scope, value.table, value.id].every(textPresent) &&
   !/[/\\:\0]/.test(value.scope) && !['.', '..'].includes(value.scope);
 export type DoorUseEvidence = { object: ObjectRef; use: DoorUse; source: string; confirmed: boolean;
-  openingAngleDeg: number; measurementLine: string };
+  openingAngleDeg: number; measurementLine: string; doorReviewFingerprint?: unknown; stairReviewFingerprint?: unknown };
 type ClearHeightAreas = { object: ObjectRef; belowHeightMetres: number; usableAreaM2: number; lowAreaM2: number;
   boundaryRef: string; source: string; confirmed: boolean };
 type Observation = { object: ObjectRef; revitUniqueId: string; modelFacts: Record<string, unknown> | null };
@@ -59,12 +62,12 @@ export function parseEvidence(text: string | null, projectRevision?: string) {
   const observations = new Map<string, Observation>();
   const empty = { facts, duplicate, applicability, classifications, clearHeightAreas, observations };
   if (!text) return { ...empty, spaceRelations: undefined, roomExport: undefined, stairHeadroomCoverage: undefined,
-    dwellingInventory: undefined, windowGuards: undefined, countInventories: undefined, roomPlacement: undefined, roomClearHeightReviews: undefined };
+    dwellingInventory: undefined, windowGuards: undefined, countInventories: undefined, roomPlacement: undefined, roomClearHeightReviews: undefined, storeyHeightReviews: undefined };
   const value = JSON.parse(text) as { version?: number; modelRevision?: string; measurements?: Fact[];
     applicability?: Applicable[]; doorUses?: DoorUseEvidence[]; clearHeightAreas?: ClearHeightAreas[];
     spaceRelations?: unknown; observations?: unknown; roomExport?: unknown; stairHeadroomCoverage?: unknown;
     dwellingInventory?: unknown; windowGuards?: unknown; countInventories?: Record<string, unknown>; roomPlacement?: unknown;
-    roomClearHeightReviews?: unknown };
+    roomClearHeightReviews?: unknown; storeyHeightReviews?: unknown };
   if (value?.version !== 1 || !Array.isArray(value.measurements) || !Array.isArray(value.applicability) ||
       (value.doorUses !== undefined && !Array.isArray(value.doorUses)) ||
       (value.clearHeightAreas !== undefined && !Array.isArray(value.clearHeightAreas)) ||
@@ -126,7 +129,7 @@ export function parseEvidence(text: string | null, projectRevision?: string) {
   }
   return { ...empty, spaceRelations: value.spaceRelations, roomExport: readRoomExport(value.roomExport),
     stairHeadroomCoverage: value.stairHeadroomCoverage, dwellingInventory: value.dwellingInventory, windowGuards: value.windowGuards,
-    countInventories: value.countInventories, roomPlacement: value.roomPlacement, roomClearHeightReviews: value.roomClearHeightReviews };
+    countInventories: value.countInventories, roomPlacement: value.roomPlacement, roomClearHeightReviews: value.roomClearHeightReviews, storeyHeightReviews: value.storeyHeightReviews };
 }
 
 export function toolDataContract(recipe: ToolRecipe) {
@@ -159,13 +162,31 @@ export async function readScopedToolMeasurements(ds: Reader, tool: ToolEntry, ob
     return objects.map(object => ({ object, result: { reason } }));
   }
   const rows = new Map(tables);
-  return objects.map(object => {
+  const stamped = objects.filter(object => recipe.inputs.some(input => parsed.facts.get(objectId(object))?.get(input)?.toolReviewFingerprint !== undefined));
+  const levelData = recipe.concept === DOOR_WIDTH || stamped.length ? await readCheckLevels(ds) : undefined;
+  const levels = levelData?.levels ?? [];
+  const bindings = stamped.length ? await readToolObjectBindings(ds, levels, levelData?.unit, stamped.flatMap(object => {
+    const matches = rows.get(`${object.scope}/${object.table}.csv`)?.filter(row => row.id === object.id);
+    return matches?.length === 1 ? [{ object, row: matches[0] }] : [];
+  })) : undefined;
+  return Promise.all(objects.map(async object => {
     const key = objectId(object);
     if (rows.get(`${object.scope}/${object.table}.csv`)?.filter(row => row.id === object.id).length !== 1 ||
         recipe.inputs.some(field => parsed.duplicate.has(JSON.stringify([key, field]))))
       return { object, result: { reason: '构件或量测记录缺失、重复，无法唯一绑定。' } };
+    if (recipe.inputs.some(input => {
+      const stamp = parsed.facts.get(key)?.get(input)?.toolReviewFingerprint;
+      return stamp !== undefined && stamp !== bindings?.digests.get(key);
+    })) return { object, result: { reason: '构件、轮廓、楼层或单位已变化，请重新复核量测。' } };
+    const width = parsed.facts.get(key)?.get(DOOR_WIDTH);
+    if (recipe.concept === DOOR_WIDTH && width?.doorReviewFingerprint !== undefined) {
+      const level = levels.find(entry => entry.id === object.scope);
+      const row = rows.get(`${object.scope}/door.csv`)!.find(row => row.id === object.id)!;
+      if (!level || width.doorReviewFingerprint !== await doorReviewFingerprint(level, row))
+        return { object, result: { reason: '门或楼层记录已变化，请重新复核净宽。' } };
+    }
     return { object, result: executeToolRecipe(recipe, parsed.facts.get(key) ?? new Map()) };
-  });
+  }));
 }
 
 export type ScopedObjectRow = { object: ObjectRef; name: string; row: Record<string, string> };
@@ -193,9 +214,9 @@ export async function readScopedObjectRows(ds: Reader, levels: { id: string; nam
   return { sources, objects, ambiguous, missingIds };
 }
 
-export async function readToolEvidence(ds: Reader, levels: { id: string; name: string }[], items: CheckItem[], metadata: string | null, text: string | null) {
+export async function readToolEvidence(ds: Reader, levels: ModelLevel[], items: CheckItem[], metadata: string | null, text: string | null) {
   const tables = [...new Set(items.map(item => item.rule?.targetTable ?? 'door'))];
-  const { sources, objects, ambiguous } = await readScopedObjectRows(ds, levels, tables);
+  const { sources, objects, ambiguous, missingIds } = await readScopedObjectRows(ds, levels, tables);
   let parsed: ReturnType<typeof parseEvidence>;
   let evidenceError = text ? undefined : `当前 BIMDown 缺少 ${TOOL_EVIDENCE_PATH}。请补充已确认的适用性和量测来源。`;
   try {
@@ -209,10 +230,15 @@ export async function readToolEvidence(ds: Reader, levels: { id: string; name: s
   if (objects.size * items.length > 20_000)
     throw new Error('工具核查对象超过 20,000 项，请拆分规则文件。');
 
+  const stampedKeys = new Set<string>();
+  for (const entry of parsed.applicability.values()) if (entry.toolReviewFingerprint !== undefined) stampedKeys.add(objectId(entry.object));
+  for (const [key, facts] of parsed.facts) if ([...facts.values()].some(fact => fact.toolReviewFingerprint !== undefined)) stampedKeys.add(key);
+  const stampedObjects = [...objects].filter(([key]) => stampedKeys.has(key)).map(([, value]) => value);
+  const bindings = stampedObjects.length ? await readToolObjectBindings(ds, levels, metadata ? JSON.parse(metadata)?.units : undefined, stampedObjects) : undefined;
   return {
-    snapshot: JSON.stringify([text, sources]),
-    sources,
-    cases: items.map(item => {
+    snapshot: JSON.stringify([text, sources, ...(bindings ? [bindings.sources] : [])]),
+    sources, bindingSources: bindings?.sources ?? [],
+    cases: await Promise.all(items.map(async item => {
       const rule = item.rule ?? item.doorWidthRule!;
       const targetTable = item.rule?.targetTable ?? 'door';
       const concept = item.rule?.concept ?? DOOR_WIDTH;
@@ -221,26 +247,53 @@ export async function readToolEvidence(ds: Reader, levels: { id: string; name: s
       if (!recipe || tool.status !== 'active' || tool.id !== toolId(recipe) || recipe.concept !== concept ||
           TOOL_PROFILES[recipe.concept].table !== targetTable || (item.rule && item.rule.unit !== 'm'))
         throw new Error('规则和启用的工具版本不匹配。');
-      const details = new Map<string, { name: string; detail?: string; inputs?: ToolMeasurement[]; doorUse?: DoorUseEvidence }>();
+      const details = new Map<string, { name: string; detail?: string; blocker?: 'confirm-applicability' | 'confirm-measurement'; inputs?: ToolMeasurement[]; doorUse?: DoorUseEvidence }>();
       const targets: Target[] = [];
-      for (const [key, { object, name }] of objects) {
+      for (const [key, { object, name, row }] of objects) {
         if (object.table !== targetTable) continue;
         const scopeKey = JSON.stringify([key, rule.id, rule.version, rule.applicability]);
         const repeated = ambiguous.has(key) || parsed.duplicate.has(scopeKey) ||
           recipe.inputs.some(field => parsed.duplicate.has(JSON.stringify([key, field])));
-        const scope = repeated ? undefined : parsed.applicability.get(scopeKey);
+        let scope = repeated ? undefined : parsed.applicability.get(scopeKey);
+        const level = levels.find(level => level.id === object.scope);
+        const digest = concept === DOOR_WIDTH && level ? await doorReviewFingerprint(level, row) : undefined;
+        const stale = (stamp: unknown) => stamp !== undefined && stamp !== digest;
+        const staleScope = concept === DOOR_WIDTH && stale(scope?.doorReviewFingerprint);
+        const genericScopeStale = scope?.toolReviewFingerprint !== undefined && scope.toolReviewFingerprint !== bindings?.digests.get(key);
+        if (staleScope || genericScopeStale) scope = undefined;
         const record: Target = { object, applicability: scope ? [scope] : [], measurements: [] };
         let detail = evidenceError;
         let inputs: ToolMeasurement[] | undefined;
         let doorUse: DoorUseEvidence | undefined;
-        if (repeated) detail = '对象短 ID、适用性或量测记录重复，无法唯一绑定。';
+        if (genericScopeStale) detail = '构件、轮廓、楼层或单位已变化，请重新复核适用性。';
+        else if (staleScope) detail = '门或楼层记录已变化，请重新复核适用性。';
+        else if (repeated) detail = '对象短 ID、适用性或量测记录重复，无法唯一绑定。';
         else if (!scope && !detail) detail = `缺少本规则版本、适用范围及对象的确认记录（${TOOL_EVIDENCE_PATH}）。`;
         else if (scope?.decision === 'applies') {
+          if (recipe.inputs.some(input => {
+            const stamp = parsed.facts.get(key)?.get(input)?.toolReviewFingerprint;
+            return stamp !== undefined && stamp !== bindings?.digests.get(key);
+          })) {
+            details.set(key, { name, detail: '构件、轮廓、楼层或单位已变化，请重新复核量测。', blocker: 'confirm-measurement' }); targets.push(record); continue;
+          }
+          const width = parsed.facts.get(key)?.get(DOOR_WIDTH);
+          if (concept === DOOR_WIDTH && stale(width?.doorReviewFingerprint)) {
+            details.set(key, { name, detail: '门或楼层记录已变化，请重新复核净宽。' });
+            targets.push(record);
+            continue;
+          }
           if (item.doorWidthRule) {
             const classification = parsed.classifications.get(key);
             if (!classification?.confirmed || parsed.duplicate.has(key)) {
               detail = '同一扇门缺少已确认的用途、开启角及测线，或用途记录冲突。';
               details.set(key, { name, detail });
+              targets.push(record);
+              continue;
+            }
+            if (stale(classification.doorReviewFingerprint) ||
+                ((classification.doorReviewFingerprint !== undefined || width?.doorReviewFingerprint !== undefined) &&
+                  width?.measurementGroup !== classification.measurementLine)) {
+              details.set(key, { name, detail: '门或楼层记录已变化，或净宽与用途测线不一致，请重新复核。' });
               targets.push(record);
               continue;
             }
@@ -254,10 +307,11 @@ export async function readToolEvidence(ds: Reader, levels: { id: string; name: s
               source: inputs.map(input => input.source).join('；') });
           }
         }
-        details.set(key, { name, detail, inputs, doorUse });
+        details.set(key, { name, detail, inputs, doorUse, ...(genericScopeStale && { blocker: 'confirm-applicability' as const }) });
         targets.push(record);
       }
-      return { item, tool, targets, getDetail: (object: ObjectRef) => details.get(objectId(object)), evidenceError };
-    }),
+      return { item, tool, targets, getDetail: (object: ObjectRef) => details.get(objectId(object)), evidenceError,
+        missingIds: [...missingIds].filter(path => path.endsWith(`/${targetTable}.csv`)) };
+    })),
   };
 }

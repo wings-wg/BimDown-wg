@@ -1,3 +1,5 @@
+import { fingerprint } from './fingerprint.js';
+import type { ModelLevel } from './storey-height.js';
 import { validateRule, type EngineeringRule } from './core/index.js';
 
 export const DOOR_WIDTH = 'door.effective-clear-width';
@@ -20,3 +22,5 @@ export function validateDoorWidthRule(rule: DoorWidthRule) {
     validateRule({ ...rule, concept: DOOR_WIDTH, unit: 'm', operator: '>=', threshold: rule.thresholds[key] });
   }
 }
+
+export const doorReviewFingerprint = (level: ModelLevel, row: Record<string, string>) => fingerprint([level, row]);

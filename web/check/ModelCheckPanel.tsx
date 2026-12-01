@@ -10,6 +10,15 @@ import { isRoofDatum, isStoreyPair, storeyHeightMetres, suggestStoreyChoices, ty
 import { RoomClearHeightFields } from './RoomClearHeightFields.tsx';
 import { RoomPlacementFields } from './RoomPlacementFields.tsx';
 import { WindowSillReviewFields } from './WindowSillReviewFields.tsx';
+import { CheckReplayPanel } from './CheckReplayPanel.tsx';
+import { runModelCheckWithReplay } from './check-replay.js';
+import { StoreyHeightReviewFields } from './StoreyHeightReviewFields.tsx';
+import { MeasurementReviewFields } from './MeasurementReviewFields.tsx';
+import { SpaceOverlapReviewFields } from './SpaceOverlapReviewFields.tsx';
+import { GroupedReviewFields } from './GroupedReviewFields.tsx';
+import { DwellingReviewFields } from './DwellingReviewFields.tsx';
+import { StairHeadroomReviewFields } from './StairHeadroomReviewFields.tsx';
+import { DoorWidthReviewFields } from './DoorWidthReviewFields.tsx';
 import { ModelCheckLibrary } from './ModelCheckLibrary.tsx';
 import { TOOL_PROFILES, type ToolEntry } from './core/tool-recipes.js';
 import { doorUses, type DoorUse } from './door-width.js';
@@ -19,7 +28,7 @@ import { candidateLimit, readCandidatePackage } from './pal-candidate-package.js
 import type { PalResult } from './pal-plan.js';
 import { compareModelCheckReports, readComparisonBaseline, type ComparisonBaseline } from './report-comparison.js';
 import { checkRule, type CheckRunFingerprint } from './check-run-fingerprint.js';
-import { stairHeadroomBranches } from './component-minimum.js';
+import { stairHeadroomBranches, stairHeadroomTables } from './component-minimum.js';
 import { sillBases, windowKinds } from './window-sill-protection.js';
 import { roomPositions, roomUses } from './room-placement.js';
 import type { WorkspaceCommandRequest } from '../area/editor-commands.js';
@@ -77,6 +86,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
   const [roomInventory, setRoomInventory] = useState<Awaited<ReturnType<typeof readCheckRooms>>>();
   const [reviewed, setReviewed] = useState(false);
   const [report, setReport] = useState<Report>();
+  const [reportReplay, setReportReplay] = useState<Awaited<ReturnType<typeof runModelCheckWithReplay>>>();
   const [baseline, setBaseline] = useState<ComparisonBaseline>();
   const [ruleFilter, setRuleFilter] = useState('');
   const [importingCandidates, setImportingCandidates] = useState(false);
@@ -106,14 +116,22 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
       componentMinimumRule: undefined, dwellingMinimumRule: undefined, conditionalRequirementRule: undefined, groupedCountRule: undefined,
       roomPlacementRule: undefined,
       libraryTool: undefined, reason: '本次未审核放行。' } : item) ?? [];
-  const hasHeight = activeItems.some(item => item.rule?.concept === HEIGHT);
+  const heightItems = activeItems.filter(item => item.rule?.concept === HEIGHT && !item.libraryTool);
+  const hasHeight = heightItems.length > 0;
+  const persistHeight = !!levelData?.raw[0] && typeof JSON.parse(levelData.raw[0])?.engineering_revision === 'string' && !!JSON.parse(levelData.raw[0])?.engineering_revision.trim();
   const hasRoomArea = activeItems.some(item => item.rule?.concept === ROOM_NET_AREA);
   const clearHeightRules = activeItems.flatMap(item => item.clearHeightRule ? [item.clearHeightRule] : []);
   const hasClearHeight = clearHeightRules.length > 0;
+  const doorRules = activeItems.flatMap(item => item.doorWidthRule ? [item.doorWidthRule] : []);
   const hasLibraryRules = activeItems.some(item => item.libraryTool && (item.rule || item.doorWidthRule));
-  const hasOverlap = activeItems.some(item => item.overlapRule);
-  const hasComponentMinimum = activeItems.some(item => item.componentMinimumRule);
-  const hasDwellingMinimum = activeItems.some(item => item.dwellingMinimumRule);
+  const measurementItems = activeItems.filter(item => item.rule && item.libraryTool?.status === 'active' && item.libraryTool.recipe.concept !== 'door.effective-clear-width');
+  const overlapRules = activeItems.flatMap(item => item.overlapRule ? [item.overlapRule] : []);
+  const hasOverlap = overlapRules.length > 0;
+  const stairRules = activeItems.flatMap(item => item.componentMinimumRule ? [item.componentMinimumRule] : []);
+  const hasComponentMinimum = stairRules.length > 0;
+  const dwellingRules = activeItems.flatMap(item => item.dwellingMinimumRule ? [item.dwellingMinimumRule] : []);
+  const hasDwellingMinimum = dwellingRules.length > 0;
+  const groupedRules = activeItems.flatMap(item => item.groupedCountRule ? [item.groupedCountRule] : []);
   const windowRules = activeItems.flatMap(item => item.conditionalRequirementRule ? [item.conditionalRequirementRule] : []);
   const hasWindowProtection = windowRules.length > 0;
   const needsReview = activeItems.some(checkRule);
@@ -146,7 +164,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
       roomSnapshot.current = undefined;
       levelSnapshot.current = undefined;
       setReviewed(false);
-      setReport(undefined);
+      setReport(undefined); setReportReplay(undefined);
       setBaseline(undefined);
       setRuleFilter('');
       setCandidateMessage(undefined);
@@ -168,7 +186,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
   useEffect(() => {
     let active = true;
     runRequest.current++;
-    setReport(undefined);
+    setReport(undefined); setReportReplay(undefined);
     setFocus(undefined);
     setBusy(false);
     setLevelData(undefined);
@@ -252,7 +270,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
     setExcludedRules(new Set());
     runRequest.current++;
     setInput(undefined);
-    setReport(undefined);
+    setReport(undefined); setReportReplay(undefined);
     setBaseline(undefined);
     setRuleFilter('');
     setCandidateMessage(undefined);
@@ -425,15 +443,17 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
     const items = requested ? activeItems.filter(item => requested.has(item.id)) : activeItems;
     if (!items.length) return;
     const id = ++runRequest.current;
-    setReport(undefined);
+    setReport(undefined); setReportReplay(undefined);
     setNotice('');
     setCommandNotice('');
     setError('');
     setBusy(true);
     try {
-      const result = await runModelCheck(ds, items, new Map([...suggestions, ...storeyEdits]), levelData.raw,
+      const captured = await runModelCheckWithReplay(ds, items, persistHeight ? new Map() : new Map([...suggestions, ...storeyEdits]), levelData.raw,
         roomInventory && { snapshot: roomInventory.snapshot, entries: clearHeightEntries });
+      const result = captured.report;
       if (id === runRequest.current) {
+        setReportReplay(captured);
         setFilter('all');
         setRuleFilter('');
         setReport(result);
@@ -462,7 +482,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
   function invalidateReport() {
     runRequest.current++;
     setBusy(false);
-    setReport(undefined);
+    setReport(undefined); setReportReplay(undefined);
     setFocus(undefined);
     setNotice('');
   }
@@ -481,7 +501,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
     }
     if (state.viewMode !== '2d') dispatch({ type: 'SET_VIEW_MODE', mode: '2d' });
     const discipline = object.table === 'structure_slab' ? 'structure'
-      : object.table === 'space' || object.table === 'door' || object.table === 'window' ? 'architecture' : undefined;
+      : object.table === 'space' || object.table === 'door' || object.table === 'window' || Object.hasOwn(stairHeadroomTables, object.table) ? 'architecture' : undefined;
     if (discipline && state.activeDiscipline !== 'all' && state.activeDiscipline !== discipline)
       dispatch({ type: 'SET_DISCIPLINE', discipline });
     if (state.currentLevel !== level) dispatch({ type: 'SET_LEVEL', levelId: level });
@@ -539,6 +559,8 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
       已指定房间 {levels.find(level => level.id === roomTarget.level)?.name ?? roomTarget.level} · {roomTarget.elementId}。
       导入并启用 JT-02 净高规则后可继续复核。
     </p>}
+    <CheckReplayPanel packet={reportReplay?.report === report ? reportReplay?.replay : undefined}
+      unavailable={reportReplay?.report === report ? reportReplay?.replayUnavailable : undefined} busy={busy || reading || importingCandidates || !!compileProgress} />
     <ModelCheckLibrary tools={library} disabled={!!compileProgress || busy || importingCandidates} approve={approveTool} />
     {input?.items.some(item => item.clause) && <details>
       <summary>导入 Codex 候选包</summary>
@@ -648,7 +670,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
             </label>}
           </li>)}</ul>
       </details>}
-      {hasHeight && <fieldset className="model-check-levels">
+      {hasHeight && !persistHeight && <fieldset className="model-check-levels">
         <legend>核对各层建筑层高</legend>
         <small>预填候选建筑标高配对。请复核适用楼层，可改选上方标高、录入带来源的层高或标记不适用。屋面标高点保留待确认。</small>
         {levelData && levelData.scale === undefined && <p className="area-status">模型未声明受支持的坐标单位。请选择手动填写，或先补充模型单位。</p>}
@@ -692,6 +714,11 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
           </div>;
         })}
       </fieldset>}
+      {persistHeight && heightItems.map(item => <StoreyHeightReviewFields key={`${item.id}:${item.rule!.version}`} rule={item.rule!}
+        revision={revision} currentLevel={state.currentLevel} busy={busy} onSaved={() => {
+          if (originalSource.current !== ds) return;
+          setReviewed(false); invalidateReport();
+        }} />)}
       {hasClearHeight && <RoomClearHeightFields inventory={roomInventory} rules={clearHeightRules} roomTarget={roomTarget}
         currentLevel={state.currentLevel} levelData={levelData} revision={revision} locate={locate} busy={busy}
         onSaved={() => {
@@ -707,6 +734,42 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
       {activeItems.flatMap(item => item.roomPlacementRule ? [<RoomPlacementFields key={item.id} ds={ds}
         levelData={levelData} revision={revision} currentLevel={state.currentLevel} rule={item.roomPlacementRule}
         busy={busy} locate={locate} onSaved={invalidateReport} />] : [])}
+      {measurementItems.map(item => <MeasurementReviewFields key={`${item.id}:${item.libraryTool!.id}`} item={item} currentLevel={state.currentLevel}
+        busy={busy} revision={revision} locate={locate} onSaved={() => {
+          if (originalSource.current !== ds) return;
+          setReviewed(false);
+          invalidateReport();
+        }} />)}
+      {overlapRules.map(rule => <SpaceOverlapReviewFields key={`${rule.id}:${rule.version}`} rule={rule} currentLevel={state.currentLevel}
+        busy={busy} revision={revision} locate={locate} onSaved={() => {
+          if (originalSource.current !== ds) return;
+          setReviewed(false);
+          invalidateReport();
+        }} />)}
+      {groupedRules.map(rule => <GroupedReviewFields key={`${rule.id}:${rule.version}`} rule={rule} busy={busy} revision={revision}
+        onSaved={() => {
+          if (originalSource.current !== ds) return;
+          setReviewed(false);
+          invalidateReport();
+        }} />)}
+      {dwellingRules.map(rule => <DwellingReviewFields key={`${rule.id}:${rule.version}`} rule={rule} busy={busy} revision={revision}
+        onSaved={() => {
+          if (originalSource.current !== ds) return;
+          setReviewed(false);
+          invalidateReport();
+        }} />)}
+      {hasComponentMinimum && <StairHeadroomReviewFields levelData={levelData} currentLevel={state.currentLevel} rules={stairRules}
+        busy={busy} locate={locate} onSaved={() => {
+          if (originalSource.current !== ds) return;
+          setReviewed(false);
+          invalidateReport();
+        }} />}
+      {!!doorRules.length && <DoorWidthReviewFields levelData={levelData} currentLevel={state.currentLevel} rules={doorRules}
+        busy={busy} locate={locate} onSaved={() => {
+          if (originalSource.current !== ds) return;
+          setReviewed(false);
+          invalidateReport();
+        }} />}
       {hasWindowProtection && <WindowSillReviewFields levelData={levelData} currentLevel={state.currentLevel} rules={windowRules}
         busy={busy} locate={locate} onSaved={() => {
           if (originalSource.current !== ds) return;
@@ -722,13 +785,14 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
           if (confirmed && input.needsCompile && !baseline) void run(true);
         }} />
         <span>我已核对可执行条款的来源、限值和项目适用性。
-          {hasHeight && '我确认当前各层层高的建筑标高配对、手工依据和适用范围。'}
+          {hasHeight && (persistHeight ? '层高按本条款版本保存的逐楼层复核执行，未保存或过期记录保留无法判断。' : '我确认当前各层层高的建筑标高配对、手工依据和适用范围。')}
           {hasClearHeight && '我已复核本次各房间的适用性、完成面净高和面积证据。'}
           {hasRoomArea && '我确认各净面积条款适用于模型全部房间，且采用模型记载净面积口径。'}
           {hasLibraryRules && '工具库规则按证据文件中的逐对象适用性执行。'}
           {hasOverlap && '已核对跨层配对、室内用途和投影轮廓的适用性。'}
           {hasComponentMinimum && '楼梯净空按逐构件的适用性、量测和障碍覆盖复核记录执行。'}
           {hasDwellingMinimum && '住宅配建按经复核的整项目清单和配建依据执行。'}
+          {!!doorRules.length && '门净宽按逐门复核的用途、开启角、测线与实际通行净宽执行。'}
           {hasWindowProtection && '外窗按逐窗复核的窗型、窗台净高和低窗台防护证据执行。'}
           {input.needsCompile && !baseline && '确认后自动运行核查。'}</span></label>}
       <button type="button" className="area-primary" onClick={() => void run()}

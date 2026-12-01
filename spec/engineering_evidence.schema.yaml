@@ -24,9 +24,12 @@ fields:
       unit: "m or mm"
       source: "measurement or reviewed drawing reference"
       confirmed: "boolean"
-      measurementGroup: "same point and vertical datum for operands of a difference, or same reviewed portion for paired window evidence"
+      measurementGroup: "same point and vertical datum for operands of a difference, or same reviewed portion for paired window evidence; web door reviews use the doorUses measurementLine"
       windowSillBasis: "finished-floor or walkable-surface, required for concept window.sill-clear-height"
       windowReviewFingerprint: "optional SHA-256 binding a web sill review to the level ID, name, elevation and window CSV row"
+      doorReviewFingerprint: "optional SHA-256 binding a web door width review to the normalized ModelLevel record and door CSV row"
+      stairReviewFingerprint: "optional SHA-256 binding a web stair measurement to the model units, normalized level, table, CSV row, matching GeoJSON features, and same-level stair host row/features"
+      toolReviewFingerprint: "optional SHA-256 binding a web registered-tool measurement to project units, normalized level, object table/CSV row and matching GeoJSON features; checked in scalar checks, direct tool queries and JT-02 reuse"
       boundaryRef: "reviewed usable-floor boundary reference required on space.finished-minimum-clear-height when combined with clearHeightAreas"
   - name: sourceRevision
     type: object
@@ -93,6 +96,10 @@ fields:
       roomReviewFingerprint: "optional ZT-02 SHA-256 of the reviewed level ID, name, elevation and room CSV row"
       windowKind: "ordinary, full-height, or bay, required for applies on window-sill-protection"
       windowReviewFingerprint: "optional SHA-256 binding a web window applicability review to the level ID, name, elevation and window CSV row"
+      doorReviewFingerprint: "optional SHA-256 binding a web door applicability review to the normalized ModelLevel record and door CSV row"
+      stairReviewFingerprint: "optional SHA-256 using the same child and host binding as the web stair measurement; checked for exclusions too"
+      overlapRoomFingerprint: "optional SHA-256 binding a web overlap applicability review to project units, normalized level and the room CSV/GeoJSON snapshot; checked for exclusions too"
+      toolReviewFingerprint: "optional SHA-256 using the same object snapshot binding as the web registered-tool measurement; checked for exclusions too"
       dwellingCountBasis:
         required: "for applies on a project-level dwelling-count-minimum rule"
         source: "reviewed applicable regulation or approved project requirement, including local requirements where applicable"
@@ -202,7 +209,8 @@ fields:
       source: "reviewed door use and measurement setup, including leaf, frame and hardware intrusions"
       confirmed: "boolean"
       openingAngleDeg: "finite degrees, greater than 0 and at most 180"
-      measurementLine: "reference to the actual clear-passage measurement line"
+      measurementLine: "reference to the actual clear-passage measurement line; must equal the width measurementGroup for web reviews"
+      doorReviewFingerprint: "optional SHA-256 binding web-reviewed use and setup to the normalized ModelLevel record and door CSV row"
   - name: stairHeadroomCoverage
     type: array
     required: false
@@ -221,6 +229,7 @@ fields:
       coversServices: "boolean, confirms coverage of applicable ducts and other services"
       source: "reviewed analysis or drawing identifying the scope and limiting obstructions"
       confirmed: "boolean"
+      stairReviewFingerprint: "optional SHA-256 using the same child and host binding as the web stair measurement"
   - name: roomClearHeightReviews
     type: array
     required: false
@@ -259,6 +268,26 @@ fields:
       boundaryRef: "reference to the single reviewed usable-floor boundary shared by both areas and the minimum height"
       source: "reviewed analysis or drawing"
       confirmed: "boolean"
+  - name: storeyHeightReviews
+    type: array
+    required: false
+    description: >
+      Optional web-reviewed architectural storey heights, unique per global level ID, rule ID,
+      rule version and applicability text. Saved reviews take precedence over session candidates.
+      Invalid, duplicate or stale records cannot fall back to candidate pairs.
+    items:
+      object: { scope: "global", table: "level", id: "level ID in global/level.csv" }
+      ruleId: "reviewed architectural-height rule ID"
+      ruleVersion: "rule version"
+      applicability: "exact applicability text"
+      source: "reviewed applicability and architectural elevation/section reference, or exclusion basis"
+      mode: "upper, manual or excluded"
+      upperLevelId: "required for upper: a higher compatible architectural level ID"
+      heightM: "required for manual: positive finite height explicitly measured in metres"
+      reviewFingerprint: >
+        SHA-256 of project units and the normalized selected level. For upper mode it also binds
+        the upper normalized level and the ID-sorted set of all exported levels whose elevations
+        lie within the selected closed interval. Added intermediate datums require re-review.
   - name: spaceRelations
     type: object
     required: false
@@ -269,9 +298,11 @@ fields:
         frame: "common planar coordinate frame"
         source: "review of the pairing and completeness of the lower room list"
         lowerInventoryConfirmed: "true"
+        overlapPairFingerprint: "optional SHA-256 of project units, upper/lower normalized levels, common frame and the sorted lower room inventory with CSV/GeoJSON snapshots"
     footprints:
       - object: { scope: "level directory", table: "space", id: "room ID" }
         use: "bathroom, bedroom, living, kitchen, dining or other"
         frame: "same planar reference as the selected level pair"
         source: "room use and geometry confirmation"
         confirmed: "boolean"
+        overlapRoomFingerprint: "optional SHA-256 using the same room snapshot binding as web overlap applicability"

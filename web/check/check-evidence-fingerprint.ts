@@ -6,6 +6,7 @@ import { WINDOW_SILL_HEIGHT } from './conditional-requirement.js';
 import { groupedCountProfiles } from './grouped-count-rule.js';
 import { TOOL_PROFILES } from './core/tool-recipes.js';
 import type { parseEvidence } from './tool-evidence.js';
+import { indexStoreyHeightReviews } from './storey-height-review.js';
 import { indexRoomPlacement } from './room-placement.js';
 import { indexClearHeightReviews } from './clear-height-review.js';
 
@@ -28,10 +29,13 @@ export function indexCheckEvidence(evidence: ReturnType<typeof parseEvidence> | 
   if (evidence) {
     for (const [key, facts] of evidence.facts) {
       for (const [concept, fact] of facts) {
-        const { object, boundaryRef, windowSillBasis, windowReviewFingerprint, value, unit, source, confirmed, measurementGroup } = fact;
+        const { object, boundaryRef, windowSillBasis, windowReviewFingerprint, doorReviewFingerprint, stairReviewFingerprint, toolReviewFingerprint, value, unit, source, confirmed, measurementGroup } = fact;
         add(measurements(object.table, concept), key, [value, unit, source, confirmed, measurementGroup,
           windowSillBasis, evidence.duplicate.has(JSON.stringify([key, concept])),
-          ...(windowReviewFingerprint === undefined ? [] : [windowReviewFingerprint])]);
+          ...(windowReviewFingerprint === undefined ? [] : [windowReviewFingerprint]),
+          ...(doorReviewFingerprint === undefined ? [] : [doorReviewFingerprint]),
+          ...(stairReviewFingerprint === undefined ? [] : [stairReviewFingerprint]),
+          ...(toolReviewFingerprint === undefined ? [] : [toolReviewFingerprint])]);
         if (object.table === 'space' && concept === minimumHeight && boundaryRef !== undefined)
           add('clear-height-boundaries', key, boundaryRef);
       }
@@ -44,6 +48,10 @@ export function indexCheckEvidence(evidence: ReturnType<typeof parseEvidence> | 
       add('door-uses', key, [record, evidence.duplicate.has(key)]);
     for (const [key, record] of evidence.clearHeightAreas)
       add('clear-height-areas', key, [record, evidence.duplicate.has(key)]);
+    const storeys = indexStoreyHeightReviews(evidence.storeyHeightReviews);
+    if (storeys.invalid) add('invalid-storey-reviews', 'invalid', evidence.storeyHeightReviews);
+    else for (const [key, record] of storeys.entries) add(`storey-reviews:${record.ruleId}`, key,
+      storeys.duplicates.has(key) ? 'duplicate' : record);
     const heightReviews = indexClearHeightReviews(evidence.roomClearHeightReviews);
     if (heightReviews.invalid) add('invalid-room-clear-height-review', 'invalid', evidence.roomClearHeightReviews);
     else for (const [key, review] of heightReviews.entries)
@@ -83,6 +91,9 @@ export function indexCheckEvidence(evidence: ReturnType<typeof parseEvidence> | 
       selected = [applicability('space', id), measurements('space', minimumHeight), 'clear-height-areas', 'clear-height-boundaries',
         observations('space'), 'invalid-room-clear-height-review', heightReviewSection(id, version, scope, nominalHeight)];
     }
+    else if (item.rule?.concept === HEIGHT) selected = [observations('level'),
+      ...(sections.has(`storey-reviews:${id}`) ? [`storey-reviews:${id}`] : []),
+      ...(sections.has('invalid-storey-reviews') ? ['invalid-storey-reviews'] : [])];
     else if (item.overlapRule) selected = [applicability('space', id), 'spaceRelations', observations('space')];
     else if (item.roomPlacementRule) selected = [applicability('space', id), 'room-placement'];
     else if (item.conditionalRequirementRule) selected = [applicability('window', id),

@@ -87,7 +87,7 @@ describe('component minimum: stair headroom', () => {
     files.set('engineering_evidence.json', JSON.stringify(evidence));
     const report = await run(files);
     expect(report.pending).toHaveLength(0);
-    expect(report.clauseTrace[0].execution?.executor).toBe('component-minimum@1');
+    expect(report.clauseTrace[0].execution?.executor).toBe('component-minimum@2');
     expect(report.results).toEqual(expect.arrayContaining([
       expect.objectContaining({ object: flight, status: 'pass', evidence: expect.objectContaining({
         normalizedValue: 2.2, inputUnit: 'mm', inputValue: 2200, threshold: 2.2 }),

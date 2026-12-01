@@ -1,23 +1,25 @@
 import { parseCsv, type DataSource } from 'bimdown-editor';
 import { executeRule, type EngineeringDatum } from './core/index.js';
 import { textPresent } from './core/tool-recipes.js';
-import { stairHeadroomBranches, stairHeadroomTables, validateComponentMinimum,
+import { STAIR_HEADROOM_EXECUTOR, stairHeadroomBranches, stairHeadroomTables, validateComponentMinimum,
   type ComponentMinimumRule } from './component-minimum.js';
 import { objectId, type parseEvidence } from './tool-evidence.js';
 import type { Blocker } from './pal-readiness.js';
+import { fingerprint } from './fingerprint.js';
+import type { ModelLevel } from './storey-height.js';
 
 const tables = Object.keys(stairHeadroomTables) as (keyof typeof stairHeadroomTables)[];
 type Evidence = ReturnType<typeof parseEvidence>;
 type ObjectRef = EngineeringDatum['object'];
-type Coverage = { object: ObjectRef; source: string; location: string; confirmed: boolean;
-  coversStructure: boolean; coversServices: boolean };
+export type StairHeadroomCoverage = { object: ObjectRef; source: string; location: string; confirmed: boolean;
+  coversStructure: boolean; coversServices: boolean; stairReviewFingerprint?: unknown };
 
-function readCoverage(value: unknown) {
-  const byObject = new Map<string, Coverage>();
+export function readStairHeadroomCoverage(value: unknown) {
+  const byObject = new Map<string, StairHeadroomCoverage>();
   const repeated = new Set<string>();
   if (value === undefined) return { byObject, repeated };
   if (!Array.isArray(value) || value.length > 100_000) throw new Error('楼梯净空障碍复核记录格式无效。');
-  for (const entry of value as (Coverage | null)[]) {
+  for (const entry of value as (StairHeadroomCoverage | null)[]) {
     if (!entry?.object || !Object.hasOwn(stairHeadroomTables, entry.object.table) ||
         ![entry.object.scope, entry.object.id, entry.source, entry.location].every(textPresent) ||
         ![entry.confirmed, entry.coversStructure, entry.coversServices].every(flag => typeof flag === 'boolean'))
@@ -29,12 +31,33 @@ function readCoverage(value: unknown) {
   return { byObject, repeated };
 }
 
-export async function readStairHeadroomInventory(ds: Pick<DataSource, 'fetchText'>, levels: { id: string; name: string }[]) {
-  const sources = await Promise.all(levels.flatMap(level => tables.map(async table => ({
-    level, table, text: await ds.fetchText(`${level.id}/${table}.csv`),
-  }))));
+export async function readStairHeadroomInventory(ds: Pick<DataSource, 'fetchText'>, levels: ModelLevel[]) {
+  const [metadata, sources] = await Promise.all([
+    ds.fetchText('project_metadata.json'),
+    Promise.all(levels.flatMap(level => tables.map(async table => {
+      const [text, geometryText] = await Promise.all([ds.fetchText(`${level.id}/${table}.csv`), ds.fetchText(`${level.id}/${table}.geojson`)]);
+      return { level, table, text, geometryText };
+    }))),
+  ]);
+  const modelUnits: unknown = metadata ? JSON.parse(metadata)?.units : undefined;
+  const geometries = new Map<string, unknown[]>();
+  for (const { level, table, geometryText } of sources) {
+    if (geometryText === null) continue;
+    const data = JSON.parse(geometryText);
+    if (data?.type !== 'FeatureCollection' || !Array.isArray(data.features))
+      throw new Error(`${level.id}/${table}.geojson 不是有效的要素集。`);
+    for (const feature of data.features) {
+      const id: unknown = feature?.properties?.id;
+      if (typeof id !== 'string' && typeof id !== 'number') continue;
+      const key = objectId({ scope: level.id, table, id: String(id) });
+      const features = geometries.get(key) ?? [];
+      features.push(feature);
+      geometries.set(key, features);
+    }
+  }
   const objects = new Map<string, {
     object: { scope: string; table: typeof tables[number]; id: string }; name: string; host: string; repeatedTo: string;
+    level: ModelLevel; row: Record<string, string>; reviewFingerprint: string;
   }>();
   const duplicates = new Set<string>();
   const missingIds = new Set<string>();
@@ -49,21 +72,26 @@ export async function readStairHeadroomInventory(ds: Pick<DataSource, 'fetchText
       const key = objectId(object);
       if (objects.has(key)) duplicates.add(key);
       else objects.set(key, { object, name: `${level.name} · ${row.name || row.id}`,
-        host: row.host_id ?? '', repeatedTo: row.multistory_top_level_id ?? '' });
+        host: row.host_id ?? '', repeatedTo: row.multistory_top_level_id ?? '', level, row, reviewFingerprint: '' });
     }
   }
-  return { objects, duplicates, missingIds, snapshot: sources.map(({ level, table, text }) => [level.id, table, text]) };
+  await Promise.all([...objects.values()].map(async entry => {
+    const parent = entry.object.table === 'stair' ? undefined : objects.get(objectId({ scope: entry.object.scope, table: 'stair', id: entry.host }));
+    entry.reviewFingerprint = await fingerprint([modelUnits, entry.level, entry.object.table, entry.row, geometries.get(objectId(entry.object)),
+      parent?.row, parent && geometries.get(objectId(parent.object))]);
+  }));
+  return { objects, duplicates, missingIds, sources, snapshot: sources.map(({ level, table, text, geometryText }) => [level.id, table, text, geometryText]) };
 }
 
 export function checkStairHeadroom(rule: ComponentMinimumRule,
   inventory: Awaited<ReturnType<typeof readStairHeadroomInventory>>, modelVersion: string, evidence?: Evidence, evidenceError?: string) {
   validateComponentMinimum(rule);
-  const base = { ruleId: rule.id, ruleVersion: rule.version, source: rule.source, modelVersion, tool: 'component-minimum@1' };
+  const base = { ruleId: rule.id, ruleVersion: rule.version, source: rule.source, modelVersion, tool: STAIR_HEADROOM_EXECUTOR };
   const coverage = (() => {
-    try { return { value: readCoverage(evidence?.stairHeadroomCoverage) }; }
+    try { return { value: readStairHeadroomCoverage(evidence?.stairHeadroomCoverage) }; }
     catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   })();
-  const results = [...inventory.objects].map(([key, { object, name, host, repeatedTo }]) => {
+  const results = [...inventory.objects].map(([key, { object, name, host, repeatedTo, reviewFingerprint }]) => {
     const branch = stairHeadroomTables[object.table];
     const { concept } = stairHeadroomBranches[branch];
     const threshold = rule.thresholds[branch];
@@ -82,6 +110,9 @@ export function checkStairHeadroom(rule: ComponentMinimumRule,
     const decision = evidence?.applicability.get(applicabilityKey);
     if (!rule.reviewed || !decision)
       return pending('请确认楼梯构件的实际部位及本条规则适用性。', 'confirm-applicability');
+    const stale = (stamp: unknown) => stamp !== undefined && stamp !== reviewFingerprint;
+    if (stale(decision.stairReviewFingerprint))
+      return pending('楼梯构件、宿主或楼层记录已变化，请重新复核适用性。', 'confirm-applicability');
     if (decision.decision === 'does-not-apply')
       return { ...row, status: 'not-applicable' as const, applicabilitySource: decision.source };
     const measurementKey = JSON.stringify([key, concept]);
@@ -90,6 +121,10 @@ export function checkStairHeadroom(rule: ComponentMinimumRule,
     const datum = evidence?.facts.get(key)?.get(concept);
     const reviewedCoverage = coverage.value?.byObject.get(key);
     if (coverage.error) return pending(coverage.error, 'confirm-stair-obstructions');
+    if (stale(reviewedCoverage?.stairReviewFingerprint))
+      return pending('楼梯构件、宿主或楼层记录已变化，请重新复核障碍覆盖。', 'confirm-stair-obstructions');
+    if (stale(datum?.stairReviewFingerprint))
+      return pending('楼梯构件、宿主或楼层记录已变化，请重新复核净高。', 'confirm-measurement');
     if (!reviewedCoverage?.confirmed || !reviewedCoverage.coversServices || !reviewedCoverage.coversStructure)
       return pending('请提供测点和已确认的结构、风管及其他管线障碍覆盖记录。', 'confirm-stair-obstructions');
     if (!datum?.confirmed || datum.value <= 0)

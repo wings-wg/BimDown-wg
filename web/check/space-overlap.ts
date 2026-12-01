@@ -4,15 +4,16 @@ import { geoJsonToJsts } from './geo/geojson-to-jsts.js';
 import { type readCheckRooms } from './check-model.js';
 import { objectId, parseEvidence, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import type { Blocker } from './pal-readiness.js';
+import { fingerprint } from './fingerprint.js';
 
 export const OVERLAP = 'space.projected-overlap-area';
 export type SpaceOverlapRule = Pick<EngineeringRule, 'id' | 'version' | 'reviewed' | 'source' | 'applicability'> &
   { kind: 'space-projection-exclusion' };
 const prohibited = ['bedroom', 'living', 'kitchen', 'dining'] as const;
-type SpaceUse = 'bathroom' | 'other' | typeof prohibited[number];
-type Pair = { upper: string; lower: string; frame: string; source: string; lowerInventoryConfirmed: true };
-type FootprintRecord = { object: { scope: string; table: 'space'; id: string }; use: SpaceUse;
-  source: string; frame: string; confirmed: boolean };
+export type SpaceUse = 'bathroom' | 'other' | typeof prohibited[number];
+export type SpaceLevelPair = { upper: string; lower: string; frame: string; source: string; lowerInventoryConfirmed: true; overlapPairFingerprint?: unknown };
+export type SpaceFootprintRecord = { object: { scope: string; table: 'space'; id: string }; use: SpaceUse;
+  source: string; frame: string; confirmed: boolean; overlapRoomFingerprint?: unknown };
 const present = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
 const allowedUses = new Set<string>(['bathroom', 'other', ...prohibited]);
 
@@ -21,19 +22,19 @@ export function validateSpaceOverlapRule(rule: SpaceOverlapRule) {
   validateRule({ ...rule, concept: OVERLAP, unit: 'm2', operator: '<=', threshold: 0 });
 }
 
-function readRelations(value: unknown) {
-  const relations = value as { levelPairs?: Pair[]; footprints?: FootprintRecord[] } | undefined;
+export function readSpaceRelations(value: unknown) {
+  const relations = value as { levelPairs?: SpaceLevelPair[]; footprints?: SpaceFootprintRecord[] } | undefined;
   if (!Array.isArray(relations?.levelPairs) || !Array.isArray(relations.footprints) ||
       relations.levelPairs.length + relations.footprints.length > 100_000)
     throw new Error('缺少已确认的上下层配对、坐标系或空间用途记录。');
-  const pairs = new Map<string, Pair>();
+  const pairs = new Map<string, SpaceLevelPair>();
   for (const pair of relations.levelPairs) {
     if (!pair || ![pair.upper, pair.lower, pair.frame, pair.source].every(present) || pair.upper === pair.lower ||
         pair.lowerInventoryConfirmed !== true || pairs.has(pair.upper))
       throw new Error('上下层配对重复、缺少坐标基准或下层清单未确认。');
     pairs.set(pair.upper, pair);
   }
-  const footprints = new Map<string, FootprintRecord>();
+  const footprints = new Map<string, SpaceFootprintRecord>();
   for (const fact of relations.footprints) {
     if (!fact || fact.object?.table !== 'space' || ![fact.object.scope, fact.object.id, fact.frame, fact.source].every(present) ||
         !allowedUses.has(fact.use) || typeof fact.confirmed !== 'boolean')
@@ -47,6 +48,12 @@ function readRelations(value: unknown) {
 
 type RoomInventory = Awaited<ReturnType<typeof readCheckRooms>>;
 type Floor = RoomInventory['data'][number];
+export const overlapRoomFingerprint = (floor: Floor, id: string, unit?: string) =>
+  fingerprint([unit, floor.level, floor.byId.get(id)]);
+export const overlapPairFingerprint = (above: Floor, below: Floor, frame: string, unit?: string) =>
+  fingerprint([unit, above.level, below.level, frame,
+    [...below.byId].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]);
+
 function ringsFor(level: Floor, id: string) {
   const features = level.byId.get(id)?.features;
   const feature = features?.length === 1 ? features[0] : undefined;
@@ -68,21 +75,27 @@ function footprintMatchesFrame(level: Floor, id: string, frame: string) {
 }
 
 /** A pass requires the confirmed inventory for the paired lower storey. */
-export function checkSpaceOverlap(rule: SpaceOverlapRule, inventory: RoomInventory, text: string | null,
+export async function checkSpaceOverlap(rule: SpaceOverlapRule, inventory: RoomInventory, text: string | null,
   projectRevision: string | undefined, modelVersion: string, unit?: string) {
   validateSpaceOverlapRule(rule);
-  const base = { ruleId: rule.id, ruleVersion: rule.version, source: rule.source, modelVersion, tool: 'space-overlap@1' };
+  const base = { ruleId: rule.id, ruleVersion: rule.version, source: rule.source, modelVersion, tool: 'space-overlap@2' };
   if (!inventory.rooms.length) return [{ ...base, object: null, name: undefined, status: 'indeterminate' as const, reason: '模型没有房间记录。' }];
   let evidence: ReturnType<typeof parseEvidence> | undefined;
-  let relations: ReturnType<typeof readRelations> | undefined;
+  let relations: ReturnType<typeof readSpaceRelations> | undefined;
   let error: string | undefined;
   try {
     evidence = parseEvidence(text, projectRevision);
-    relations = readRelations(evidence.spaceRelations);
+    relations = readSpaceRelations(evidence.spaceRelations);
   } catch (reason) {
     error = reason instanceof Error ? reason.message : `${TOOL_EVIDENCE_PATH} 无法读取。`;
   }
   const levels = new Map(inventory.data.map(floor => [floor.level.id, floor]));
+  const roomDigests = new Map(await Promise.all(inventory.rooms.map(async ({ scope, id }) =>
+    [objectId({ scope, table: 'space', id }), await overlapRoomFingerprint(levels.get(scope)!, id, unit)] as const)));
+  const pairDigests = new Map(await Promise.all([...(relations?.pairs.values() ?? [])].map(async pair => {
+    const above = levels.get(pair.upper), below = levels.get(pair.lower);
+    return [pair.upper, above && below ? await overlapPairFingerprint(above, below, pair.frame, unit) : undefined] as const;
+  })));
   let attemptedPairs = 0;
   return inventory.rooms.map(({ scope, id, name }) => {
     const object = { scope, table: 'space' as const, id };
@@ -94,6 +107,9 @@ export function checkSpaceOverlap(rule: SpaceOverlapRule, inventory: RoomInvento
     const decision = evidence.applicability.get(scopeKey);
     if (!rule.reviewed || !decision || evidence.duplicate.has(scopeKey))
       return pending('缺少本条款和房间的适用性确认。', evidence.duplicate.has(scopeKey) ? 'input-conflict' : 'confirm-applicability');
+    const current = (stamp: unknown, digest: string | undefined) => stamp === undefined || stamp === digest;
+    if (!current(decision.overlapRoomFingerprint, roomDigests.get(key)))
+      return pending('房间、轮廓、楼层或单位已变化，请重新复核适用性。', 'confirm-applicability');
     if (decision.decision === 'does-not-apply')
       return { ...row, status: 'not-applicable' as const, applicabilitySource: decision.source };
     if (!relations) return pending(error ?? '缺少上下层关系。', 'confirm-space-relations');
@@ -106,6 +122,10 @@ export function checkSpaceOverlap(rule: SpaceOverlapRule, inventory: RoomInvento
     if (!pair || !below?.raw[0] || below.level.elevation === undefined || above.level.elevation === undefined ||
         below.level.elevation >= above.level.elevation || !below.byId.size)
       return pending('缺少已确认、标高有序的上下层配对或下层房间清单。', 'confirm-space-relations');
+    if (!current(pair.overlapPairFingerprint, pairDigests.get(scope)))
+      return pending('楼层配对、坐标基准或下层房间清单已变化，请重新复核。', 'confirm-space-relations');
+    if (!current(first?.overlapRoomFingerprint, roomDigests.get(key)))
+      return pending('上层房间或轮廓已变化，请重新复核用途及坐标基准。', 'confirm-space-relations');
     if (!above.raw[0] || !above.csvIds.has(id) || !first?.confirmed || first.use !== 'bathroom' || first.frame !== pair.frame)
       return pending('上层卫生间缺少匹配坐标系的用途确认。', 'confirm-space-relations');
     if (!footprintMatchesFrame(above, id, pair.frame))
@@ -119,6 +139,10 @@ export function checkSpaceOverlap(rule: SpaceOverlapRule, inventory: RoomInvento
       const second = relations.footprints.get(objectId(lowerObject));
       if (!below.csvIds.has(lowerId) || !second?.confirmed || second.frame !== pair.frame) {
         missing ??= { reason: `下层房间 ${lowerId} 的用途或坐标基准待确认。`, blocker: 'confirm-space-relations' };
+        continue;
+      }
+      if (!current(second.overlapRoomFingerprint, roomDigests.get(objectId(lowerObject)))) {
+        missing ??= { reason: `下层房间 ${lowerId} 或轮廓已变化，请重新复核用途。`, blocker: 'confirm-space-relations' };
         continue;
       }
       if (!(prohibited as readonly string[]).includes(second.use)) continue;

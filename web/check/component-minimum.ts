@@ -1,5 +1,7 @@
 import { validateRule, type EngineeringRule } from './core/index.js';
 
+export const STAIR_HEADROOM_EXECUTOR = 'component-minimum@2';
+
 export const stairHeadroomBranches = {
   flight: { label: '梯段', concept: 'stair.flight-minimum-headroom' },
   landing: { label: '平台', concept: 'stair.landing-minimum-headroom' },

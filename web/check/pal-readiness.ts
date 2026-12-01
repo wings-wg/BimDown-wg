@@ -86,10 +86,10 @@ export function diagnosePalResults<T extends Finding>(items: CheckItem[], rows: 
 
   function diagnose(row: T, item: CheckItem): PalDiagnosis {
     const object = row.object;
-    if ((item.componentMinimumRule || item.dwellingMinimumRule || item.conditionalRequirementRule || item.groupedCountRule ||
+    if ((item.rule?.concept === HEIGHT || item.componentMinimumRule || item.dwellingMinimumRule || item.conditionalRequirementRule || item.groupedCountRule ||
       item.roomPlacementRule || item.clearHeightRule) && row.blocker)
       return { blockers: [row.blocker] };
-    if (!object) return { blockers: ['missing-object'] };
+    if (!object) return { blockers: [row.blocker ?? 'missing-object'] };
     const candidate = candidateFor(object);
     if (item.rule?.concept === HEIGHT) return { blockers: ['confirm-level'], candidate };
     if (item.rule?.concept === ROOM_NET_AREA)

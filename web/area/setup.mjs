@@ -47,10 +47,11 @@ for (const file of ['index.ts', 'factor.ts', 'project-input.ts', 'door-assignmen
   copyChanged(join(root, 'cli', 'src', 'area', file), join(area, 'core', file));
 for (const file of ['ModelCheckPanel.tsx', 'ModelCheckLibrary.tsx', 'RoomClearHeightFields.tsx', 'ProjectClearHeightFields.tsx',
   'clear-height-review.ts', 'clear-height-review.test.ts', 'check-room-model.ts', 'check-import.ts', 'check-import.test.ts', 'check-model.ts', 'check-xlsx.ts',
-  'pal-plan.ts', 'pal-readiness.ts', 'pal-candidate-package.ts', 'pal-offline.test.ts', 'pal-offline-fixture.ts', 'tool-evidence.ts', 'door-width.ts', 'space-overlap.ts', 'export-feedback.ts', 'report-comparison.ts',
-  'storey-height.ts', 'storey-height.test.ts', 'check-run-fingerprint.ts', 'check-evidence-fingerprint.ts', 'component-minimum.ts', 'stair-headroom.ts',
-  'stair-headroom.test.ts', 'dwelling-minimum.ts', 'dwelling-minimum-rule.ts', 'dwelling-minimum.test.ts',
-  'grouped-count.ts', 'grouped-count-rule.ts', 'grouped-count.test.ts',
+  'pal-plan.ts', 'pal-readiness.ts', 'pal-candidate-package.ts', 'pal-offline.test.ts', 'pal-offline-fixture.ts', 'tool-evidence.ts', 'tool-review-binding.ts', 'measurement-review.ts', 'measurement-review.test.ts', 'MeasurementReviewFields.tsx', 'door-width.ts', 'door-width-review.ts', 'door-width-review.test.ts', 'DoorWidthReviewFields.tsx', 'space-overlap.ts', 'space-overlap-review.ts', 'space-overlap-review.test.ts', 'SpaceOverlapReviewFields.tsx', 'export-feedback.ts', 'report-comparison.ts', 'check-replay.ts', 'check-replay.test.ts', 'CheckReplayPanel.tsx',
+  'storey-height.ts', 'storey-height.test.ts', 'storey-height-review.ts', 'storey-height-review.test.ts', 'StoreyHeightReviewFields.tsx', 'check-run-fingerprint.ts', 'fingerprint.ts', 'check-evidence-fingerprint.ts', 'component-minimum.ts', 'stair-headroom.ts',
+  'stair-headroom.test.ts', 'stair-headroom-review.ts', 'stair-headroom-review.test.ts', 'StairHeadroomReviewFields.tsx', 'dwelling-minimum.ts', 'dwelling-minimum-rule.ts', 'dwelling-minimum.test.ts', 'dwelling-review.ts', 'dwelling-review.test.ts', 'DwellingReviewFields.tsx',
+  'grouped-count.ts', 'grouped-count-rule.ts', 'grouped-count.test.ts', 'project-review-evidence.ts',
+  'grouped-review.ts', 'grouped-review.test.ts', 'GroupedReviewFields.tsx',
   'conditional-requirement.ts', 'window-sill-protection.ts', 'window-sill-protection.test.ts', 'window-sill-review.ts', 'WindowSillReviewFields.tsx',
   'room-placement.ts', 'room-placement-rule.ts', 'room-placement-review.ts', 'RoomPlacementFields.tsx', 'room-placement.test.ts', 'model-check.css'])
   copyChanged(join(root, 'web', 'check', file), join(check, file));

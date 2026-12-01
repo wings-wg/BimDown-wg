@@ -154,6 +154,6 @@ export function WindowSillReviewFields({ levelData, currentLevel, rules, busy, l
       </>}
       <button type="button" disabled={!dirty || !draft.decision} onClick={() => void save()}>保存本窗复核</button>
     </>}
-    {error && <button type="button" onClick={() => setReload(value => value + 1)}>重新读取外窗证据</button>}
+    <button type="button" onClick={() => setReload(value => value + 1)}>重新读取外窗证据（放弃未保存修改）</button>
   </fieldset>;
 }

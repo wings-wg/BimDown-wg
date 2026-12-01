@@ -5,6 +5,8 @@ import { HEIGHT, ROOM_NET_AREA, type CheckItem } from './check-import.js';
 import { isStoreyPair, manualHeightMetres, storeyHeightMetres, type StoreyChoice } from './storey-height.js';
 import { buildExportFeedback } from './export-feedback.js';
 import { objectId, parseEvidence, readScopedObjectRows, readToolEvidence, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
+import { indexStoreyHeightReviews, resolveStoreyHeightReview } from './storey-height-review.js';
+import { toolObjectFingerprint } from './tool-review-binding.js';
 import { DOOR_WIDTH } from './door-width.js';
 import { checkSpaceOverlap } from './space-overlap.js';
 import { TOOL_PROFILES, executeToolRecipe, textPresent } from './core/tool-recipes.js';
@@ -172,6 +174,11 @@ export async function runModelCheck(
           const reviewed = { ...row, applicabilitySource: decision.source };
           if (!minimum || measured.value === undefined) return { ...reviewed, status: 'indeterminate' as const,
             reason: measured.reason, blocker: 'confirm-measurement' as const };
+          if (minimum.toolReviewFingerprint !== undefined) {
+            const floor = roomSources.get(scope)!; const room = floor.byId.get(id)!;
+            if (minimum.toolReviewFingerprint !== await toolObjectFingerprint(floor.level, unit, 'space', room.csvRow, room.features))
+              return { ...reviewed, status: 'indeterminate' as const, reason: '房间、轮廓、楼层或单位已变化，请重新复核最低净高。', blocker: 'confirm-measurement' as const };
+          }
           if (!textPresent(minimum.boundaryRef)) return { ...reviewed, status: 'indeterminate' as const,
             reason: '最低完成面净高缺少使用面积边界引用。', blocker: 'confirm-height-boundary' as const };
           if (minimum.boundaryRef !== areas.boundaryRef) return { ...reviewed, status: 'indeterminate' as const,
@@ -202,16 +209,40 @@ export async function runModelCheck(
         clearHeightEvidence: 'evidence' in checked ? { ...checked.evidence, binding: undefined } : undefined };
     }));
   }))).flat();
-  const scalarResults = result.results.map(row => ({
-    ...row, name: row.object ? resolvedNames.get(key(row.object)) : undefined,
+  const heightReviewIndex = indexStoreyHeightReviews(sidecar?.storeyHeightReviews);
+  const scalarResults = await Promise.all(result.results.map(async row => {
+    const name = row.object ? resolvedNames.get(key(row.object)) : undefined;
+    const rule = heightRules.find(rule => rule.id === row.ruleId);
+    if (!rule || row.object?.table !== 'level') return { ...row, name };
+    const resolved = await resolveStoreyHeightReview(heightReviewIndex, { levels, unit, scale, raw }, row.object.id, rule);
+    if (resolved.status === 'missing') return { ...row, name };
+    if (resolved.status !== 'verified') return { ...row, name, status: 'indeterminate' as const, evidence: undefined,
+      reason: resolved.reason, blocker: resolved.status === 'invalid' ? 'input-conflict' as const : 'confirm-level' as const };
+    const review = resolved.review;
+    const lower = levels.find(level => level.id === row.object!.id);
+    const upper = review.mode === 'upper' ? levels.find(level => level.id === review.upperLevelId) : undefined;
+    const value = review.mode === 'manual' ? review.heightM : lower && upper && isStoreyPair(lower, upper)
+      ? storeyHeightMetres(lower.elevation, upper.elevation, scale) : undefined;
+    if (review.mode !== 'excluded' && value === undefined) return { ...row, name, status: 'indeterminate' as const, evidence: undefined,
+      reason: '保存的建筑层高配对缺少有效标高、单位或相容口径。', blocker: 'confirm-level' as const };
+    const [checked] = runScalarRuleSet({ rules: [rule] }, { modelVersion, targets: [{ object: row.object,
+      applicability: [{ ruleId: rule.id, ruleVersion: rule.version, decision: review.mode === 'excluded' ? 'does-not-apply' : 'applies', source: review.source }],
+      measurements: value === undefined ? [] : [{ concept: HEIGHT, value, unit: 'm', source: review.source, confirmed: true }],
+    }] }).results;
+    return { ...checked, name };
   }));
-  const toolResults = toolEvidence?.cases.map(({ item, tool, targets, getDetail, evidenceError }) => {
+  const toolResults = toolEvidence?.cases.map(({ item, tool, targets, getDetail, evidenceError, missingIds }) => {
+    const activeRule = item.rule ?? item.doorWidthRule!;
+    const missingResults = missingIds.length ? [{ ruleId: activeRule.id, ruleVersion: activeRule.version, source: activeRule.source,
+      object: null, name: undefined, status: 'indeterminate' as const, libraryToolId: tool.id,
+      reason: `构件表存在缺少编号的记录：${missingIds.join('、')}。`, blocker: 'input-conflict' as const }] : [];
+    if (!targets.length && missingResults.length) return missingResults;
     if (item.doorWidthRule) {
       const rule = item.doorWidthRule;
       const base = { ruleId: rule.id, ruleVersion: rule.version, source: rule.source, libraryToolId: tool.id };
       if (!targets.length) return [{ ...base, object: null, name: undefined, status: 'indeterminate' as const,
         reason: evidenceError ?? '没有相符的门构件记录。' }];
-      return targets.map(target => {
+      return [...targets.map(target => {
         const detail = getDetail(target.object);
         const decision = target.applicability[0];
         const row = { ...base, object: target.object, name: detail?.name };
@@ -224,16 +255,16 @@ export async function runModelCheck(
         const [result] = runScalarRuleSet({ rules: [branch] }, { modelVersion, targets: [target] }).results;
         return { ...result, ...row, doorUse, libraryInputs: detail.inputs,
           ...(result.status === 'indeterminate' && { reason: detail.detail }) };
-      });
+      }), ...missingResults];
     }
-    return runScalarRuleSet({ rules: [{ ...item.rule!, reviewed: true }] }, { modelVersion, targets }).results.map(row => {
+    return [...runScalarRuleSet({ rules: [{ ...item.rule!, reviewed: true }] }, { modelVersion, targets }).results.map(row => {
       const detail = row.object ? getDetail(row.object) : undefined;
       return { ...row, name: detail?.name, libraryToolId: tool.id, libraryInputs: detail?.inputs, doorUse: undefined,
-        ...(row.status === 'indeterminate' && { reason: detail?.detail ?? evidenceError ?? '没有相符的构件记录。' }) };
-    });
+        ...(row.status === 'indeterminate' && { reason: detail?.detail ?? evidenceError ?? '没有相符的构件记录。', blocker: detail?.blocker }) };
+    }), ...missingResults];
   }).flat() ?? [];
-  const overlapResults = overlapRules.map(rule =>
-    checkSpaceOverlap(rule, inventory!, evidenceText, projectRevision, modelVersion, unit)).flat();
+  const overlapResults = (await Promise.all(overlapRules.map(rule =>
+    checkSpaceOverlap(rule, inventory!, evidenceText, projectRevision, modelVersion, unit)))).flat();
   const componentResults = stairs ? componentRules.flatMap(rule => checkStairHeadroom(rule, stairs, modelVersion, sidecar, sidecarError)) : [];
   const projectId = typeof metadata?.project_number === 'string' ? metadata.project_number.trim() || undefined : undefined;
   const dwellingInventory = dwellingRules.length ? inspectDwellingInventory(sidecar?.dwellingInventory, projectId) : undefined;
@@ -273,8 +304,11 @@ export async function runModelCheck(
         : table === 'window/sill' ? windows?.sources : table === 'space/placement' ? placementRooms?.sources
         : toolEvidence?.sources.filter(source => source.table === table)
           .map(source => [source.level.id, source.text]);
+      const boundGeometry = toolEvidence?.bindingSources.filter(source => source.path.endsWith(`/${table}.geojson`));
       tableHashes.set(table, table === 'project' ? fingerprint(projectId ?? null)
-        : fingerprint([raw[1], tableInput, ['level', 'space/geometry'].includes(table) ? unit : null]));
+        : fingerprint([raw[1], tableInput, ['level', 'space/geometry'].includes(table) ? unit : null,
+          ...(boundGeometry?.length ? [{ toolReviewGeometry: [unit, boundGeometry.map(({ path, text }) =>
+            [path, text === null ? null : JSON.parse(text)])] }] : [])]));
     }
     return tableHashes.get(table)!;
   }
