@@ -69,6 +69,12 @@ internal static class EngineeringEvidenceExporter
                         new { physicalSurfaces = PhysicalSurfaceEvidence.Read(roof) },
                         ["Confirm roof cover, construction layers and the applicable property measurement boundary."]),
                     ("door", FamilyInstance door) => DoorEvidence(entry, door),
+                    ("window", FamilyInstance window) => WindowEvidence(entry, window),
+                    ("stair", Stairs stair) => StairEvidence(entry, stair, stair, "container"),
+                    ("stair_run", StairsRun run) => StairEvidence(entry, run, run.GetStairs(), "flight"),
+                    ("stair_landing", StairsLanding landing) => StairEvidence(entry, landing, landing.GetStairs(), "landing"),
+                    ("stair", not null) => new(entry.Object, entry.RevitUniqueId, new { stairRole = "legacy" },
+                        ["Confirm the physical stair part and its measurement basis; native run and landing references are unavailable."]),
                     _ => new(entry.Object, entry.RevitUniqueId, null, ["Revit object no longer resolves to the exported table."])
                 });
             }
@@ -226,6 +232,94 @@ internal static class EngineeringEvidenceExporter
             nominalWidthM = Number(entry.Row, "width"), nominalHeightM = Number(entry.Row, "height"),
             operation = entry.Row.GetValueOrDefault("operation")
         }, ["Confirm door use and effective clear passage at the reviewed leaf angle and measurement line, accounting for frame and hardware."]);
+
+    static Observation WindowEvidence(ExportObject entry, FamilyInstance window)
+    {
+        var level = window.Document.GetElement(window.LevelId) as Level;
+        var host = window.Host;
+        var sill = InstanceLength(window, BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM);
+        var head = InstanceLength(window, BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM);
+        var review = new List<string>
+        {
+            "Confirm exterior-window applicability and window type for the rule.",
+            "Review the lowest sill clearance from the finished floor or walkable surface, and protection at the same opening portion."
+        };
+        if (sill is null) review.Add("The Revit instance sill-height parameter has no usable value.");
+        if (head is null) review.Add("The Revit instance head-height parameter has no usable value.");
+        if (level is null) review.Add("The window's Revit level reference is unavailable.");
+        if (host is null) review.Add("The window has no resolved Revit host.");
+        if (entry.Object.Scope == "global") review.Add("The window has no exported level directory.");
+
+        return new(entry.Object, entry.RevitUniqueId, new
+        {
+            source = "Revit window instance and exported window.csv fields",
+            familyName = window.Symbol?.FamilyName,
+            typeName = window.Symbol?.Name,
+            typeRevitUniqueId = window.Symbol?.UniqueId,
+            hostRevitUniqueId = host?.UniqueId,
+            hostWallFunction = (host as Wall)?.WallType.Function.ToString(),
+            levelRevitUniqueId = level?.UniqueId,
+            nominalWidthM = Number(entry.Row, "width"),
+            nominalHeightM = Number(entry.Row, "height"),
+            operation = entry.Row.GetValueOrDefault("operation"),
+            windowPlacement = new
+            {
+                status = "unreviewed",
+                source = "Revit INSTANCE_SILL_HEIGHT_PARAM and INSTANCE_HEAD_HEIGHT_PARAM",
+                sillParameterM = sill,
+                headParameterM = head
+            }
+        }, [.. review]);
+    }
+
+    static double? InstanceLength(FamilyInstance instance, BuiltInParameter parameterId)
+    {
+        var parameter = instance.get_Parameter(parameterId);
+        if (parameter is not { HasValue: true, StorageType: StorageType.Double }) return null;
+        var metres = UnitConverter.Length(parameter.AsDouble());
+        return double.IsFinite(metres) ? metres : null;
+    }
+
+    static Observation StairEvidence(ExportObject entry, Element component, Stairs? stair, string role)
+    {
+        var level = Tables.StairTableExporters.BaseLevel(stair);
+        var instanceLevelUid = entry.Row.GetValueOrDefault("_stair_placement_level_uid");
+        var placement = level is null ? "unknown" : "single";
+        var placementLevelUids = level is null ? Array.Empty<string>() : new[] { level.UniqueId };
+        if (role == "container" && stair is not null && stair.MultistoryStairsId != ElementId.InvalidElementId)
+        {
+            var group = stair.Document.GetElement(stair.MultistoryStairsId) as MultistoryStairs;
+            var placements = entry.Row.ContainsKey("_stair_placement_unresolved") ? null : group?.GetStairsPlacementLevels(stair);
+            placementLevelUids = placements?.Select(id => stair.Document.GetElement(id)).OfType<Level>()
+                .Select(placementLevel => placementLevel.UniqueId).OrderBy(id => id, StringComparer.Ordinal).ToArray() ?? [];
+            placement = placements is null || placements.Count == 0 || placements.Count != placementLevelUids.Length ? "unknown"
+                : placements.Count > 1 ? "repeated" : "single";
+        }
+        if (instanceLevelUid is not null) placement = "resolved-instance";
+        var hasGeometry = role == "flight" ? entry.Row.GetValueOrDefault("start_z") is not null
+            : role == "landing" && entry.Row.GetValueOrDefault("points") is not null;
+        var review = new List<string>();
+        if (role == "container") review.Add("The host row groups physical stair runs and landings.");
+        else review.Add("Confirm applicability, minimum vertical headroom and structural and service obstruction coverage at the measurement location.");
+        if (role != "container" && !hasGeometry) review.Add("No supported straight run axis or closed landing outline was exported.");
+        if (entry.Object.Scope == "global" || stair is null) review.Add("The same-level stair host could not be bound.");
+        if (placement is "repeated" or "unknown") review.Add("Resolve the physical stair placements before reviewing headroom.");
+        return new(entry.Object, entry.RevitUniqueId, new
+        {
+            source = "Revit Stairs, StairsRun, StairsLanding and MultistoryStairs",
+            stairRole = role,
+            stairPlacement = role == "container" ? placement : null,
+            placementLevelRevitUniqueIds = role == "container" ? placementLevelUids : null,
+            hostRevitUniqueId = stair?.UniqueId,
+            levelRevitUniqueId = instanceLevelUid ?? level?.UniqueId,
+            stairPlacementKind = instanceLevelUid is null ? null : entry.Row.ContainsKey("_stair_copy") ? "derived" : "representative",
+            placementSourceLevelRevitUniqueId = instanceLevelUid is null ? null : level?.UniqueId,
+            verticalTranslationM = Number(entry.Row, "_stair_z_shift_m"),
+            modelPartName = component.Name,
+            geometry = role == "container" ? "container" : hasGeometry ? role == "flight" ? "axis" : "footprint" : "unavailable",
+            boundarySampling = entry.Row.GetValueOrDefault("_stair_boundary_sampling"),
+        }, [.. review]);
+    }
 
     static double? Number(Dictionary<string, string?> row, string key) =>
         double.TryParse(row.GetValueOrDefault(key), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)

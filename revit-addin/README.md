@@ -108,7 +108,7 @@ Requires the [Nice3point Revit API NuGet packages](https://github.com/Nice3point
 
 ## 工程证据导出
 
-在 Revit 附加模块的 BimDown 导出窗口勾选楼层、房间、结构板和门，正常导出 `.bimdown`。工程证据与网格选项独立。解压后可在根目录查看 `engineering_evidence.json`。每包生成独立的工程版本，和同包 `project_metadata.json` 中的 `engineering_revision` 匹配。每条观测带 BIMDown 的目录、表、短 ID 和 Revit UniqueId。
+在 Revit 附加模块的 BimDown 导出窗口按需勾选楼层、房间、结构板、门或窗，正常导出 `.bimdown`。工程证据与网格选项独立。解压后可在根目录查看 `engineering_evidence.json`。每包生成独立的工程版本，和同包 `project_metadata.json` 中的 `engineering_revision` 匹配。每条观测带 BIMDown 的目录、表、短 ID 和 Revit UniqueId。
 
 导出弹窗与证据里的 `roomExport` 会记录宿主建筑房间、已放置房间、正面积房间、CSV 记录、楼层绑定和有效轮廓的数量。未勾选房间、宿主没有建筑房间、房间未放置或没有正面积、缺楼层绑定及轮廓提取失败各有状态。链接实例和机电空间单独计数。模型核查的 **工程证据预检** 会显示该总览。
 
@@ -117,8 +117,10 @@ Requires the [Nice3point Revit API NuGet packages](https://github.com/Nice3point
 - **结构板**记录板型、名义厚度、复合层功能及各型层厚度、结构材质层与可变层索引。实际施工类型、悬挑状态及有效结构层厚度需复核。
 - **楼板和屋面实体面**在勾选建筑板、结构板或屋面时输出顶底面和三维边界环，包含洞口和曲线离散化标记。标高以宿主内部坐标为基准，单位为米。每侧记录提取状态。实体面可用于定位和复核，完成面净高和上盖资格需另外取证。
 - **门**记录原导出参数中的名义尺寸、类型、开启操作和宿主标识。用途、开启角、测线及考虑门框和五金后的有效净宽需复核。
+- **窗**记录 Revit 实例的窗台和窗头参数，单位为米，并记录可用的窗族、类型、宿主及标高引用。缺失参数保留为空，合法的零值照常导出。网页的 JT-11 诊断可显示待复核的窗台参数。外窗适用性、完成地面或可踏面起算的窗台净高及同部位防护需逐窗复核。
+- **楼梯**在勾选楼梯时补导 `stair_run` 梯段和 `stair_landing` 平台，并保留同一楼层目录中的 `stair` 宿主关系。直梯段提供定位轴线，可提取的平台提供平面轮廓和相对标高。多层组通过 Revit 放置楼层、同组成员、上下层高差及全部子构件校验后，分别导出到实际放置楼层。派生梯段按楼层标高差平移 Z，平台保留相对本层的高差。派生记录保留源构件和标高关联，供逐层核查。绑定不足的组保留待确认状态。GG-07 的实际最低净空、适用性及障碍覆盖需另行复核。
 
-如需运行模型核查，在同一导出包内按证据契约补充经复核的 `measurements`、`applicability`，以及相应的 `clearHeightAreas`、`doorUses` 或 `spaceRelations`。逐对象保留量测口径和依据。模型重新导出后需复核记录与新版本是否对应。面积分摊的房间归属、受益范围和计入系数继续在项目配置中审核。 [工程证据契约](../spec/engineering_evidence.schema.yaml) · [导出开发清单](../research/BIMDown数据导出待开发.md)
+如需运行模型核查，在同一导出包内按证据契约补充经复核的 `measurements`、`applicability`，以及相应的 `clearHeightAreas`、`doorUses`、`windowGuards` 或 `spaceRelations`。逐对象保留量测口径和依据。模型重新导出后需复核记录与新版本是否对应。面积分摊的房间归属、受益范围和计入系数继续在项目配置中审核。 [工程证据契约](../spec/engineering_evidence.schema.yaml) · [导出开发清单](../research/BIMDown数据导出待开发.md)
 
 ## Installation
 

@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text.Json;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Architecture;
 using BimDown.RevitAddin;
 using Nice3point.TUnit.Revit;
 
@@ -8,6 +9,106 @@ namespace BimDown.RevitTests;
 
 public class EngineeringExportTests : RevitApiTest
 {
+    [Test]
+    [Explicit]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Export_BindsNativeStairRunsAndLandings(bool installedSample)
+    {
+        var input = installedSample ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "Autodesk", $"Revit {Application.VersionNumber}", "Samples", "Snowdon Towers Sample Architectural.rvt")
+            : Environment.GetEnvironmentVariable("BIMDOWN_EXPORT_TEST_MODEL")
+                ?? throw new InvalidOperationException("Set BIMDOWN_EXPORT_TEST_MODEL to a local RVT copy.");
+        var outputRoot = Environment.GetEnvironmentVariable("BIMDOWN_STAIR_EXPORT_TEST_ROOT")
+            ?? throw new InvalidOperationException("Set BIMDOWN_STAIR_EXPORT_TEST_ROOT to a fresh directory.");
+        var output = Path.Combine(outputRoot, installedSample ? "sample" : "project");
+        if (Directory.Exists(output)) throw new InvalidOperationException("The output directory must be new.");
+        Directory.CreateDirectory(output);
+        var doc = Application.OpenDocumentFile(input);
+        try
+        {
+            var stairs = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Stairs)
+                .WhereElementIsNotElementType().OfType<Stairs>().ToArray();
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "stair"], ExportMesh = false, WriteIdsToModel = false,
+            }, output);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
+            using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "engineering_evidence.json")));
+            var root = evidence.RootElement;
+            var allObservations = root.GetProperty("observations").EnumerateArray().ToArray();
+            var derived = allObservations.Where(item => item.GetProperty("modelFacts") is { ValueKind: JsonValueKind.Object } facts &&
+                facts.TryGetProperty("stairPlacementKind", out var placementKind) && placementKind.GetString() == "derived").ToArray();
+            var observations = allObservations.Except(derived).ToDictionary(item => item.GetProperty("revitUniqueId").GetString()!);
+            var csvRows = new Dictionary<(string Scope, string Table, string Id), Dictionary<string, string?>>();
+            foreach (var table in new[] { "stair", "stair_run", "stair_landing" })
+            foreach (var path in Directory.EnumerateFiles(output, $"{table}.csv", SearchOption.AllDirectories))
+            foreach (var row in CsvReader.Read(path).Rows)
+                csvRows.Add((Path.GetFileName(Path.GetDirectoryName(path))!, table, row["id"]!), row);
+
+            foreach (var stair in stairs)
+            {
+                var parent = observations[stair.UniqueId];
+                var scoped = parent.GetProperty("object");
+                var scope = scoped.GetProperty("scope").GetString()!;
+                var hostId = scoped.GetProperty("id").GetString();
+                await Assert.That(parent.GetProperty("modelFacts").GetProperty("stairRole").GetString()).IsEqualTo("container");
+                var parts = stair.GetStairsRuns().Select(id => (Id: id, Table: "stair_run", Role: "flight"))
+                    .Concat(stair.GetStairsLandings().Select(id => (Id: id, Table: "stair_landing", Role: "landing")));
+                foreach (var (id, table, role) in parts)
+                {
+                    var element = doc.GetElement(id);
+                    var child = observations[element.UniqueId];
+                    var childScope = child.GetProperty("object");
+                    var shortId = childScope.GetProperty("id").GetString()!;
+                    await Assert.That(childScope.GetProperty("scope").GetString()).IsEqualTo(scope);
+                    await Assert.That(childScope.GetProperty("table").GetString()).IsEqualTo(table);
+                    await Assert.That(csvRows[(scope, table, shortId)]["host_id"]).IsEqualTo(hostId);
+                    var facts = child.GetProperty("modelFacts");
+                    await Assert.That(facts.GetProperty("stairRole").GetString()).IsEqualTo(role);
+                    await Assert.That(facts.GetProperty("hostRevitUniqueId").GetString()).IsEqualTo(stair.UniqueId);
+                }
+            }
+
+            var nativeIdMap = CsvReader.Read(Path.Combine(output, "_IdMap.csv")).Rows
+                .Select(row => (Scope: row["directory"], Id: row["id"])).ToHashSet();
+            foreach (var placement in derived)
+            {
+                var original = observations[placement.GetProperty("revitUniqueId").GetString()!];
+                var scope = placement.GetProperty("object").GetProperty("scope").GetString()!;
+                var table = placement.GetProperty("object").GetProperty("table").GetString()!;
+                var id = placement.GetProperty("object").GetProperty("id").GetString()!;
+                var csvRow = csvRows[(scope, table, id)];
+                var facts = placement.GetProperty("modelFacts");
+                await Assert.That(scope == original.GetProperty("object").GetProperty("scope").GetString()).IsFalse();
+                await Assert.That(nativeIdMap.Contains((scope, id))).IsFalse();
+                if (table != "stair") await Assert.That(csvRows.ContainsKey((scope, "stair", csvRow["host_id"]!))).IsTrue();
+                var level = (Level)doc.GetElement(facts.GetProperty("levelRevitUniqueId").GetString());
+                var sourceLevel = (Level)doc.GetElement(facts.GetProperty("placementSourceLevelRevitUniqueId").GetString());
+                RevitTestHelper.AssertClose(UnitConverter.Length(level.ProjectElevation - sourceLevel.ProjectElevation),
+                    facts.GetProperty("verticalTranslationM").GetDouble());
+            }
+
+            var runFiles = Directory.GetFiles(output, "stair_run.geojson", SearchOption.AllDirectories);
+            var landingFiles = Directory.GetFiles(output, "stair_landing.geojson", SearchOption.AllDirectories);
+            if (installedSample)
+            {
+                await Assert.That(stairs.Length).IsGreaterThan(0);
+                await Assert.That(runFiles.Length).IsGreaterThan(0);
+                await Assert.That(landingFiles.Length).IsGreaterThan(0);
+                await Assert.That(derived.Count(item => item.GetProperty("object").GetProperty("table").GetString() == "stair"))
+                    .IsGreaterThan(0);
+            }
+            await Assert.That(root.GetProperty("measurements").GetArrayLength()).IsEqualTo(0);
+            await Assert.That(root.GetProperty("applicability").GetArrayLength()).IsEqualTo(0);
+            Console.WriteLine($"Native stairs: {stairs.Length}; run geometry layers: {runFiles.Length}; landing geometry layers: {landingFiles.Length}");
+        }
+        finally
+        {
+            doc.Close(false);
+        }
+    }
+
     [Test]
     public async Task Export_RecordsFloorTopBottomAndHoleInHostCoordinates()
     {
@@ -83,15 +184,50 @@ public class EngineeringExportTests : RevitApiTest
             }, output);
             if (errors.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
             using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "engineering_evidence.json")));
-            await Assert.That(evidence.RootElement.GetProperty("observations").EnumerateArray()
+            var root = evidence.RootElement;
+            var observations = root.GetProperty("observations").EnumerateArray().ToArray();
+            await Assert.That(observations
                 .Any(item => item.GetProperty("modelFacts").ValueKind == JsonValueKind.Object &&
                     item.GetProperty("modelFacts").TryGetProperty("physicalSurfaces", out var surfaces) &&
                     surfaces.GetProperty("top").GetProperty("faces").GetArrayLength() > 0)).IsTrue();
+            var windows = observations.Where(item => item.GetProperty("object").GetProperty("table").GetString() == "window")
+                .ToDictionary(item => (
+                    Scope: item.GetProperty("object").GetProperty("scope").GetString(),
+                    Id: item.GetProperty("object").GetProperty("id").GetString()));
+            var csvWindows = Directory.EnumerateFiles(output, "window.csv", SearchOption.AllDirectories)
+                .SelectMany(path => CsvReader.Read(path).Rows.Select(row => (Scope: Path.GetFileName(Path.GetDirectoryName(path)), Id: row["id"])))
+                .ToArray();
+            await Assert.That(csvWindows.Length).IsEqualTo(windows.Count);
+            foreach (var key in csvWindows)
+            {
+                var observation = windows[key];
+                var window = (FamilyInstance)doc.GetElement(observation.GetProperty("revitUniqueId").GetString());
+                var facts = observation.GetProperty("modelFacts");
+                await Assert.That(facts.GetProperty("hostRevitUniqueId").GetString()).IsEqualTo(window.Host?.UniqueId);
+                await Assert.That(facts.GetProperty("levelRevitUniqueId").GetString())
+                    .IsEqualTo((doc.GetElement(window.LevelId) as Level)?.UniqueId);
+                var placement = facts.GetProperty("windowPlacement");
+                await Assert.That(placement.GetProperty("status").GetString()).IsEqualTo("unreviewed");
+                AssertPlacement(placement.GetProperty("sillParameterM"), window.get_Parameter(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM));
+                AssertPlacement(placement.GetProperty("headParameterM"), window.get_Parameter(BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM));
+            }
+            await Assert.That(root.GetProperty("measurements").GetArrayLength()).IsEqualTo(0);
+            await Assert.That(root.GetProperty("applicability").GetArrayLength()).IsEqualTo(0);
         }
         finally
         {
             doc.Close(false);
         }
+    }
+
+    static void AssertPlacement(JsonElement observed, Parameter? parameter)
+    {
+        if (parameter is { HasValue: true, StorageType: StorageType.Double } && double.IsFinite(parameter.AsDouble()))
+        {
+            RevitTestHelper.AssertClose(UnitUtils.ConvertFromInternalUnits(parameter.AsDouble(), UnitTypeId.Meters), observed.GetDouble());
+            return;
+        }
+        if (observed.ValueKind != JsonValueKind.Null) throw new InvalidOperationException("Expected an unavailable window parameter.");
     }
 
     [Test]

@@ -42,6 +42,9 @@ cli/src/**/*.js
 
 # Local runtime data
 .data/
+/.agents/skills/idea_spark/
+/.agents/skills/paper_search/
+/.agents/skills/scoop_check/
 api/api-log.txtdocs/
 
 

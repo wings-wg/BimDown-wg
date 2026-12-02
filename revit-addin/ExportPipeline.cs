@@ -35,6 +35,8 @@ internal static class ExportPipeline
             ArchitectureTableExporters.Door(),
             ArchitectureTableExporters.Window(),
             ArchitectureTableExporters.Stair(),
+            StairTableExporters.Run(),
+            StairTableExporters.Landing(),
             ArchitectureTableExporters.CurtainWall(),
             ArchitectureTableExporters.Roof(),
             ArchitectureTableExporters.Ceiling(),
@@ -60,7 +62,8 @@ internal static class ExportPipeline
             new ConnectorTableExporter(),
         ];
 
-        var exporters = allExporters.Where(e => enabled.Contains(e.TableName)).ToArray();
+        var exporters = allExporters.Where(e => enabled.Contains(e.TableName) ||
+            (enabled.Contains("stair") && e.TableName is "stair_run" or "stair_landing")).ToArray();
         ITableExporter[] withMesh = settings.ExportMesh
             ? [.. exporters, new MeshExporter()]
             : exporters;
@@ -78,6 +81,7 @@ internal static class ExportPipeline
         EnsureParameter(doc, errors);
         SeedIds(doc, idGen, errors);
         var exported = ExportTables(doc, withMesh, errors);
+        RunStep("Stair placements", errors, () => StairPlacementExporter.Expand(doc, exported));
 
         // ID remapping in two passes so references resolve regardless of table order:
         //   1. assign global ids (level, grid)
@@ -157,7 +161,8 @@ internal static class ExportPipeline
             RunStep(exporter.TableName, errors, () =>
             {
                 var rows = exporter.Export(doc);
-                if (exporter.TableName is "level" or "space" or "slab" or "structure_slab" or "roof" or "door")
+                if (exporter.TableName is "level" or "space" or "slab" or "structure_slab" or "roof" or "door" or "window"
+                    or "stair" or "stair_run" or "stair_landing")
                     foreach (var row in rows)
                         if (row.GetValueOrDefault("id") is { Length: > 0 } uid) row["_engineering_uid"] = uid;
                 if (rows.Count > 0)
@@ -281,7 +286,7 @@ internal static class ExportPipeline
         var topLevelId = row.GetValueOrDefault("top_level_id");
 
         var isMultiStory = false;
-        if (levelId is not null && topLevelId is not null
+        if (row.GetValueOrDefault("_stair_container") != "true" && levelId is not null && topLevelId is not null
             && levelIndex.TryGetValue(levelId, out var baseIdx)
             && levelIndex.TryGetValue(topLevelId, out var topIdx))
         {

@@ -83,6 +83,28 @@ async function reviewFixture() {
 }
 
 describe('conditional sill protection', () => {
+  it('shows raw placement as a scoped candidate without fulfilling the sill measurement', async () => {
+    const { evidence, run } = fixture();
+    Object.assign(evidence, { observations: [
+      { object: missingHeight, revitUniqueId: 'synthetic-window-6',
+        modelFacts: { windowPlacement: { status: 'unreviewed', sillParameterM: 0 } } },
+      { object: equal, revitUniqueId: 'synthetic-window-1',
+        modelFacts: { windowPlacement: { status: 'unreviewed', sillParameterM: 1.2 } } },
+    ] });
+    evidence.applicability = evidence.applicability.filter(entry => entry.object !== equal && entry.object !== absent);
+    const { results } = await run();
+    const result = (object: ReturnType<typeof window>) => results.find(row =>
+      row.object && objectId(row.object) === objectId(object));
+
+    expect(result(missingHeight)).toMatchObject({ status: 'indeterminate', diagnosis: {
+      blockers: ['confirm-window-sill'], candidate: { value: 0, unit: 'm', label: 'Revit 窗台参数' },
+    } });
+    expect(result(equal)).toMatchObject({ status: 'indeterminate', diagnosis: {
+      blockers: ['confirm-applicability'], candidate: { value: 1.2, source: expect.stringContaining('lv-1/window/w-1') },
+    } });
+    expect(result(absent)?.diagnosis).toEqual({ blockers: ['confirm-applicability'] });
+  });
+
   it('requires both the threshold and the original conditional requirement, including strict comparison', () => {
     const { plans } = verifyCandidatePackage({ version: 1, origin: '合成测试',
       entries: [{ clause, proposal, source, verification: [] }] }, []);

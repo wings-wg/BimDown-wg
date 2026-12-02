@@ -82,10 +82,21 @@ export function diagnosePalResults<T extends Finding>(items: CheckItem[], rows: 
       return { label: '名义门宽', value: facts.nominalWidthM, unit: 'm', source };
     if (object.table === 'space' && positive(facts?.revitRoomAreaM2))
       return { label: 'Revit 房间面积', value: facts.revitRoomAreaM2, unit: 'm²', source };
+    const placement = facts?.windowPlacement;
+    if (object.table === 'window' && placement && typeof placement === 'object' &&
+        'status' in placement && placement.status === 'unreviewed' && 'sillParameterM' in placement &&
+        typeof placement.sillParameterM === 'number' && Number.isFinite(placement.sillParameterM))
+      return { label: 'Revit 窗台参数', value: placement.sillParameterM, unit: 'm',
+        source: `${source} · INSTANCE_SILL_HEIGHT_PARAM` };
   }
 
   function diagnose(row: T, item: CheckItem): PalDiagnosis {
     const object = row.object;
+    if (object?.table === 'window' && item.conditionalRequirementRule &&
+        (row.blocker === 'confirm-applicability' || row.blocker === 'confirm-window-sill')) {
+      const candidate = candidateFor(object);
+      if (candidate) return { blockers: [row.blocker], candidate };
+    }
     if ((item.rule?.concept === HEIGHT || item.componentMinimumRule || item.dwellingMinimumRule || item.conditionalRequirementRule || item.groupedCountRule ||
       item.roomPlacementRule || item.clearHeightRule) && row.blocker)
       return { blockers: [row.blocker] };

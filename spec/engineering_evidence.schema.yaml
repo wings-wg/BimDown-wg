@@ -82,6 +82,24 @@ fields:
         faces: "Each face records kind, edgeSampling and closed XYZ loopsM in API order"
         elevation: "horizontalElevationM only for horizontal planar faces. minBoundaryZM and maxBoundaryZM bound only the recorded edge vertices."
         limitation: "The geometry covers host element faces; it does not establish structural layer boundaries, full cover or clear height."
+      windowPlacement:
+        path: "modelFacts.windowPlacement on window observations"
+        status: "unreviewed"
+        source: "Revit INSTANCE_SILL_HEIGHT_PARAM and INSTANCE_HEAD_HEIGHT_PARAM"
+        sillParameterM: "Raw instance sill parameter in metres; null when unavailable. Zero and signed values are preserved."
+        headParameterM: "Raw instance head parameter in metres; null when unavailable."
+        context: "modelFacts also records available family, type, host, host wall function and level references."
+        limitation: "These parameters do not establish exterior applicability, clearance from the reviewed finished floor or walkable surface, or protection at the same opening portion."
+      stairComponent:
+        path: "modelFacts on stair, stair_run and stair_landing observations"
+        stairRole: "container, flight, landing or legacy"
+        stairPlacement: "single, resolved-instance, repeated or unknown for the parent container. Repeated and unresolved placements require instance verification."
+        placementLevelRevitUniqueIds: "Available Revit base-level identities for the container's placement group."
+        stairPlacementKind: "representative or derived when a repeated group was expanded. The derived object retains the actual source Revit UniqueId and has no independent Revit write-back identity."
+        placementSourceLevelRevitUniqueId: "Revit base level of the source stair geometry; levelRevitUniqueId identifies the actual exported placement level."
+        verticalTranslationM: "Absolute stair axis Z translation in metres from the source placement. Landing offsets stay relative to the placement level."
+        context: "Available host and level Revit UniqueIds, part name, and geometry status."
+        limitation: "Straight axes and landing outlines locate model parts. Headroom, applicability and obstacle coverage are reviewed separately."
   - name: applicability
     type: array
     required: true
