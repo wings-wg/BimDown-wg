@@ -1,3 +1,5 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { bindPalPlan, importJsonRules, importTextRule, type CheckItem } from './check-import.js';
 import { readCheckLevels, runModelCheck } from './check-model.js';
@@ -116,4 +118,59 @@ describe('component minimum: stair headroom', () => {
       reason: expect.stringContaining('同一测点') }));
     expect(conflicts.results).toContainEqual(expect.objectContaining({ object: flight2, diagnosis: { blockers: ['confirm-stair-component'] } }));
   });
+
+  it('requires independent measurements for expanded placements with the same source Revit ID', async () => {
+    const { files, evidence } = fixture();
+    evidence.measurements = evidence.measurements.filter(datum => datum.object !== flight2);
+    evidence.stairHeadroomCoverage.find(record => record.object === flight2)!.coversServices = true;
+    files.set('engineering_evidence.json', JSON.stringify({ ...evidence, observations: [
+      { object: bareStair, revitUniqueId: 'source-stair', modelFacts: { stairRole: 'container', stairPlacement: 'resolved-instance' } },
+      { object: notApplicable, revitUniqueId: 'source-stair', modelFacts: { stairRole: 'container', stairPlacement: 'resolved-instance' } },
+    ] }));
+    const { results } = await run(files);
+    expect(results).toContainEqual(expect.objectContaining({ object: flight, status: 'pass' }));
+    expect(results).toContainEqual(expect.objectContaining({ object: flight2, status: 'indeterminate', blocker: 'confirm-measurement' }));
+  });
+
+  it('uses the exported Revit role and placement to guard physical measurements by scope', async () => {
+    const { files, evidence } = fixture();
+    files.set('engineering_evidence.json', JSON.stringify({ ...evidence, observations: [
+      { object: bareStair, revitUniqueId: 'revit-stair-a', modelFacts: { stairRole: 'container', stairPlacement: 'single' } },
+      { object: notApplicable, revitUniqueId: 'revit-stair-b', modelFacts: { stairRole: 'container', stairPlacement: 'repeated' } },
+    ] }));
+    const { results } = await run(files);
+    expect(results).toContainEqual(expect.objectContaining({ object: bareStair, status: 'indeterminate', blocker: 'confirm-stair-component' }));
+    expect(results).toContainEqual(expect.objectContaining({ object: flight, status: 'pass' }));
+    expect(results).toContainEqual(expect.objectContaining({ object: flight2, status: 'indeterminate', reason: expect.stringContaining('逐实例') }));
+  });
+});
+
+const replayDir = process.env.BIMDOWN_STAIR_REPLAY_DIR;
+it.skipIf(!replayDir)('replays the physical stair components exported by Revit', async () => {
+  const root = resolve(replayDir!);
+  const outsideProject = (path: string) => {
+    const name = relative(root, path);
+    return name === '..' || name.startsWith(`..${sep}`) || isAbsolute(name);
+  };
+  const ds = { fetchText: async (path: string) => {
+    const file = resolve(root, path);
+    if (outsideProject(file)) throw new Error('Model path outside the export');
+    try { return await readFile(file, 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  } };
+  const { raw } = await readCheckLevels(ds);
+  const report = await runModelCheck(ds, [fromSheet()], new Map(), raw);
+  expect(report.results.some(row => row.object?.table === 'stair_run' && 'componentMinimum' in row && row.componentMinimum.branch === 'flight')).toBe(true);
+  expect(report.results.some(row => row.object?.table === 'stair_landing' && 'componentMinimum' in row && row.componentMinimum.branch === 'landing')).toBe(true);
+  expect(report.results.every(row => row.status === 'indeterminate')).toBe(true);
+  const output = process.env.BIMDOWN_STAIR_REPLAY_REPORT;
+  if (output) {
+    const path = resolve(output);
+    if (!outsideProject(path)) throw new Error('Report must be outside the model directory');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify(report, null, 2));
+  }
 });

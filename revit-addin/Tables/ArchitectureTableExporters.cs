@@ -479,15 +479,15 @@ public static class ArchitectureTableExporters
             ["width", "step_count"],
             e =>
             {
+                if (e is Autodesk.Revit.DB.Architecture.Stairs stair) return StairTableExporters.Container(stair);
                 var fields = new Dictionary<string, string?>();
-                var width = e.get_Parameter(BuiltInParameter.STAIRS_ATTR_TREAD_WIDTH).AsPositiveDouble()
-                         ?? e.get_Parameter(BuiltInParameter.STAIRS_ACTUAL_TREAD_DEPTH)?.AsDouble();
+                var width = e.get_Parameter(BuiltInParameter.STAIRS_ATTR_TREAD_WIDTH).AsPositiveDouble();
                 fields["width"] = width is { } w ? UnitConverter.FormatDouble(UnitConverter.Length(w)) : null;
 
                 var steps = e.get_Parameter(BuiltInParameter.STAIRS_ACTUAL_NUM_RISERS)?.AsInteger();
                 fields["step_count"] = steps?.ToString();
                 return fields;
-            }));
+            }), e => e is not Autodesk.Revit.DB.Architecture.MultistoryStairs);
 
     public static ITableExporter CurtainWall() => new TableExporter(
         "curtain_wall",

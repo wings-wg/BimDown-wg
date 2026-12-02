@@ -21,8 +21,10 @@ record GeoJsonTableMapping(string TableName, string FileName, GeoJsonGeomKind Ki
         new("room_separator",  "room_separator.geojson",  GeoJsonGeomKind.Line,    IsSpatial: false),
         new("curtain_wall",    "curtain_wall.geojson",    GeoJsonGeomKind.Line,    IsSpatial: false),
         new("opening",         "opening.geojson",         GeoJsonGeomKind.Mixed,   IsSpatial: false),
+        new("stair_landing",   "stair_landing.geojson",   GeoJsonGeomKind.Polygon, IsSpatial: false),
         // Architecture — spatial
         new("stair",           "stair.geojson",           GeoJsonGeomKind.Line,    IsSpatial: true),
+        new("stair_run",       "stair_run.geojson",       GeoJsonGeomKind.Line,    IsSpatial: true),
         new("ramp",            "ramp.geojson",            GeoJsonGeomKind.Line,    IsSpatial: true),
         new("railing",         "railing.geojson",         GeoJsonGeomKind.Line,    IsSpatial: true),
         // Structure

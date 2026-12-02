@@ -15,6 +15,8 @@ class ShortIdGenerator
         ["door"] = "d",
         ["window"] = "wn",
         ["stair"] = "st",
+        ["stair_run"] = "sr",
+        ["stair_landing"] = "sl_land",
         ["structure_wall"] = "sw",
         ["structure_column"] = "sc",
         ["structure_slab"] = "ss",
@@ -53,6 +55,7 @@ class ShortIdGenerator
     // Counters scoped by (directory, prefix)
     readonly Dictionary<string, Dictionary<string, int>> _dirCounters = new();
     readonly Dictionary<string, string> _uidToShort = new();
+    readonly HashSet<string> _derivedPlacementKeys = new();
     // The same short ID may belong to different elements on separate floors.
     readonly Dictionary<string, string> _uidToDir = new();
     // Per directory: short id -> owning uid. Lets the counter skip ids already
@@ -205,7 +208,10 @@ class ShortIdGenerator
     {
         var uid = row.GetValueOrDefault("id");
         if (uid is not null)
+        {
+            if (row.ContainsKey("_stair_copy")) _derivedPlacementKeys.Add(uid);
             row["id"] = GetOrAssign(tableName, uid, directory);
+        }
     }
 
     /// <summary>Resolves level references (level_id, base_level_id, top_level_id) only.</summary>
@@ -222,7 +228,8 @@ class ShortIdGenerator
     /// <summary>
     /// Returns all mappings with directory info for _IdMap.csv.
     /// </summary>
-    internal IReadOnlyDictionary<string, string> Mappings => _uidToShort;
+    internal IReadOnlyDictionary<string, string> Mappings => _derivedPlacementKeys.Count == 0 ? _uidToShort
+        : _uidToShort.Where(entry => !_derivedPlacementKeys.Contains(entry.Key)).ToDictionary(entry => entry.Key, entry => entry.Value);
 
     internal string? GetDirectory(string uniqueId) =>
         _uidToDir.GetValueOrDefault(uniqueId);

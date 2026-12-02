@@ -102,12 +102,17 @@ export function checkStairHeadroom(rule: ComponentMinimumRule,
     const parent = inventory.objects.get(parentKey);
     if (object.table !== 'stair' && (!parent || inventory.duplicates.has(parentKey)))
       return pending('楼梯子构件缺少同层唯一宿主，无法确认实体部位。', 'confirm-stair-component');
-    if (repeatedTo.trim() || parent?.repeatedTo.trim())
+    const hostFacts = evidence?.observations.get(object.table === 'stair' ? key : parentKey)?.modelFacts;
+    if (repeatedTo.trim() || parent?.repeatedTo.trim() || hostFacts?.stairPlacement === 'repeated')
       return pending('多层重复楼梯需逐实例导出和复核净空。', 'confirm-stair-component');
+    if (hostFacts?.stairPlacement === 'unknown')
+      return pending('Revit 楼梯实际放置楼层待确认。', 'confirm-stair-component');
     if (evidenceError) return pending(evidenceError, 'invalid-evidence');
     const applicabilityKey = JSON.stringify([key, rule.id, rule.version, rule.applicability]);
     if (evidence?.duplicate.has(applicabilityKey)) return pending('楼梯构件的适用性证据重复。', 'input-conflict');
     const decision = evidence?.applicability.get(applicabilityKey);
+    if (object.table === 'stair' && hostFacts?.stairRole === 'container' && decision?.decision !== 'does-not-apply')
+      return pending('此记录为楼梯宿主，请在对应的实体梯段和平台上复核净空。', 'confirm-stair-component');
     if (!rule.reviewed || !decision)
       return pending('请确认楼梯构件的实际部位及本条规则适用性。', 'confirm-applicability');
     const stale = (stamp: unknown) => stamp !== undefined && stamp !== reviewFingerprint;
