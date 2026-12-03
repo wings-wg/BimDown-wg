@@ -68,8 +68,22 @@ internal static class EngineeringEvidenceExporter
                     ("roof", RoofBase roof) => new(entry.Object, entry.RevitUniqueId,
                         new { physicalSurfaces = PhysicalSurfaceEvidence.Read(roof) },
                         ["Confirm roof cover, construction layers and the applicable property measurement boundary."]),
+                    ("wall" or "structure_wall" or "curtain_wall", Wall wall) => new(entry.Object, entry.RevitUniqueId, new
+                    {
+                        wallKind = wall.WallType.Kind.ToString(),
+                        wallFunction = wall.WallType.Function.ToString(),
+                        wallTypeRevitUniqueId = wall.WallType.UniqueId,
+                        structuralUsage = wall.StructuralUsage.ToString(),
+                        wallSides = PhysicalSurfaceEvidence.ReadWallSides(wall)
+                    }, ["Confirm the building boundary, structural layer and applicable property measurement basis."]),
+                    ("column" or "structure_column", FamilyInstance column) => new(entry.Object, entry.RevitUniqueId, new
+                    {
+                        columnTypeRevitUniqueId = column.Symbol?.UniqueId,
+                        horizontalFaces = PhysicalSurfaceEvidence.ReadColumnHorizontalFaces(column)
+                    }, ["Confirm the section and elevation applicable to the reviewed column boundary."]),
                     ("door", FamilyInstance door) => DoorEvidence(entry, door),
                     ("window", FamilyInstance window) => WindowEvidence(entry, window),
+                    ("railing", Railing railing) => RailingEvidence(entry, railing),
                     ("stair", Stairs stair) => StairEvidence(entry, stair, stair, "container"),
                     ("stair_run", StairsRun run) => StairEvidence(entry, run, run.GetStairs(), "flight"),
                     ("stair_landing", StairsLanding landing) => StairEvidence(entry, landing, landing.GetStairs(), "landing"),
@@ -143,7 +157,7 @@ internal static class EngineeringEvidenceExporter
         {
             try
             {
-                var (polygon, tessellated) = ExtractRoomBoundary(room, boundaryUids);
+                var (polygon, tessellated) = ExtractSpatialBoundary(room, boundaryUids);
                 destination.Add(new("Feature", new
                 {
                     id = entry.Object.Id, boundary_basis = "revit-room-finish", frame = Frame,
@@ -168,35 +182,46 @@ internal static class EngineeringEvidenceExporter
         }, [.. review]);
     }
 
-    static (double[][][] Polygon, bool Tessellated) ExtractRoomBoundary(Room room, HashSet<string> boundaryUids)
+    internal static (double[][][] Polygon, bool Tessellated) ExtractSpatialBoundary(
+        SpatialElement space, HashSet<string> boundaryUids,
+        SpatialElementBoundaryLocation boundaryLocation = SpatialElementBoundaryLocation.Finish, bool reorderSegments = false)
     {
         using var options = new SpatialElementBoundaryOptions
         {
-            SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish
+            SpatialElementBoundaryLocation = boundaryLocation
         };
-        var segments = room.GetBoundarySegments(options);
-        if (segments is null) throw new ArgumentException("No Revit room boundary.");
+        var segments = space.GetBoundarySegments(options);
+        if (segments is null) throw new ArgumentException("No Revit spatial boundary.");
         var loops = new List<List<PlanPoint>>();
         var tessellated = false;
         foreach (var loop in segments)
         {
             var points = new List<PlanPoint>();
+            List<PlanPoint[]>? unorderedEdges = reorderSegments ? [] : null;
             foreach (var segment in loop)
             {
-                var element = room.Document.GetElement(segment.ElementId);
+                var element = space.Document.GetElement(segment.ElementId);
                 if (element is not null) boundaryUids.Add(element.UniqueId);
                 using var curve = segment.GetCurve();
                 tessellated |= curve is not Line;
                 var vertices = curve.Tessellate().Select(p => new PlanPoint(
                     Math.Round(UnitConverter.Length(p.X), 6), Math.Round(UnitConverter.Length(p.Y), 6))).ToArray();
                 if (vertices.Length < 2) throw new ArgumentException("Boundary curve has no usable XY segment.");
+                if (unorderedEdges is not null)
+                {
+                    unorderedEdges.Add(vertices);
+                    continue;
+                }
                 if (points.Count > 0 && !RoomFootprint.Near(points[^1], vertices[0]))
                     throw new ArgumentException("Boundary segments are disconnected in XY.");
                 foreach (var point in vertices)
                     if (points.Count == 0 || !RoomFootprint.Near(points[^1], point)) points.Add(point);
             }
+            if (unorderedEdges is not null)
+                foreach (var point in GeometryUtils.ConnectClosedLoop(unorderedEdges, RoomFootprint.Near))
+                    if (points.Count == 0 || !RoomFootprint.Near(points[^1], point)) points.Add(point);
             if (points.Count < 4 || !RoomFootprint.Near(points[0], points[^1]))
-                throw new ArgumentException("Room boundary loop is open or degenerate in XY.");
+                throw new ArgumentException("Spatial boundary loop is open or degenerate in XY.");
             points.RemoveAt(points.Count - 1);
             loops.Add(points);
         }
@@ -280,6 +305,49 @@ internal static class EngineeringEvidenceExporter
         return double.IsFinite(metres) ? metres : null;
     }
 
+    static Observation RailingEvidence(ExportObject entry, Railing railing)
+    {
+        var segments = new List<object>();
+        var diagnostics = new List<string>();
+        try
+        {
+            foreach (Curve curve in railing.GetPath())
+            {
+                var points = curve.Tessellate().Select(point => new[]
+                    { UnitConverter.Length(point.X), UnitConverter.Length(point.Y), UnitConverter.Length(point.Z) }).ToArray();
+                if (points.Length < 2 || points.Any(point => point.Any(value => !double.IsFinite(value))) ||
+                    points.Zip(points.Skip(1)).Any(pair => pair.First.SequenceEqual(pair.Second)))
+                {
+                    diagnostics.Add("A path segment has no usable coordinates.");
+                    continue;
+                }
+                segments.Add(new { sampling = curve is Line ? "linear" : "tessellated", pointsM = points });
+            }
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+        {
+            diagnostics.Add($"Revit railing path extraction failed: {ex.Message}");
+        }
+        if (segments.Count == 0 && diagnostics.Count == 0) diagnostics.Add("Revit returned an empty railing path.");
+        var host = railing.HasHost ? railing.Document.GetElement(railing.HostId) : null;
+        return new(entry.Object, entry.RevitUniqueId, new
+        {
+            hostRevitUniqueId = host?.UniqueId,
+            hostClass = host?.GetType().Name,
+            levelRevitUniqueId = railing.Document.GetElement(railing.LevelId)?.UniqueId,
+            railingPath = new
+            {
+                status = "unreviewed",
+                availability = segments.Count == 0 ? "unavailable" : diagnostics.Count == 0 ? "available" : "partial",
+                frame = "revit-host-internal-xyz",
+                unit = "m",
+                source = "Revit Railing.GetPath",
+                segments,
+                diagnostics
+            }
+        }, ["Confirm railing versus handrail use, actual placement, qualifying sides and coverage from project evidence."]);
+    }
+
     static Observation StairEvidence(ExportObject entry, Element component, Stairs? stair, string role)
     {
         var level = Tables.StairTableExporters.BaseLevel(stair);
@@ -325,7 +393,7 @@ internal static class EngineeringEvidenceExporter
         double.TryParse(row.GetValueOrDefault(key), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
         && double.IsFinite(value) ? value : null;
 
-    static void WriteJson(string path, object value)
+    internal static void WriteJson(string path, object value)
     {
         using var stream = File.Create(path);
         JsonSerializer.Serialize(stream, value, JsonOptions);

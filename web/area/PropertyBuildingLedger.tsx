@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDataSource, useEditorDispatch } from 'bimdown-editor';
 import type { PropertyModelEvidence } from './core/property-model-evidence.js';
+import { readShanghaiDraftGross, SHANGHAI_LOCAL_PROFILE, SHANGHAI_TIERED_PROFILE } from './core/shanghai-property.js';
 import { parseProjectAreaConfig } from './project-area-storage.js';
 import { PROPERTY_BOUNDARY_REVIEW_PATH, readBoundaryReview } from './property-boundary-review.js';
-import { reconcilePropertyBuilding, type PropertyBuildingLedgerResult } from './property-building-ledger.js';
+import { adoptPropertyBuildingLedger, ledgerAdoptionIssue, reconcilePropertyBuilding, type PropertyBuildingLedgerResult } from './property-building-ledger.js';
 import { roomUseLabels } from './property-room-use.js';
 
 const area = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const display = (value: number | null) => value === null ? '—' : `${area.format(value)} m²`;
 
-export function PropertyBuildingLedger({ evidence, configText, revision, locate, download }: {
+export function PropertyBuildingLedger({ evidence, configText, revision, locate, download, draftText, onDraft }: {
   evidence: PropertyModelEvidence; configText: string; revision: number;
   locate: (level: string, id?: string) => void; download: (name: string, text: string) => void;
+  draftText: string; onDraft: (value: string) => void;
 }) {
   const ds = useDataSource();
   const dispatch = useEditorDispatch();
@@ -20,19 +22,32 @@ export function PropertyBuildingLedger({ evidence, configText, revision, locate,
   const [confirmed, setConfirmed] = useState(false);
   const [gross, setGross] = useState('');
   const [source, setSource] = useState('');
-  const [result, setResult] = useState<PropertyBuildingLedgerResult>();
+  const [useDraftGross, setUseDraftGross] = useState(false);
+  const [runResult, setRunResult] = useState<{ report: PropertyBuildingLedgerResult; draftText: string }>();
+  const result = runResult?.draftText === draftText ? runResult.report : undefined;
+  const [adoptionSource, setAdoptionSource] = useState('');
+  const [adoptionConfirmed, setAdoptionConfirmed] = useState(false);
+  const [adoptedDraft, setAdoptedDraft] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const config = useMemo(() => {
     try { return parseProjectAreaConfig(configText); } catch { return undefined; }
   }, [configText]);
+  const allowsPartialDraft = useMemo(() => {
+    try {
+      const plan = JSON.parse(draftText);
+      return (plan?.profile === SHANGHAI_TIERED_PROFILE && plan.building?.scope === 'whole-single-use-nonresidential-building') ||
+        (plan?.profile === SHANGHAI_LOCAL_PROFILE && plan.building?.scope === 'whole-non-suite-residential-building');
+    } catch { return false; }
+  }, [draftText]);
   const buildings = [...new Set(config?.nodes.filter(node => node.type === 'unit' && node.building).map(node => node.building))].sort();
   const selectedBuilding = buildings.includes(building) ? building : buildings.length === 1 ? buildings[0] : '';
 
   function invalidate() {
     generation.current++;
-    setResult(undefined);
+    setRunResult(undefined);
+    setAdoptionConfirmed(false);
     setError('');
     setBusy(false);
   }
@@ -46,11 +61,14 @@ export function PropertyBuildingLedger({ evidence, configText, revision, locate,
     setConfirmed(false);
     setGross('');
     setSource('');
+    setUseDraftGross(false);
+    setAdoptionSource('');
   }, [selectedBuilding]);
 
   useEffect(() => {
     invalidate();
-  }, [evidence, configText, revision]);
+    if (!draftText.trim()) setUseDraftGross(false);
+  }, [evidence, configText, revision, draftText]);
 
   useEffect(() => {
     const stop = ds.watchChanges(path => {
@@ -68,15 +86,39 @@ export function PropertyBuildingLedger({ evidence, configText, revision, locate,
       const raw = await ds.fetchText(PROPERTY_BOUNDARY_REVIEW_PATH);
       if (raw === null && (await ds.listFiles?.())?.includes(PROPERTY_BOUNDARY_REVIEW_PATH))
         throw new Error('边界复核文件已存在，但无法读取。');
+      let adoptedGross = gross.trim() ? { areaM2: Number(gross), source } : null;
+      if (useDraftGross) {
+        const plan = JSON.parse(draftText);
+        if (plan?.building?.id && plan.building.id !== selectedBuilding)
+          throw new Error('专项草稿与对账楼幢的编号须一致。');
+        const measurement = await readShanghaiDraftGross(path => ds.fetchText(path), plan);
+        if ('areaPlan' in measurement && measurement.areaPlan) {
+          const grossLevels = new Set(measurement.areaPlan.parts.map(part => part.levelId));
+          if (grossLevels.size !== levels.length || levels.some(level => !grossLevels.has(level)))
+            throw new Error('请选择与 Revit 幢总量一致的自然层。');
+        }
+        adoptedGross = { areaM2: measurement.rawArea, source: measurement.source };
+      }
       const report = await reconcilePropertyBuilding(evidence, readBoundaryReview(raw), config, {
-        building: selectedBuilding, levelIds: levels, scopeConfirmed: confirmed,
-        gross: gross.trim() ? { areaM2: Number(gross), source } : null,
+        building: selectedBuilding, levelIds: levels, scopeConfirmed: confirmed, gross: adoptedGross,
       });
-      if (id === generation.current) setResult(report);
+      if (id === generation.current) setRunResult({ report, draftText });
     } catch (failure) {
       if (id === generation.current) setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
       if (id === generation.current) setBusy(false);
+    }
+  }
+
+  function adopt() {
+    if (!result || !adoptionConfirmed || !draftText.trim()) return;
+    try {
+      const adopted = adoptPropertyBuildingLedger(JSON.parse(draftText), result, adoptionSource, useDraftGross);
+      const text = JSON.stringify(adopted, null, 2);
+      setAdoptedDraft(text);
+      onDraft(text);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
     }
   }
 
@@ -85,6 +127,7 @@ export function PropertyBuildingLedger({ evidence, configText, revision, locate,
     locate(level, id);
   }
 
+  const adoptionIssue = result ? ledgerAdoptionIssue(result, allowsPartialDraft) : null;
   return <details>
     <summary>整幢台账与对账</summary>
     <p>汇总已复核的房间几何面积。幢总面积及其依据由独立测量或核定材料提供。结果供专项复核。</p>
@@ -111,14 +154,20 @@ export function PropertyBuildingLedger({ evidence, configText, revision, locate,
         onChange={event => { setConfirmed(event.target.checked); invalidate(); }} />
         已确认所选自然层及房间清单覆盖本幢，清单未列出的部位类别确认为无
       </label>
-      <label>独立核定的幢总面积（m²）<input type="number" min="0" step="any" value={gross}
+      <label className="area-review"><input type="checkbox" checked={useDraftGross} disabled={!draftText.trim()}
+        onChange={event => { setUseDraftGross(event.target.checked); invalidate(); }} />采用专项草稿中的幢总量</label>
+      {!useDraftGross && <>
+        <label>独立核定的幢总面积（m²）<input type="number" min="0" step="any" value={gross}
         onChange={event => { setGross(event.target.value); invalidate(); }} /></label>
-      <label>幢总面积依据<input type="text" value={source}
+        <label>幢总面积依据<input type="text" value={source}
         onChange={event => { setSource(event.target.value); invalidate(); }} /></label>
-      <button type="button" disabled={!selectedBuilding || busy} onClick={() => void run()}>
+      </>}
+      <button type="button" disabled={!selectedBuilding || busy || (useDraftGross && !draftText.trim())} onClick={() => void run()}>
         {busy ? '正在汇总…' : '汇总并对账'}
       </button>
     </>}
+    {!!adoptedDraft && adoptedDraft === draftText &&
+      <p role="status">已带入台账分项。请在专项草稿中填写本次复核依据，再检查复算条件。</p>}
     {error && <p role="alert">{error}</p>}
     {result && <>
       <p role="status">{result.status === 'pending' ? '待核 · 暂无对账结论'
@@ -136,7 +185,7 @@ export function PropertyBuildingLedger({ evidence, configText, revision, locate,
           <dt>与共有候选台账的差额</dt><dd>{display(result.comparison.differenceM2)}</dd>
         </>}
       </dl>
-      {result.hasSelectedUnitCommon && <p>该幢包含部分户共有分项，需另行复核分级分摊范围。</p>}
+      {result.hasSelectedUnitCommon && <p>本幢含部分户共有分项，需按专项方法复核受益范围及依据。</p>}
       {!!result.issues.length && <details open><summary>待核与差异（{result.issues.length}）</summary>
         <ul className="area-room-preview">{result.issues.map(({ level, roomId, message, path }, index) => <li key={index}>
           {level && <button type="button" onClick={() => focus(level, roomId)}>
@@ -157,6 +206,20 @@ export function PropertyBuildingLedger({ evidence, configText, revision, locate,
         </li>)}
       </ul></details>}
       <button type="button" onClick={() => download('property-building-ledger.json', JSON.stringify(result, null, 2))}>下载整幢候选台账</button>
+      {result.status === 'balanced' && (adoptionIssue ? <p>{adoptionIssue}</p> : !draftText.trim()
+        ? <p>新建或读取专项草稿后，可带入已对账的房间分项。</p> : <fieldset disabled={busy}>
+          <legend>采用台账分项</legend>
+          <label>台账采用及受益范围依据<input value={adoptionSource} onChange={event => {
+            setAdoptionSource(event.target.value);
+            setAdoptionConfirmed(false);
+          }} /></label>
+          <label className="area-review"><input type="checkbox" checked={adoptionConfirmed}
+            disabled={!adoptionSource.trim()} onChange={event => setAdoptionConfirmed(event.target.checked)} />
+            已复核套内和共有的中心线口径，以及扣除分项，确认无需另计阳台等特殊部位
+          </label>
+          <button type="button" disabled={!adoptionConfirmed}
+            onClick={adopt}>替换专项草稿中的套内、共有及扣除分项</button>
+        </fieldset>)}
     </>}
   </details>;
 }

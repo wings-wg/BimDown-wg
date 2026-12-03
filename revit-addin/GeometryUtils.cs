@@ -6,6 +6,37 @@ namespace BimDown.RevitAddin;
 
 static class GeometryUtils
 {
+    internal static IEnumerable<Solid> PositiveVolumeSolids(GeometryElement geometry)
+    {
+        foreach (GeometryObject item in geometry)
+        {
+            if (item is Solid solid && solid.Volume > 0) yield return solid;
+            if (item is GeometryInstance instance && instance.GetInstanceGeometry() is { } nested)
+                foreach (var child in PositiveVolumeSolids(nested)) yield return child;
+        }
+    }
+
+    internal static List<T> ConnectClosedLoop<T>(List<T[]> edges, Func<T, T, bool> near)
+    {
+        if (edges.Count == 0) throw new ArgumentException("Boundary loop is empty.");
+        var points = edges[0].ToList();
+        edges.RemoveAt(0);
+        while (edges.Count > 0)
+        {
+            var end = points[^1];
+            var matches = edges.Select((edge, index) => (edge, index, forward: near(end, edge[0]), reverse: near(end, edge[^1])))
+                .Where(match => match.forward || match.reverse).Take(2).ToList();
+            if (matches.Count != 1) throw new ArgumentException("Boundary is disconnected or branches.");
+            var (edge, index, forward, _) = matches[0];
+            points.AddRange((forward ? edge : edge.Reverse()).Skip(1));
+            edges.RemoveAt(index);
+        }
+        if (points.Count < 4 || !near(points[0], points[^1]))
+            throw new ArgumentException("Boundary is open or degenerate.");
+        points[^1] = points[0];
+        return points;
+    }
+
     public static (XYZ min, XYZ max)? GetBoundingBox(Element element)
     {
         // For FamilyInstance prefer the symbol's bbox (family-local frame, shared

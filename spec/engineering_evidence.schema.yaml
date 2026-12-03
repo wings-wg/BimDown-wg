@@ -67,7 +67,7 @@ fields:
     required: false
     description: Unreviewed Revit facts and extraction diagnostics. They never satisfy measurements or rule applicability.
     items:
-      object: { scope: "exported directory (global for levels)", table: "BIMDown table", id: "table-local object ID" }
+      object: { scope: "exported directory (global for levels and objects without a level binding)", table: "BIMDown table", id: "table-local object ID" }
       revitUniqueId: "UniqueId in the source host document"
       modelFacts: "observed values and source API, specific to the table"
       reviewRequired: "open confirmations and extraction diagnostics"
@@ -79,9 +79,29 @@ fields:
         source: "HostObjectUtils top/bottom face references and Face.GetEdgesAsCurveLoops"
         top: "Side with available, partial or unavailable status, faces and diagnostics"
         bottom: "Same format as top"
-        faces: "Each face records kind, edgeSampling and closed XYZ loopsM in API order"
+        faces: "Each face records kind (horizontal, vertical, inclined or nonplanar), edgeSampling and closed XYZ loopsM"
         elevation: "horizontalElevationM only for horizontal planar faces. minBoundaryZM and maxBoundaryZM bound only the recorded edge vertices."
         limitation: "The geometry covers host element faces; it does not establish structural layer boundaries, full cover or clear height."
+      wallSides:
+        path: "modelFacts.wallSides on wall, structure_wall and curtain_wall observations"
+        status: "unreviewed"
+        frame: "revit-host-internal-xyz"
+        unit: "m"
+        source: "HostObjectUtils.GetSideFaces and Face.GetEdgesAsCurveLoops"
+        exterior: "Revit exterior shell side. Same face, elevation and diagnostic format as physicalSurfaces.top."
+        interior: "Revit interior shell side. Same format as exterior."
+        context: "modelFacts also records the Revit wall kind, wall type function, wall type UniqueId and structural usage."
+        limitation: "Exterior and interior refer to the modeled wall orientation. Unavailable sides carry diagnostics, including unsupported host types. The sides require review for structural layer, building perimeter or property boundary uses."
+      columnHorizontalFaces:
+        path: "modelFacts.horizontalFaces on column and structure_column observations"
+        status: "unreviewed"
+        frame: "revit-host-internal-xyz"
+        unit: "m"
+        source: "Fine detail element and instance geometry, positive-volume solids and Face.GetEdgesAsCurveLoops"
+        upward: "Horizontal planar faces with positive Z normals, in the format of physicalSurfaces.top."
+        downward: "Horizontal planar faces with negative Z normals, in the format of physicalSurfaces.bottom."
+        context: "The column family type UniqueId is recorded in modelFacts.columnTypeRevitUniqueId when available."
+        limitation: "The directions describe face normals. Steps and separate solids may contribute different elevations. The faces require review for a section at a specified measurement elevation."
       windowPlacement:
         path: "modelFacts.windowPlacement on window observations"
         status: "unreviewed"
@@ -100,6 +120,17 @@ fields:
         verticalTranslationM: "Absolute stair axis Z translation in metres from the source placement. Landing offsets stay relative to the placement level."
         context: "Available host and level Revit UniqueIds, part name, and geometry status."
         limitation: "Straight axes and landing outlines locate model parts. Headroom, applicability and obstacle coverage are reviewed separately."
+      railingPath:
+        path: "modelFacts.railingPath on railing observations"
+        status: "unreviewed"
+        availability: "available, partial or unavailable"
+        frame: "revit-host-internal-xyz"
+        unit: "m"
+        source: "Revit Railing.GetPath"
+        segments: "Path order and per-curve sampling (linear or tessellated), with XYZ vertices in pointsM."
+        diagnostics: "Extraction gaps for empty or incomplete paths."
+        context: "modelFacts can also record the Revit host identity, host class and level reference."
+        limitation: "The reference path locates a railing or handrail. Verify actual placement, physical extent, applicable sides and qualifying coverage separately."
   - name: applicability
     type: array
     required: true

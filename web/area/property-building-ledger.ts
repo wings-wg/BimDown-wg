@@ -2,6 +2,9 @@ import { cents, decimalSum, squareMetres } from '../check/core/decimal.js';
 import type { PropertyModelEvidence } from './core/property-model-evidence.js';
 import { readPropertyPolygon, roomOutlinesOverlap } from './core/property-room-evidence.js';
 import type { ProjectAreaConfig } from './core/project-input.js';
+import { SHANGHAI_LOCAL_PROFILE, SHANGHAI_PROFILE, SHANGHAI_TIERED_PROFILE, type ShanghaiPropertyPlan } from './core/shanghai-property.js';
+import type { PropertyTierGroup } from './core/tiered-property-allocation.js';
+import type { LocalResidentialReview } from './core/local-residential-allocation.js';
 import { activeBoundaryRecords, makeBoundaryScope, type BoundaryReviewFile } from './property-boundary-review.js';
 import { buildingUnitIds, currentPropertyRoomUse } from './property-room-use.js';
 
@@ -152,3 +155,91 @@ export async function reconcilePropertyBuilding(evidence: PropertyModelEvidence,
 }
 
 export type PropertyBuildingLedgerResult = Awaited<ReturnType<typeof reconcilePropertyBuilding>>;
+
+export function ledgerAdoptionIssue(ledger: PropertyBuildingLedgerResult, allowPartial = false) {
+  if (ledger.status !== 'balanced' || !ledger.scopeConfirmed || !ledger.gross || !ledger.modelRevision)
+    return '请先完成当前版本的整幢台账对账。';
+  if (ledger.hasSelectedUnitCommon && !allowPartial)
+    return '台账存在部分户共有。请核对适用条件，并选择分级草稿或非成套住宅局部共有草稿。';
+  if (ledger.selectedLevels.some(level => !ledger.rows.some(row => row.level === level.id)))
+    return '所选自然层须各自有本幢已复核的分项。';
+  const unconfirmed = ledger.rows.find(({ review }) => (review.propertyUse.kind === 'private' ||
+    review.propertyUse.kind === 'allocatable') && (review.decision !== 'keep' || review.original.basis !== 'wall-centerline'));
+  if (unconfirmed) return `${unconfirmed.level} · ${unconfirmed.name} 的中心线口径需另行复核。`;
+  return null;
+}
+
+/** Freeze reviewed outlines and sources in a portable draft. Formal approval remains a separate step. */
+export function adoptPropertyBuildingLedger(plan: ShanghaiPropertyPlan, ledger: PropertyBuildingLedgerResult,
+  reviewSource: string, keepDraftGross: boolean): ShanghaiPropertyPlan {
+  const tiered = plan?.profile === SHANGHAI_TIERED_PROFILE && plan.building?.scope === 'whole-single-use-nonresidential-building';
+  const residentialLocal = plan?.profile === SHANGHAI_LOCAL_PROFILE && plan.building?.scope === 'whole-non-suite-residential-building';
+  const issue = ledgerAdoptionIssue(ledger, tiered || residentialLocal);
+  if (issue || !ledger.gross) throw new Error(issue ?? '缺少独立核定的幢总面积。');
+  if (plan?.version !== 1 || (plan.profile !== SHANGHAI_PROFILE && !tiered && !residentialLocal) || plan.modelRevision !== ledger.modelRevision)
+    throw new Error('专项草稿须匹配台账的 BIMDown 导出版本。');
+  if (!plan.building || plan.building.id && plan.building.id !== ledger.building)
+    throw new Error('专项草稿与台账的幢号须一致。');
+  const source = reviewSource.trim();
+  if (!source) throw new Error('请填写台账分项采用及受益范围的依据。');
+  const frame = 'bimdown-project-xy';
+  const part = ({ level, roomId, path, review }: typeof ledger.rows[number],
+    basis: 'unit-wall-centerline' | 'common-wall-centerline' | 'deduction') => ({
+    id: `room:${JSON.stringify([level, roomId])}`,
+    basis,
+    source: review.propertyUse.source,
+    reviewedBoundary: { level, id: roomId, frame, unit: 'm' as const, outline: review.reviewed.outline,
+      source: { path, snapshot: review.snapshot, boundaryReview: review.source, useReview: review.propertyUse.source } },
+  });
+  const units = ledger.unitAreas.map(({ id }) => {
+    const rows = ledger.rows.filter(({ review: { propertyUse } }) => propertyUse.kind === 'private' && propertyUse.recipients[0] === id);
+    return { id, ownershipSource: [...new Set(rows.map(row => row.review.propertyUse.source))].join(' / '),
+      parts: rows.map(row => part(row, 'unit-wall-centerline')) };
+  });
+  const deductions = ledger.rows.flatMap(row => {
+    const kind = row.review.propertyUse.kind;
+    return kind === 'non-allocatable' || kind === 'independent-use' ? [{ ...part(row, 'deduction'), kind }] : [];
+  });
+  const common = ledger.rows.filter(row => row.review.propertyUse.kind === 'allocatable');
+  const commonParts = common.map(row => part(row, 'common-wall-centerline'));
+  const groups: PropertyTierGroup[] = [];
+  if (tiered) {
+    const root: PropertyTierGroup = { id: 'whole-building', tier: 'whole-building', parentId: null, source,
+      beneficiaryUnitIds: units.map(unit => unit.id), partIds: [] };
+    const byRecipients = new Map<string, PropertyTierGroup>();
+    for (const [index, { review: { propertyUse } }] of common.entries()) {
+      if (propertyUse.scope === 'whole-building') {
+        root.partIds.push(commonParts[index].id);
+      } else {
+        const recipients = [...propertyUse.recipients].sort();
+        const key = JSON.stringify(recipients);
+        const group = byRecipients.get(key) ?? { id: `partial-${byRecipients.size + 1}`, tier: null, parentId: null,
+          source: '', beneficiaryUnitIds: recipients, partIds: [] };
+        group.partIds.push(commonParts[index].id);
+        byRecipients.set(key, group);
+      }
+    }
+    groups.push(root, ...byRecipients.values());
+  }
+  let localEqual: LocalResidentialReview | undefined;
+  if (residentialLocal) {
+    localEqual = { householdBasis: null, householdSource: '', wholeBuildingBasis: null, wholeBuildingSource: '',
+      wholeBuildingPartIds: [], groups: [] };
+    for (const [index, { review: { propertyUse } }] of common.entries()) {
+      const partId = commonParts[index].id;
+      if (propertyUse.scope === 'whole-building') localEqual.wholeBuildingPartIds.push(partId);
+      else localEqual.groups.push({ id: `local-${localEqual.groups.length + 1}`, spaceKind: null, source: '',
+        beneficiaryUnitIds: [...propertyUse.recipients], partIds: [partId] });
+    }
+  }
+  return {
+    ...plan, building: { ...plan.building, id: ledger.building }, frame,
+    review: { confirmed: false, source: '' },
+    ...(Array.isArray(plan.surveyChecks) && { surveyChecks: plan.surveyChecks.map(check =>
+      check?.review ? { ...check, review: { ...check.review, confirmed: false } } : check) }),
+    gross: keepDraftGross ? plan.gross : { id: plan.gross?.id || 'gross', basis: 'building-perimeter', ...ledger.gross },
+    units, deductions, common: { scope: tiered ? 'tiered' : residentialLocal ? 'residential-local-equal' : 'whole-building', source,
+      beneficiaryUnitIds: units.map(unit => unit.id), parts: commonParts,
+      ...(tiered && { groups }), ...(localEqual && { localEqual }) },
+  };
+}

@@ -433,7 +433,7 @@ program.command('area-project <project>')
   });
 
 program.command('area-shanghai-2022 <project>')
-  .description('Recalculate a reviewed Shanghai 2022 single-building plan (m²)')
+  .description('Recalculate a reviewed Shanghai 2022 residential, local household or tiered nonresidential plan (m²)')
   .option('-c, --config <file>', 'Use reviewed evidence JSON instead of property_area.json in the project')
   .option('--inspect-model', 'Inventory candidate slabs, hosted openings and room outlines without calculating property area')
   .option('-o, --output <file>', 'Write a report or evidence diagnostics')
@@ -447,6 +447,8 @@ program.command('area-shanghai-2022 <project>')
       const output = JSON.stringify(result, null, 2) + '\n';
       if (opts.output) writeFileSync(opts.output, output); else console.log(output);
       if (result.status === 'input-incomplete') process.exitCode = 1;
+      if (result.status === 'success' && result.surveyVerification && result.surveyVerification.status !== 'within-limit')
+        process.exitCode = 2;
     } catch (error) {
       console.error(`Shanghai property area calculation failed: ${(error as Error).message}`);
       process.exitCode = 1;

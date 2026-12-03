@@ -105,6 +105,8 @@ internal static class ExportPipeline
         // Room feature evidence is independent of mesh export and precedes row mutation by WriteGeometry.
         RunStep("Area feature evidence", errors, () =>
             Area.AreaFeatureExporter.Write(doc, outputDir, idGen.Mappings, idGen.GetDirectory, errors));
+        RunStep("Revit area plan evidence", errors, () =>
+            Engineering.RevitAreaPlanExporter.Write(doc, outputDir, engineeringRevision, idGen.Mappings));
         Engineering.EngineeringEvidenceExporter.RoomExportSummary? roomExport = null;
         RunStep("Engineering evidence", errors, () =>
             roomExport = Engineering.EngineeringEvidenceExporter.Write(doc, outputDir, engineeringRevision, sourceRevision,
@@ -162,7 +164,8 @@ internal static class ExportPipeline
             {
                 var rows = exporter.Export(doc);
                 if (exporter.TableName is "level" or "space" or "slab" or "structure_slab" or "roof" or "door" or "window"
-                    or "stair" or "stair_run" or "stair_landing")
+                    or "stair" or "stair_run" or "stair_landing" or "railing" or "wall" or "structure_wall" or "curtain_wall"
+                    or "column" or "structure_column")
                     foreach (var row in rows)
                         if (row.GetValueOrDefault("id") is { Length: > 0 } uid) row["_engineering_uid"] = uid;
                 if (rows.Count > 0)

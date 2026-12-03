@@ -2,29 +2,50 @@ import { cents, decimalSum, halfUp, squareMetres } from '../engineering/decimal.
 import { geoJsonToJsts, type JstsGeometry } from '../geo/geojson-to-jsts.js';
 import { polygonArea } from './index.js';
 import { projectGeometryPath } from './project-input.js';
+import { measureRevitGrossAreas, readLevelElevations, RevitAreaPlanError, REVIT_AREA_PLANS_PATH, type RevitGrossAreaSelection } from './revit-area-plans.js';
+import { calculatePropertyTiers, PropertyTierError, type PropertyTierGroup } from './tiered-property-allocation.js';
+import { calculateLocalResidentialAllocation, LocalResidentialError, type LocalResidentialReview } from './local-residential-allocation.js';
+import { inspectPropertySurveyTolerance, type PropertySurveyCheck } from './property-survey-tolerance.js';
+import { BOUNDARY_LENGTH_RULE, measurePropertyBoundaryLengths, type PropertyBoundaryLengthItem } from './property-boundary-lengths.js';
 
 export const PROPERTY_AREA_PATH = 'property_area.json';
 export const SHANGHAI_PROFILE = 'sh-property-2022-single-building';
+export const SHANGHAI_TIERED_PROFILE = 'sh-property-2022-tiered-building';
+export const SHANGHAI_LOCAL_PROFILE = 'sh-property-2022-non-suite-housing';
 export const SHANGHAI_RULE = '沪房市场〔2022〕49号；附件 1.2.1、1.2.2、3.3.1、3.3.2、3.3.3（1）';
+const tieredRule = '沪房市场〔2022〕49号；附件 1.2.1、1.2.2、3.3.1、3.3.2、3.3.3（2）';
+const localRule = '沪房市场〔2022〕49号；附件 1.2.1、1.2.2、3.3.3（1）、3.4.12';
 type TextReader = (path: string) => Promise<string | null | undefined> | string | null | undefined;
 type Basis = 'building-perimeter' | 'unit-wall-centerline' | 'unit-usable' | 'unit-wall-share' |
   'balcony-perimeter' | 'balcony-eligible-footprint' | 'common-wall-centerline' | 'outer-half-wall' | 'deduction';
+type ReviewedBoundary = {
+  level: string; id: string; frame: string; unit: 'm';
+  boundaryApproximation?: 'revit-curve-tessellation';
+  outline: { type: 'Polygon'; coordinates: [number, number][][] };
+  source: { path: string; snapshot: string; boundaryReview: string; useReview: string };
+};
 type Measurement = { id: string; source: string; basis: Basis } &
-  ({ areaM2: number; geometry?: never } | { geometry: { level: string; id: string }; areaM2?: never });
+  ({ areaM2: number; geometry?: never; reviewedBoundary?: never } |
+   { geometry: { level: string; id: string }; areaM2?: never; reviewedBoundary?: never } |
+   { reviewedBoundary: ReviewedBoundary; areaM2?: never; geometry?: never });
 type UnitPart = Measurement & { treatment?: 'enclosed' | 'open-eligible' | 'excluded' };
 export interface ShanghaiPropertyPlan {
   version: 1;
-  profile: typeof SHANGHAI_PROFILE;
+  profile: typeof SHANGHAI_PROFILE | typeof SHANGHAI_TIERED_PROFILE | typeof SHANGHAI_LOCAL_PROFILE;
   modelRevision: string;
-  building: { id: string; parcelId: string; scope: 'whole-residential-building'; source: string };
+  building: { id: string; parcelId: string; scope: 'whole-residential-building' |
+    'whole-single-use-nonresidential-building' | 'whole-non-suite-residential-building'; source: string };
   business: { type: 'new-survey'; measuredOn: string; source: string };
   review: { confirmed: boolean; source: string };
   frame?: string;
-  gross: Measurement;
+  gross: Measurement | { id: string; source: string; basis: 'building-perimeter'; areaM2?: never; geometry?: never; reviewedBoundary?: never;
+    revitAreaPlan: RevitGrossAreaSelection };
   units: { id: string; ownershipSource: string; parts: UnitPart[] }[];
   deductions: (Measurement & { kind: 'independent-use' | 'non-allocatable' })[];
-  common: { scope: 'whole-building'; source: string; beneficiaryUnitIds: string[];
-    parts: Measurement[] };
+  common: { scope: 'whole-building' | 'tiered' | 'residential-local-equal'; source: string; beneficiaryUnitIds: string[];
+    parts: Measurement[]; groups?: PropertyTierGroup[]; localEqual?: LocalResidentialReview };
+  surveyChecks?: PropertySurveyCheck[];
+  includeBoundaryLengths?: boolean;
 }
 
 const tool = 'shanghai-single-building-allocation@1';
@@ -46,9 +67,58 @@ function adoptedDate(date: unknown) {
 }
 
 const base = { tool, ruleSource: SHANGHAI_RULE, unit: 'm2' };
+const supportedProfile = (profile: unknown) =>
+  profile === SHANGHAI_PROFILE || profile === SHANGHAI_TIERED_PROFILE || profile === SHANGHAI_LOCAL_PROFILE;
+const tieredBase = { ...base, tool: 'shanghai-tiered-allocation@1', ruleSource: tieredRule };
+const localBase = { ...base, tool: 'shanghai-local-equal-allocation@1', ruleSource: localRule };
+
+async function measureGross(text: TextReader, plan: ShanghaiPropertyPlan, lengths?: PropertyBoundaryLengthItem[]) {
+  const item = plan.gross;
+  requireEvidence(item && hasText(item.id) && hasText(item.source) && item.basis === 'building-perimeter',
+    'needs-review', 'gross', '请确认幢外围和自然层范围并填写幢总量依据。');
+  requireEvidence(item.geometry === undefined && item.reviewedBoundary === undefined,
+    'needs-review', 'gross', '请提供独立核定面积或已复核的 Revit 面积方案对象。');
+  const measurement = { id: item.id, basis: item.basis, source: item.source };
+  if ('revitAreaPlan' in item) {
+    requireEvidence(item.areaM2 === undefined, 'conflict', 'gross', '采用 Revit 面积方案时，幢总量须使用单一来源。');
+    const [inventory, levels] = await Promise.all([text(REVIT_AREA_PLANS_PATH), text('global/level.csv')]);
+    const areaPlan = measureRevitGrossAreas(inventory, plan.modelRevision, levels, item.revitAreaPlan, lengths
+      ? ({ levelId, id }, rings) => lengths.push({ partId: item.id, field: 'gross', source: item.source, status: 'measured',
+        geometry: { level: levelId, id, path: REVIT_AREA_PLANS_PATH, frame: 'revit-host-internal-xy' },
+        rings: measurePropertyBoundaryLengths(rings, 1) }) : undefined);
+    requireEvidence(areaPlan.rawArea > 0 && areaPlan.rawArea <= 1e9, 'invalid', 'gross', '核定幢总面积须为有效正平方米数。');
+    return { ...measurement, rawArea: areaPlan.rawArea, areaPlan };
+  }
+  requireEvidence(typeof item.areaM2 === 'number' && Number.isFinite(item.areaM2) && item.areaM2 > 0 && item.areaM2 <= 1e9,
+    'invalid', 'gross', '核定幢总面积须为有效正平方米数。');
+  lengths?.push({ partId: item.id, field: 'gross', source: item.source, status: 'unavailable', reason: 'area-only' });
+  return { ...measurement, rawArea: item.areaM2 };
+}
+
+async function requireCurrentDraft(text: TextReader, plan: ShanghaiPropertyPlan) {
+  const metadata = JSON.parse(await text('project_metadata.json') ?? 'null');
+  requireEvidence(plan?.version === 1 && supportedProfile(plan.profile) &&
+    String(metadata?.format_version) === '2' && hasText(metadata?.engineering_revision) &&
+    metadata.engineering_revision === plan.modelRevision, 'conflict', 'modelRevision', '专项草稿须匹配当前 BIMDown 导出版本。');
+}
+
+/** Resolve the same gross measurement for the ledger without approving a formal allocation. */
+export async function readShanghaiDraftGross(text: TextReader, plan: ShanghaiPropertyPlan) {
+  await requireCurrentDraft(text, plan);
+  return measureGross(text, plan);
+}
+
+export async function inspectShanghaiDraftSurvey(text: TextReader, plan: ShanghaiPropertyPlan) {
+  await requireCurrentDraft(text, plan);
+  requireEvidence(plan.business?.type === 'new-survey' && adoptedDate(plan.business.measuredOn) && hasText(plan.business.source),
+    'unsupported', 'business', '请确认本次新测算的日期、适用依据及 2022 版适用性。');
+  return inspectPropertySurveyTolerance(plan.surveyChecks, plan.building?.id,
+    Array.isArray(plan.units) ? plan.units.flatMap(unit => hasText(unit?.id) ? [unit.id] : []) : []);
+}
 
 async function bindShanghaiPropertyArea(text: TextReader, planText: string | undefined, approval?: { confirmed: boolean }) {
   let modelRevision: string | undefined;
+  let contract = base;
   try {
     const metadataText = await text('project_metadata.json');
     requireEvidence(metadataText, 'missing-data', 'project_metadata.json', '缺少 BIMDown 项目元数据。');
@@ -63,16 +133,26 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
         { kind: 'missing-data', field: 'common / deductions', message: '补共有台账、独立空间扣除及全幢受益范围依据。' },
       ] };
     const plan = JSON.parse(raw) as ShanghaiPropertyPlan | null;
-    requireEvidence(plan?.version === 1 && plan.profile === SHANGHAI_PROFILE,
-      'unsupported', 'version / profile', '本入口支持上海 2022 版单幢居住差额法的 version 1 证据。');
+    requireEvidence(plan?.version === 1 && supportedProfile(plan.profile),
+      'unsupported', 'version / profile', '本入口支持上海 2022 版住宅差额法、单用途非住宅分级或非成套住宅局部等份证据。');
+    const tiered = plan.profile === SHANGHAI_TIERED_PROFILE;
+    const localEqual = plan.profile === SHANGHAI_LOCAL_PROFILE;
+    if (tiered) contract = tieredBase;
+    if (localEqual) contract = localBase;
     requireEvidence(String(metadata?.format_version) === '2' && hasText(metadata?.engineering_revision) &&
       metadata.engineering_revision === plan.modelRevision,
     'conflict', 'modelRevision', '测算证据须与当前 BIMDown 导出版本匹配。');
+    requireEvidence(plan.includeBoundaryLengths === undefined || typeof plan.includeBoundaryLengths === 'boolean',
+      'invalid', 'includeBoundaryLengths', '边长明细开关须为布尔值。');
+    const lengths: PropertyBoundaryLengthItem[] | undefined = approval && plan.includeBoundaryLengths ? [] : undefined;
     requireEvidence(plan.business?.type === 'new-survey' && adoptedDate(plan.business.measuredOn) && hasText(plan.business.source),
       'unsupported', 'business', '本入口需要有业务依据的 2022-07-01 起适用的新测算。历史预测、原成果纠错、登记变更及改扩建需另核。');
-    requireEvidence(plan.building?.scope === 'whole-residential-building' &&
+    const scope = tiered ? 'whole-single-use-nonresidential-building' :
+      localEqual ? 'whole-non-suite-residential-building' : 'whole-residential-building';
+    requireEvidence(plan.building?.scope === scope &&
       [plan.building.id, plan.building.parcelId, plan.building.source].every(hasText),
-    'needs-review', 'building', '请确认单宗地单幢住宅的全幢范围及来源。');
+    'needs-review', 'building', tiered ? '请确认单宗地单幢、分层或分区使用的单用途非住宅范围及依据。'
+      : localEqual ? '请确认本计划的单宗地单幢非成套住宅范围及依据。' : '请确认单宗地单幢住宅的全幢范围及来源。');
     if (approval) {
       requireEvidence(approval.confirmed && plan.review?.confirmed === true && hasText(plan.review.source),
         'needs-review', 'review', '请确认测算依据、分项和权属范围，并记录复核来源。');
@@ -87,10 +167,11 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
       'invalid', 'units', '权属单元须有唯一 ID、产权来源和完整套内分项。');
       unitIds.add(unit.id);
     }
-    requireEvidence(plan.common.scope === 'whole-building' && hasText(plan.common.source) &&
+    requireEvidence(plan.common.scope === (tiered ? 'tiered' : localEqual ? 'residential-local-equal' : 'whole-building') &&
+      (tiered || plan.common.groups === undefined) && (localEqual || plan.common.localEqual === undefined) && hasText(plan.common.source) &&
       Array.isArray(plan.common.beneficiaryUnitIds) && plan.common.beneficiaryUnitIds.length === unitIds.size &&
       new Set(plan.common.beneficiaryUnitIds).size === unitIds.size && plan.common.beneficiaryUnitIds.every(id => unitIds.has(id)),
-    'conflict', 'common.beneficiaryUnitIds', '共有台账须经确认由本幢全部权属单元按套内面积受益。');
+    'conflict', 'common.beneficiaryUnitIds', '共有台账须明确适用的分摊方式及本幢完整权属单元清单。');
     const totalParts = plan.units.reduce((sum, unit) => sum + unit.parts.length, 0) + plan.common.parts.length + plan.deductions.length;
     requireEvidence(totalParts <= 2_000, 'unsupported', 'parts', '单次测算最多支持 2,000 个分项。');
 
@@ -98,49 +179,90 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
     const usedGeometry = new Set<string>();
     const geometryByLevel = new Map<string, { id: string; polygon: JstsGeometry }[]>();
     const collections = new Map<string, Map<string, unknown[]>>();
+    let reviewedRoomLevels: ReturnType<typeof readLevelElevations> | undefined;
+    const reviewedRoomDatums = new Map<number, string>();
     async function measure(item: Measurement, allowed: readonly Basis[], field: string) {
       requireEvidence(item && hasText(item.id) && !used.has(item.id) && hasText(item.source) && allowed.includes(item.basis),
         'conflict', field, '分项 ID 重复、缺少来源或测量边界口径不匹配。');
       used.add(item.id);
-      requireEvidence((item.areaM2 === undefined) !== (item.geometry === undefined),
+      requireEvidence(!('revitAreaPlan' in item) &&
+        [item.areaM2, item.geometry, item.reviewedBoundary].filter(value => value !== undefined).length === 1,
         'invalid', item.id, '每个分项须选用一种证据，已复核面积或已复核产权轮廓。');
-      if (!item.geometry) {
+      if (item.areaM2 !== undefined) {
         requireEvidence(typeof item.areaM2 === 'number' && Number.isFinite(item.areaM2) && item.areaM2 >= 0 && item.areaM2 <= 1e9,
           'invalid', item.id, '复核面积须为有效非负平方米数。');
+        lengths?.push({ partId: item.id, field, source: item.source, status: 'unavailable', reason: 'area-only' });
         return { id: item.id, basis: item.basis, source: item.source, rawArea: item.areaM2 };
       }
-      requireEvidence(item !== plan!.gross && hasText(plan!.frame) && hasText(item.geometry.id),
-        'needs-review', item.id, '幢总量须独立复核录入。分项轮廓须有 ID 和共同坐标基准。');
-      const scale = scales.get(metadata.units);
-      requireEvidence(scale !== undefined, 'invalid', item.id, '项目缺少支持的平面坐标单位。');
-      const { level, id } = item.geometry;
-      const path = projectGeometryPath({ level, table: 'property_boundary' });
+      const boundary = item.reviewedBoundary;
+      const ref = boundary ?? item.geometry;
+      requireEvidence(ref && hasText(ref.level) && hasText(ref.id) && hasText(plan!.frame),
+        'needs-review', item.id, '分项轮廓须有楼层、ID 和共同坐标基准。');
+      const { level, id } = ref;
+      const sidecar = projectGeometryPath({ level, table: 'property_boundary' });
+      const path = boundary ? `${PROPERTY_AREA_PATH}#reviewedBoundary` : sidecar;
       const key = JSON.stringify([level, id]);
       requireEvidence(!usedGeometry.has(key), 'conflict', item.id, '同一产权轮廓被重复计量。');
       usedGeometry.add(key);
-      if (!collections.has(path)) {
-        const raw = await text(path);
-        requireEvidence(raw, 'missing-data', path, '缺少本层已审核的产权测算轮廓。');
-        const geojson = JSON.parse(raw);
-        requireEvidence(geojson?.type === 'FeatureCollection' && Array.isArray(geojson.features),
-          'invalid', path, '产权轮廓须为 GeoJSON FeatureCollection。');
-        requireEvidence(geojson.modelRevision === modelRevision,
-          'conflict', path, '产权轮廓与当前 BIMDown 导出版本不匹配。');
-        const index = new Map<string, unknown[]>();
-        for (const feature of geojson.features) {
-          const id = feature?.properties?.id;
-          if (typeof id === 'string') index.set(id, [...(index.get(id) ?? []), feature]);
+      let outline: { coordinates?: unknown } | undefined;
+      let geometrySource: string;
+      let tessellated = false;
+      let scale = 1;
+      if (boundary) {
+        requireEvidence(boundary.outline?.type === 'Polygon' && boundary.unit === 'm' && boundary.frame === plan!.frame &&
+          boundary.source && [boundary.source.path, boundary.source.snapshot, boundary.source.boundaryReview, boundary.source.useReview].every(hasText),
+        'invalid', item.id, '草稿中的复核轮廓须为米制 Polygon，并保留原房间、快照和复核来源。');
+        requireEvidence(['unit-wall-centerline', 'common-wall-centerline', 'deduction'].includes(item.basis),
+          'unsupported', item.id, '整幢台账轮廓仅支持中心线套内、全幢共有和扣除项。');
+        if (!reviewedRoomLevels) {
+          const levelCsv = await text('global/level.csv');
+          requireEvidence(levelCsv, 'missing-data', 'global/level.csv', '缺少复核房间所用的楼层清单。');
+          reviewedRoomLevels = readLevelElevations(levelCsv);
         }
-        collections.set(path, index);
+        const elevations = reviewedRoomLevels.get(level);
+        requireEvidence(elevations?.length === 1 && Number.isFinite(elevations[0]),
+          'conflict', item.id, `复核房间的楼层 ${level} 无法唯一绑定有效标高。`);
+        const datum = elevations[0];
+        const otherLevel = reviewedRoomDatums.get(datum);
+        requireEvidence(!otherLevel || otherLevel === level, 'conflict', item.id, `楼层 ${level} 与 ${otherLevel} 同标高，请核对自然层。`);
+        reviewedRoomDatums.set(datum, level);
+        outline = boundary.outline;
+        geometrySource = boundary.source.boundaryReview;
+        tessellated = boundary.boundaryApproximation === 'revit-curve-tessellation';
+      } else {
+        const projectScale = scales.get(metadata.units);
+        requireEvidence(projectScale !== undefined, 'invalid', item.id, '项目缺少支持的平面坐标单位。');
+        scale = projectScale;
+        if (!collections.has(sidecar)) {
+          const raw = await text(sidecar);
+          requireEvidence(raw, 'missing-data', sidecar, '缺少本层已审核的产权测算轮廓。');
+          const geojson = JSON.parse(raw);
+          requireEvidence(geojson?.type === 'FeatureCollection' && Array.isArray(geojson.features),
+            'invalid', sidecar, '产权轮廓须为 GeoJSON FeatureCollection。');
+          requireEvidence(geojson.modelRevision === modelRevision,
+            'conflict', sidecar, '产权轮廓与当前 BIMDown 导出版本不匹配。');
+          const index = new Map<string, unknown[]>();
+          for (const feature of geojson.features) {
+            const id = feature?.properties?.id;
+            if (typeof id === 'string') index.set(id, [...(index.get(id) ?? []), feature]);
+          }
+          collections.set(sidecar, index);
+        }
+        const matches = collections.get(sidecar)!.get(id);
+        const feature = matches?.[0] as { geometry?: { type?: unknown; coordinates?: unknown };
+          properties?: { frame?: unknown; boundary_basis?: unknown; reviewed?: unknown; source?: unknown;
+            boundary_approximation?: unknown } } | undefined;
+        requireEvidence(matches?.length === 1 && feature?.geometry?.type === 'Polygon' &&
+          feature.properties?.frame === plan!.frame && feature.properties.boundary_basis === item.basis &&
+          feature.properties.reviewed === true && hasText(feature.properties.source),
+        'conflict', `${sidecar} · ${id}`, '轮廓须唯一、已复核且口径与坐标系一致。');
+        outline = feature.geometry;
+        geometrySource = feature.properties.source;
+        tessellated = feature.properties.boundary_approximation === 'revit-curve-tessellation';
       }
-      const matches = collections.get(path)!.get(id);
-      const feature = matches?.[0] as { geometry?: { type?: unknown; coordinates?: unknown };
-        properties?: { frame?: unknown; boundary_basis?: unknown; reviewed?: unknown; source?: unknown } } | undefined;
-      requireEvidence(matches?.length === 1 && feature?.geometry?.type === 'Polygon' &&
-        feature.properties?.frame === plan!.frame && feature.properties.boundary_basis === item.basis &&
-        feature.properties.reviewed === true && hasText(feature.properties.source),
-      'conflict', `${path} · ${id}`, '轮廓须唯一、已复核且口径与坐标系一致。');
-      const rings = (feature.geometry.coordinates as number[][][]).map(ring =>
+      requireEvidence(Array.isArray(outline.coordinates), 'invalid', item.id, '产权轮廓缺少坐标。');
+      const sourceRings = outline.coordinates as number[][][];
+      const rings = sourceRings.map(ring =>
         ring.map(point => point.map(value => typeof value === 'number' ? value * scale : Number.NaN)));
       const origin = rings[0]?.[0];
       requireEvidence(origin?.length === 2, 'invalid', item.id, '产权轮廓缺少二维外环。');
@@ -156,12 +278,18 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
       }
       previous.push({ id: item.id, polygon });
       geometryByLevel.set(level, previous);
+      if (lengths) {
+        const address = { partId: item.id, field, source: geometrySource, geometry: { level, id, path, frame: plan!.frame } };
+        lengths.push(tessellated ? { ...address, status: 'unavailable', reason: 'tessellated-curve' } :
+          { ...address, status: 'measured', rings: measurePropertyBoundaryLengths(sourceRings, scale) });
+      }
       return { id: item.id, basis: item.basis, source: item.source, rawArea,
-        geometry: { level, id, path, frame: plan!.frame, source: feature.properties.source } };
+        geometry: { level, id, path, frame: plan!.frame, source: geometrySource,
+          ...(boundary && { review: boundary.source }) } };
     }
 
-    const gross = await measure(plan.gross, ['building-perimeter'], 'gross');
-    requireEvidence(gross.rawArea > 0, 'invalid', 'gross', '独立核定幢总面积须为正。');
+    const gross = await measureGross(text, plan, lengths);
+    used.add(gross.id);
     const units = [];
     for (const unit of plan.units) {
       const core = unit.parts.filter(part => part?.basis !== 'balcony-perimeter' && part?.basis !== 'balcony-eligible-footprint');
@@ -196,6 +324,11 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
     }
     const common = [];
     for (const item of plan.common.parts) common.push(await measure(item, ['common-wall-centerline', 'outer-half-wall'], 'common'));
+    if (reviewedRoomDatums.size && 'areaPlan' in gross && gross.areaPlan) {
+      const grossLevels = new Set(gross.areaPlan.parts.map(part => part.levelId));
+      requireEvidence(grossLevels.size === reviewedRoomDatums.size && [...reviewedRoomDatums.values()].every(level => grossLevels.has(level)),
+        'conflict', 'gross.revitAreaPlan', 'Revit 幢总量采用的自然层，须与草稿房间台账的自然层一致。');
+    }
     const rawInputs = [gross.rawArea, ...units.flatMap(unit => unit.parts.map(part => -part.countedArea)),
       ...deductions.map(item => -item.rawArea)];
     const rawShared = decimalSum(rawInputs).raw;
@@ -208,12 +341,17 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
     const denominator = units.reduce((sum, unit) => sum + unit.adopted, 0n);
     const shared = adoptedGross - adoptedDeductions - denominator;
     requireEvidence(shared >= 0n, 'conflict', 'gross', '取位后的幢总量小于套内及扣除项之和。');
-    return { status: 'bound' as const, plan, units, common, deductions, gross,
+    const tiers = tiered ? calculatePropertyTiers(plan.common.groups, units, common, shared) : null;
+    const locals = localEqual ? calculateLocalResidentialAllocation(plan.common.localEqual, units, common, shared) : null;
+    const surveyVerification = inspectPropertySurveyTolerance(plan.surveyChecks, plan.building.id, unitIds);
+    return { status: 'bound' as const, contract, plan, units, common, deductions, gross, tiers, locals, surveyVerification, lengths,
       adoptedGross, adoptedDeductions, denominator, shared, rawShared, ledger, ledgerRaw: decimalSum(commonValues).raw };
   } catch (error) {
-    const diagnostic = error instanceof EvidenceError ? error : new EvidenceError('invalid', PROPERTY_AREA_PATH,
+    const diagnostic = error instanceof EvidenceError ? error : error instanceof RevitAreaPlanError
+      ? new EvidenceError(error.kind, 'gross.revitAreaPlan', error.message) : error instanceof PropertyTierError || error instanceof LocalResidentialError
+      ? new EvidenceError(error.kind, error.field, error.message) : new EvidenceError('invalid', PROPERTY_AREA_PATH,
       error instanceof Error ? error.message : '无法读取或复算测算证据。');
-    return { ...base, modelRevision, status: 'input-incomplete' as const,
+    return { ...contract, modelRevision, status: 'input-incomplete' as const,
       diagnostics: [{ kind: diagnostic.kind, field: diagnostic.field, message: diagnostic.message }] };
   }
 }
@@ -222,32 +360,44 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
 export async function inspectShanghaiPropertyArea(text: TextReader, planText?: string) {
   const binding = await bindShanghaiPropertyArea(text, planText);
   if (binding.status === 'input-incomplete') return binding;
-  const { plan, units } = binding;
-  return { ...base, status: 'ready-for-review' as const, modelRevision: plan.modelRevision,
-    buildingId: plan.building.id, unitCount: units.length, hasReviewSource: hasText(plan.review?.source) };
+  const { plan, units, contract, tiers, locals, surveyVerification } = binding;
+  return { ...contract, status: 'ready-for-review' as const, modelRevision: plan.modelRevision,
+    buildingId: plan.building.id, unitCount: units.length, hasReviewSource: hasText(plan.review?.source),
+    ...(tiers && { tierCount: tiers.pools.length }), ...(locals && { localEqualCount: locals.pools.length }),
+    ...(surveyVerification && { surveyVerification }) };
 }
 
 /** Run the reviewed single-building plan without changing BIMDown evidence. */
 export async function executeShanghaiPropertyArea(text: TextReader, planText?: string, userConfirmed = true) {
   const binding = await bindShanghaiPropertyArea(text, planText, { confirmed: userConfirmed });
   if (binding.status === 'input-incomplete') return binding;
-  const { plan, units, gross, common, deductions, adoptedGross, adoptedDeductions, denominator,
-    shared, rawShared, ledger, ledgerRaw } = binding;
+  const { contract, plan, units, gross, common, deductions, adoptedGross, adoptedDeductions, denominator,
+    shared, rawShared, ledger, ledgerRaw, tiers, locals, surveyVerification, lengths } = binding;
   let distributed = 0n;
   const rows = units.map(({ adopted, raw, ...unit }) => {
     const quota = shared * adopted;
-    const rawShare = Number(quota) / Number(denominator) / 100;
-    const share = halfUp(quota, denominator);
+    const scoped = tiers?.rows.get(unit.id);
+    const local = locals?.rows.get(unit.id);
+    const rawShare = scoped?.rawShare ?? local?.rawShare ?? Number(quota) / Number(denominator) / 100;
+    const share = scoped?.share ?? local?.share ?? halfUp(quota, denominator);
     distributed += share;
     return { ...unit, internalAreaRaw: raw, internalArea: squareMetres(adopted),
       sharedAreaRaw: rawShare, sharedArea: squareMetres(share),
-      totalAreaRaw: squareMetres(adopted) + rawShare, totalArea: squareMetres(adopted + share) };
+      totalAreaRaw: squareMetres(adopted) + rawShare, totalArea: squareMetres(adopted + share),
+      ...(scoped && { allocation: { groupIds: scoped.groupIds, coefficient: scoped.coefficient } }),
+      ...(local && { localAllocation: { groupIds: local.localGroupIds, localRawM2: local.localRawM2, wholeBuildingRawM2: local.wholeRawM2 } }) };
   });
-  return { ...base, status: 'success' as const, modelRevision: plan.modelRevision, plan,
+  return { ...contract, status: 'success' as const, modelRevision: plan.modelRevision, plan,
     units: rows, common, deductions, gross,
+    ...(tiers && { tieredPools: tiers.pools, tieredRawDistributedM2: tiers.rawSum }),
+    ...(locals && { localEqualPools: locals.pools, localEqualRawDistributedM2: locals.rawSum,
+      localEqualTotalM2: locals.localTotalM2, wholeBuildingPool: locals.wholeBuilding }),
+    ...(surveyVerification && { surveyVerification }),
+    ...(lengths && { boundaryLengths: { ruleSource: BOUNDARY_LENGTH_RULE, method: 'xy-coordinate-distance',
+      unit: 'm' as const, incrementM: 0.01, items: lengths } }),
     reconciliation: { adoptedGross: squareMetres(adoptedGross), adoptedDeductions: squareMetres(adoptedDeductions),
       denominator: squareMetres(denominator), rawShared, shared: squareMetres(shared),
       ledgerRaw, ledgerAdopted: squareMetres(ledger),
-      ledgerRoundingDifference: squareMetres(shared - ledger), coefficient: Number(shared) / Number(denominator),
+      ledgerRoundingDifference: squareMetres(shared - ledger), coefficient: tiers || locals ? null : Number(shared) / Number(denominator),
       distributed: squareMetres(distributed), reportRoundingDifference: squareMetres(distributed - shared) } };
 }

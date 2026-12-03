@@ -178,7 +178,7 @@ public class EngineeringExportTests : RevitApiTest
         {
             var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
             {
-                EnabledTables = ["level", "wall", "structure_wall", "curtain_wall", "room_separator", "space",
+                EnabledTables = ["level", "wall", "structure_wall", "curtain_wall", "column", "structure_column", "room_separator", "space",
                     "slab", "structure_slab", "roof", "opening", "door", "window", "railing", "stair"],
                 ExportMesh = false, WriteIdsToModel = false,
             }, output);
@@ -211,12 +211,208 @@ public class EngineeringExportTests : RevitApiTest
                 AssertPlacement(placement.GetProperty("sillParameterM"), window.get_Parameter(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM));
                 AssertPlacement(placement.GetProperty("headParameterM"), window.get_Parameter(BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM));
             }
+            var railings = observations.Where(item => item.GetProperty("object").GetProperty("table").GetString() == "railing")
+                .ToDictionary(item => (Scope: item.GetProperty("object").GetProperty("scope").GetString(),
+                    Id: item.GetProperty("object").GetProperty("id").GetString()));
+            var csvRailings = Directory.EnumerateFiles(output, "railing.csv", SearchOption.AllDirectories)
+                .SelectMany(path => CsvReader.Read(path).Rows.Select(row => (Scope: Path.GetFileName(Path.GetDirectoryName(path)), Id: row["id"])))
+                .ToArray();
+            await Assert.That(csvRailings.Length).IsEqualTo(railings.Count);
+            foreach (var key in csvRailings)
+            {
+                var observation = railings[key];
+                var railing = (Railing)doc.GetElement(observation.GetProperty("revitUniqueId").GetString());
+                var facts = observation.GetProperty("modelFacts");
+                await Assert.That(facts.GetProperty("hostRevitUniqueId").GetString())
+                    .IsEqualTo(railing.HasHost ? doc.GetElement(railing.HostId)?.UniqueId : null);
+                var path = facts.GetProperty("railingPath");
+                await Assert.That(path.GetProperty("status").GetString()).IsEqualTo("unreviewed");
+                if (path.GetProperty("availability").GetString() != "available") continue;
+                var curves = railing.GetPath().Cast<Curve>().ToArray();
+                var segments = path.GetProperty("segments").EnumerateArray().ToArray();
+                await Assert.That(segments.Length).IsEqualTo(curves.Length);
+                for (var i = 0; i < curves.Length; i++)
+                {
+                    var expected = curves[i].Tessellate();
+                    var actual = segments[i].GetProperty("pointsM").EnumerateArray().ToArray();
+                    await Assert.That(actual.Length).IsEqualTo(expected.Count);
+                    for (var j = 0; j < expected.Count; j++)
+                    {
+                        RevitTestHelper.AssertClose(UnitConverter.Length(expected[j].X), actual[j][0].GetDouble());
+                        RevitTestHelper.AssertClose(UnitConverter.Length(expected[j].Y), actual[j][1].GetDouble());
+                        RevitTestHelper.AssertClose(UnitConverter.Length(expected[j].Z), actual[j][2].GetDouble());
+                    }
+                }
+            }
+            await AssertWallSides(doc, output, observations);
+            await AssertColumnFaces(doc, output, observations);
             await Assert.That(root.GetProperty("measurements").GetArrayLength()).IsEqualTo(0);
             await Assert.That(root.GetProperty("applicability").GetArrayLength()).IsEqualTo(0);
         }
         finally
         {
             doc.Close(false);
+        }
+    }
+
+    static async Task AssertWallSides(Document doc, string output, JsonElement[] observations)
+    {
+        var tables = new[] { "wall", "structure_wall", "curtain_wall" };
+        var walls = observations.Where(item => tables.Contains(item.GetProperty("object").GetProperty("table").GetString()))
+            .ToDictionary(item => (Table: item.GetProperty("object").GetProperty("table").GetString(),
+                Scope: item.GetProperty("object").GetProperty("scope").GetString(),
+                Id: item.GetProperty("object").GetProperty("id").GetString()));
+        var csvWalls = tables.SelectMany(table => Directory.EnumerateFiles(output, $"{table}.csv", SearchOption.AllDirectories)
+            .SelectMany(path => CsvReader.Read(path).Rows.Select(row =>
+                (Table: table, Scope: Path.GetFileName(Path.GetDirectoryName(path)), Id: row["id"])))).ToArray();
+        await Assert.That(csvWalls.Length).IsEqualTo(walls.Count);
+        var available = 0;
+        foreach (var key in csvWalls)
+        {
+            var item = walls[key];
+            var wall = (Wall)doc.GetElement(item.GetProperty("revitUniqueId").GetString());
+            var facts = item.GetProperty("modelFacts");
+            await Assert.That(facts.GetProperty("wallTypeRevitUniqueId").GetString()).IsEqualTo(wall.WallType.UniqueId);
+            var sides = facts.GetProperty("wallSides");
+            await Assert.That(sides.GetProperty("status").GetString()).IsEqualTo("unreviewed");
+            await Assert.That(sides.GetProperty("unit").GetString()).IsEqualTo("m");
+            foreach (var (name, layer) in new[] { ("exterior", ShellLayerType.Exterior), ("interior", ShellLayerType.Interior) })
+            {
+                var side = sides.GetProperty(name);
+                var faces = side.GetProperty("faces");
+                var status = side.GetProperty("status").GetString();
+                if (status == "available")
+                {
+                    available++;
+                    await Assert.That(faces.GetArrayLength()).IsEqualTo(HostObjectUtils.GetSideFaces(wall, layer).Count);
+                }
+                else
+                {
+                    await Assert.That(side.GetProperty("diagnostics").GetArrayLength() > 0).IsTrue();
+                }
+                foreach (var face in faces.EnumerateArray())
+                {
+                    foreach (var loop in face.GetProperty("loopsM").EnumerateArray())
+                    {
+                        await Assert.That(loop.GetArrayLength() >= 4).IsTrue();
+                        await Assert.That(loop[0].GetRawText()).IsEqualTo(loop[loop.GetArrayLength() - 1].GetRawText());
+                    }
+                }
+            }
+        }
+        await Assert.That(csvWalls.Length == 0 || available > 0).IsTrue();
+    }
+
+    static async Task AssertColumnFaces(Document doc, string output, JsonElement[] observations)
+    {
+        var tables = new[] { "column", "structure_column" };
+        var columns = observations.Where(item => tables.Contains(item.GetProperty("object").GetProperty("table").GetString()))
+            .ToDictionary(item => (Table: item.GetProperty("object").GetProperty("table").GetString(),
+                Scope: item.GetProperty("object").GetProperty("scope").GetString(),
+                Id: item.GetProperty("object").GetProperty("id").GetString()));
+        var csvColumns = tables.SelectMany(table => Directory.EnumerateFiles(output, $"{table}.csv", SearchOption.AllDirectories)
+            .SelectMany(path => CsvReader.Read(path).Rows.Select(row =>
+                (Table: table, Scope: Path.GetFileName(Path.GetDirectoryName(path)), Id: row["id"])))).ToArray();
+        await Assert.That(csvColumns.Length).IsEqualTo(columns.Count);
+        foreach (var key in csvColumns)
+        {
+            var observation = columns[key];
+            var column = (FamilyInstance)doc.GetElement(observation.GetProperty("revitUniqueId").GetString());
+            var facts = observation.GetProperty("modelFacts");
+            await Assert.That(facts.GetProperty("columnTypeRevitUniqueId").GetString()).IsEqualTo(column.Symbol.UniqueId);
+            var geometryEvidence = facts.GetProperty("horizontalFaces");
+            await Assert.That(geometryEvidence.GetProperty("status").GetString()).IsEqualTo("unreviewed");
+            await Assert.That(geometryEvidence.GetProperty("unit").GetString()).IsEqualTo("m");
+            using var options = new Options { DetailLevel = ViewDetailLevel.Fine };
+            using var geometry = column.get_Geometry(options);
+            var nativeFaces = geometry is null ? [] : GeometryUtils.PositiveVolumeSolids(geometry)
+                .SelectMany(solid => solid.Faces.OfType<PlanarFace>())
+                .Where(face => Math.Abs(face.FaceNormal.X) <= 1e-8 && Math.Abs(face.FaceNormal.Y) <= 1e-8).ToArray();
+            foreach (var (direction, sign) in new[] { ("upward", 1), ("downward", -1) })
+            {
+                var side = geometryEvidence.GetProperty(direction);
+                var faces = side.GetProperty("faces").EnumerateArray().ToArray();
+                var expected = nativeFaces.Where(face => Math.Sign(face.FaceNormal.Z) == sign).ToArray();
+                if (side.GetProperty("status").GetString() != "available")
+                {
+                    await Assert.That(side.GetProperty("diagnostics").GetArrayLength() > 0).IsTrue();
+                    continue;
+                }
+                await Assert.That(faces.Length).IsEqualTo(expected.Length);
+                for (var i = 0; i < faces.Length; i++)
+                {
+                    var face = faces[i];
+                    await Assert.That(face.GetProperty("kind").GetString()).IsEqualTo("horizontal");
+                    RevitTestHelper.AssertClose(UnitConverter.Length(expected[i].Origin.Z), face.GetProperty("horizontalElevationM").GetDouble());
+                    var actualLoops = face.GetProperty("loopsM");
+                    var nativeLoops = expected[i].GetEdgesAsCurveLoops();
+                    await Assert.That(actualLoops.GetArrayLength()).IsEqualTo(nativeLoops.Count);
+                    for (var loopIndex = 0; loopIndex < nativeLoops.Count; loopIndex++)
+                    {
+                        var expectedStart = nativeLoops[loopIndex].First().GetEndPoint(0);
+                        RevitTestHelper.AssertClose(UnitConverter.Length(expectedStart.X), actualLoops[loopIndex][0][0].GetDouble());
+                        RevitTestHelper.AssertClose(UnitConverter.Length(expectedStart.Y), actualLoops[loopIndex][0][1].GetDouble());
+                    }
+                }
+            }
+        }
+    }
+
+    [Test]
+    public async Task Export_RecordsGrossAreaPlanBoundaryAndLevel()
+    {
+        var doc = RevitTestHelper.CreateTempDocument(Application);
+        var directory = Directory.CreateTempSubdirectory("bimdown-area-plan-");
+        try
+        {
+            string areaUid, schemeUid, levelUid;
+            using (var tx = new Transaction(doc, "Create gross area test plan"))
+            {
+                tx.Start();
+                var z = UnitConverter.LengthToFeet(10);
+                var level = Level.Create(doc, z);
+                var scheme = new FilteredElementCollector(doc).OfClass(typeof(AreaScheme)).Cast<AreaScheme>()
+                    .Single(item => item.IsGrossBuildingArea);
+                var plan = ViewPlan.CreateAreaPlan(doc, scheme.Id, level.Id);
+                var sketch = SketchPlane.Create(doc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, new XYZ(0, 0, z)));
+                double Feet(double value) => UnitConverter.LengthToFeet(value);
+                foreach (Curve curve in Rectangle(0, 0, Feet(20), Feet(14), z))
+                    doc.Create.NewAreaBoundaryLine(sketch, curve, plan);
+                foreach (Curve curve in Rectangle(Feet(3), Feet(3), Feet(7), Feet(8), z))
+                    doc.Create.NewAreaBoundaryLine(sketch, curve, plan);
+                doc.Regenerate();
+                areaUid = doc.Create.NewArea(plan, new UV(Feet(1), Feet(1))).UniqueId;
+                schemeUid = scheme.UniqueId;
+                levelUid = level.UniqueId;
+                tx.Commit();
+            }
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level"], ExportMesh = false, WriteIdsToModel = false,
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
+            using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory.FullName, "revit_area_plans.json")));
+            using var metadata = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory.FullName, "project_metadata.json")));
+            var root = evidence.RootElement;
+            await Assert.That(root.GetProperty("modelRevision").GetString())
+                .IsEqualTo(metadata.RootElement.GetProperty("engineering_revision").GetString());
+            var area = root.GetProperty("areas").EnumerateArray().Single();
+            await Assert.That(area.GetProperty("id").GetString()).IsEqualTo(areaUid);
+            await Assert.That(area.GetProperty("levelRevitUniqueId").GetString()).IsEqualTo(levelUid);
+            await Assert.That(area.GetProperty("schemeId").GetString()).IsEqualTo(schemeUid);
+            await Assert.That(area.GetProperty("grossScheme").GetBoolean()).IsTrue();
+            var levelId = area.GetProperty("levelId").GetString();
+            var levels = CsvReader.Read(Path.Combine(directory.FullName, "global", "level.csv")).Rows;
+            await Assert.That(levels.Count(row => row["id"] == levelId)).IsEqualTo(1);
+            RevitTestHelper.AssertClose(260, area.GetProperty("modelAreaM2").GetDouble());
+            await Assert.That(area.GetProperty("ringsM").GetArrayLength()).IsEqualTo(2);
+            await Assert.That(area.GetProperty("boundaryRevitUniqueIds").GetArrayLength()).IsEqualTo(8);
+            await Assert.That(area.GetProperty("diagnostics").GetArrayLength()).IsEqualTo(0);
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
         }
     }
 

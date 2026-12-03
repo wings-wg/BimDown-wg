@@ -1,11 +1,14 @@
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { zipSync, strToU8 } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { executeShanghaiPropertyArea, inspectShanghaiPropertyArea, type ShanghaiPropertyPlan } from './shanghai-property.js';
+import { executeShanghaiPropertyArea, inspectShanghaiDraftSurvey, inspectShanghaiPropertyArea, SHANGHAI_LOCAL_PROFILE, SHANGHAI_TIERED_PROFILE,
+  type ShanghaiPropertyPlan } from './shanghai-property.js';
 import { calculateShanghaiPropertyProject } from './project.js';
+import { calculateAreas } from './index.js';
+import { measurePropertyBoundaryLengths } from './property-boundary-lengths.js';
 
 const dir = fileURLToPath(new URL('../../../sample_data/shanghai-property-example/', import.meta.url));
 const files = () => new Map(['project_metadata.json', 'property_area.json', 'lv-1/property_boundary.geojson']
@@ -14,7 +17,406 @@ const parse = (data: Map<string, string>): ShanghaiPropertyPlan => JSON.parse(da
 const run = (data: Map<string, string>, input?: object, reviewed = true) =>
   executeShanghaiPropertyArea(path => data.get(path), input && JSON.stringify(input), reviewed);
 
+function areaPlanFixture() {
+  const data = files();
+  const input = parse(data);
+  const rect = (x: number, y: number, w: number, h: number) =>
+    [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
+  const area = (levelId: string, modelAreaM2: number, ringsM: number[][][]) => ({
+    levelId, id: 'area', grossScheme: true, schemeId: 'gross-scheme', modelAreaM2, ringsM, sampling: 'linear', diagnostics: [],
+  });
+  const inventory = { version: 1, modelRevision: input.modelRevision, unit: 'm', frame: 'revit-host-internal-xy',
+    source: 'Revit Area.GetBoundarySegments', areas: [
+      area('lv-1', 140, [rect(0, 0, 20, 8), rect(2, 1, 4, 5)]),
+      area('lv-2', 120, [rect(0, 0, 12, 10)]),
+    ],
+  };
+  const selection = { schemeId: 'gross-scheme', areas: inventory.areas.map(({ id, levelId }) => ({ id, levelId })) };
+  input.gross = { id: 'gross', basis: 'building-perimeter', source: '合成自然层及外围复核', revitAreaPlan: selection };
+  data.set('global/level.csv', 'id,elevation\nlv-1,0\nlv-2,3');
+  data.set('revit_area_plans.json', JSON.stringify(inventory));
+  return { data, input, inventory, selection };
+}
+
+function tieredFixture() {
+  const data = files();
+  const plan = parse(data);
+  const source = '合成范围复核';
+  plan.profile = SHANGHAI_TIERED_PROFILE;
+  plan.building.scope = 'whole-single-use-nonresidential-building';
+  plan.gross = { id: 'gross', basis: 'building-perimeter', source, areaM2: 273 };
+  plan.units = [['A', 60], ['B', 40], ['C', 100]].map(([id, value]) => ({
+    id: String(id), ownershipSource: source,
+    parts: [{ id: `unit-${id}`, source, basis: 'unit-wall-centerline', areaM2: Number(value) }],
+  }));
+  plan.common = { source, scope: 'tiered', beneficiaryUnitIds: ['A', 'B', 'C'], parts: [
+    { id: 'p-local', source, basis: 'common-wall-centerline', areaM2: 10 },
+    { id: 'p-floor', source, basis: 'common-wall-centerline', areaM2: 20 },
+    { id: 'p-root', source, basis: 'common-wall-centerline', areaM2: 23 },
+  ], groups: [
+    { id: 'building', tier: 'whole-building', parentId: null, source, beneficiaryUnitIds: ['A', 'B', 'C'], partIds: ['p-root'] },
+    { id: 'inner', tier: 'local', parentId: 'floor', source, beneficiaryUnitIds: ['A'], partIds: ['p-local'] },
+    { id: 'floor', tier: 'within-floor', parentId: 'building', source, beneficiaryUnitIds: ['A', 'B'], partIds: ['p-floor'] },
+  ] };
+  return { data, plan };
+}
+
+function localResidentialFixture() {
+  const data = files();
+  const plan = parse(data);
+  const source = '合成核定';
+  plan.profile = SHANGHAI_LOCAL_PROFILE;
+  plan.building.scope = 'whole-non-suite-residential-building';
+  plan.gross = { id: 'gross', basis: 'building-perimeter', source, areaM2: 122 };
+  plan.units = [['A', 20], ['B', 30], ['C', 50]].map(([id, value]) => ({ id: String(id), ownershipSource: source,
+    parts: [{ id: `unit-${id}`, basis: 'unit-wall-centerline', source, areaM2: Number(value) }] }));
+  plan.deductions = [{ id: 'deduction', kind: 'non-allocatable', basis: 'deduction', source, areaM2: 5 }];
+  plan.common = { scope: 'residential-local-equal', source, beneficiaryUnitIds: ['A', 'B', 'C'],
+    parts: [{ id: 'p-local', basis: 'common-wall-centerline', source, areaM2: 9 },
+      { id: 'p-whole', basis: 'common-wall-centerline', source, areaM2: 8 }],
+    localEqual: { householdBasis: 'one-household-per-unit', householdSource: source, wholeBuildingBasis: 'unit-internal',
+      wholeBuildingSource: source, wholeBuildingPartIds: ['p-whole'],
+      groups: [{ id: 'kitchen', spaceKind: 'kitchen', source, beneficiaryUnitIds: ['A', 'C'], partIds: ['p-local'] }] } };
+  return { data, plan };
+}
+
 describe('Shanghai 2022 reviewed single-building difference method', () => {
+  it('rounds horizontal segments exactly at half-centimetre boundaries in source units', () => {
+    const [[x, y], [right, top]] = [[5_000_000, 6_000_000], [5_000_603, 6_000_804]];
+    const [{ segments }] = measurePropertyBoundaryLengths([[[x, y], [right, top], [right, top],
+      [right + 4, top], [x, y]]], 0.001);
+    expect(segments[0]).toMatchObject({ segment: 1, startXYM: [5000, 6000], endXYM: [5000.603, 6000.804],
+      rawLengthM: 1.005, adoptedLengthM: 1.01, roundingDifferenceM: 0.005, status: 'measured' });
+    expect(segments[1]).toMatchObject({ rawLengthM: 0, status: 'zero-length' });
+    expect(segments[2]).toMatchObject({ rawLengthM: 0.004, adoptedLengthM: 0, roundingDifferenceM: -0.004, status: 'rounds-to-zero' });
+    const [{ segments: inFeet }] = measurePropertyBoundaryLengths([[[0, 0], [1, 0], [0, 1], [0, 0]]], 0.3048);
+    expect(inFeet[0]).toMatchObject({ rawLengthM: 0.3048, adoptedLengthM: 0.3 });
+  });
+
+  it('adds optional scoped boundary details for reviewed parts and Revit gross outlines with holes', async () => {
+    const { data, input } = areaPlanFixture();
+    const baseline = await run(data, input);
+    const boundaryPath = 'lv-1/property_boundary.geojson';
+    const property = JSON.parse(data.get(boundaryPath)!);
+    property.features[1].properties.boundary_approximation = 'revit-curve-tessellation';
+    data.set(boundaryPath, JSON.stringify(property));
+    input.includeBoundaryLengths = true;
+    const result = await run(data, input);
+    expect(result).toMatchObject({ status: 'success', boundaryLengths: { unit: 'm', incrementM: 0.01 } });
+    if (result.status !== 'success' || baseline.status !== 'success') return;
+    expect(result.reconciliation).toEqual(baseline.reconciliation);
+    expect(result.units).toEqual(baseline.units);
+    const details = result.boundaryLengths!.items;
+    expect(details.filter(item => item.field === 'gross')).toMatchObject([
+      { status: 'measured', geometry: { level: 'lv-1', id: 'area', path: 'revit_area_plans.json' }, rings: [
+        { role: 'outer', segments: [{ rawLengthM: 20 }, { rawLengthM: 8 }, { rawLengthM: 20 }, { rawLengthM: 8 }] },
+        { role: 'hole', segments: [{ rawLengthM: 4 }, { rawLengthM: 5 }, { rawLengthM: 4 }, { rawLengthM: 5 }] },
+      ] },
+      { status: 'measured', geometry: { level: 'lv-2', id: 'area' } },
+    ]);
+    expect(details).toEqual(expect.arrayContaining([
+      expect.objectContaining({ partId: 'a-1', status: 'measured' }),
+      expect.objectContaining({ partId: 'a-2', status: 'unavailable', reason: 'tessellated-curve' }),
+      expect.objectContaining({ partId: 'b-1', status: 'unavailable', reason: 'area-only' }),
+    ]));
+    expect(baseline).not.toHaveProperty('boundaryLengths');
+  });
+
+  it('uses the unrounded survey difference and accepts equality without altering allocation or tail', async () => {
+    const data = files();
+    const plan = parse(data);
+    plan.surveyChecks = [100.59, 99.4, 100.60000000000002].map((areaM2, index) => ({
+      id: `survey-${index}`, target: { kind: 'unit-total', id: 'A' }, basis: { areaM2: 100, source: '独立基准面积' },
+      reference: { id: 'first', areaM2: 100, source: '原测成果' },
+      remeasurement: { id: `second-${index}`, areaM2, source: '复测成果' },
+      review: { confirmed: true, source: '确认同范围、同口径及独立性' },
+    }));
+    const read = (path: string) => data.get(path);
+    const result = await run(data, plan);
+    expect(result).toMatchObject({ status: 'success', reconciliation: { shared: 40, reportRoundingDifference: 0 },
+      units: [{ totalArea: 96 }, { totalArea: 144 }],
+      surveyVerification: { status: 'over-limit', checks: [
+        { status: 'within-limit', differenceM2: 0.59, limitM2: 0.6 },
+        { status: 'within-limit', signedDifferenceM2: -0.6, differenceM2: 0.6, limitM2: 0.6 },
+        { status: 'over-limit', differenceM2: 0.60000000000002, limitM2: 0.6 },
+      ] },
+    });
+    const ready = await inspectShanghaiPropertyArea(read, JSON.stringify(plan));
+    expect(ready).toMatchObject({ status: 'ready-for-review', surveyVerification: { status: 'over-limit' } });
+    expect(ready).not.toHaveProperty('units');
+    await expect(inspectShanghaiDraftSurvey(read, { ...plan, units: [] })).resolves.toMatchObject({ status: 'pending' });
+    await expect(inspectShanghaiDraftSurvey(read, { ...plan, modelRevision: 'old' })).rejects.toThrow('导出版本');
+  });
+
+  it('reports a pending quality check when evidence lacks an independent result, basis or confirmation', async () => {
+    const data = files();
+    const plan = parse(data);
+    const source = '合成复测依据';
+    const original = {
+      id: 'survey', target: { kind: 'building-gross' as const, id: plan.building.id },
+      basis: { areaM2: 100, source }, reference: { id: 'primary', areaM2: 100, source },
+      remeasurement: { id: 'second', areaM2: 100.5, source }, review: { confirmed: true, source },
+    };
+    plan.surveyChecks = [
+      { ...original, id: 'wrong-asset', target: { kind: 'building-gross', id: 'other' } },
+      { ...original, id: 'duplicate-artifact', remeasurement: { ...original.reference } },
+      { ...original, id: 'missing-basis', basis: { areaM2: null, source: '' } },
+      { ...original, id: 'unconfirmed', review: { confirmed: false, source } },
+      { ...original, id: 'duplicate-check' }, { ...original, id: 'duplicate-check' },
+    ];
+    expect(await run(data, plan)).toMatchObject({ status: 'success', surveyVerification: { status: 'pending', checks: [],
+      diagnostics: plan.surveyChecks.map(item => ({ id: item.id })) } });
+    delete plan.surveyChecks;
+    expect(await run(data, plan)).not.toHaveProperty('surveyVerification');
+  });
+
+  it('splits a non-suite local room equally for unequal households and measures a separate whole-building pool', async () => {
+    const { data, plan } = localResidentialFixture();
+    expect(await inspectShanghaiPropertyArea(path => data.get(path), JSON.stringify(plan)))
+      .toMatchObject({ status: 'ready-for-review', localEqualCount: 1 });
+    expect(await run(data, plan, false)).toMatchObject({ diagnostics: [{ field: 'review' }] });
+    expect(await run(data, plan)).toMatchObject({
+      status: 'success', tool: 'shanghai-local-equal-allocation@1', localEqualRawDistributedM2: 17,
+      reconciliation: { adoptedGross: 122, adoptedDeductions: 5, shared: 17, distributed: 17, coefficient: null },
+      localEqualPools: [{ spaceKind: 'kitchen', areaM2: 9, householdCount: 2, rawSharePerHouseholdM2: 4.5 }],
+      wholeBuildingPool: { areaM2: 8, denominatorM2: 100, coefficient: 0.08 },
+      units: [
+        { id: 'A', sharedArea: 6.1, localAllocation: { localRawM2: 4.5, wholeBuildingRawM2: 1.6 } },
+        { id: 'B', sharedArea: 2.4, localAllocation: { localRawM2: 0, wholeBuildingRawM2: 2.4 } },
+        { id: 'C', sharedArea: 8.5, localAllocation: { localRawM2: 4.5, wholeBuildingRawM2: 4 } },
+      ],
+    });
+  });
+
+  it('blocks inapplicable household and building evidence, repeated parts, and incomplete coverage', async () => {
+    const { data, plan } = localResidentialFixture();
+    const scope = plan.common.localEqual!;
+    const pool = scope.groups[0];
+    const pending = (kind: string, field: string) => ({ status: 'input-incomplete', diagnostics: [{ kind, field }] });
+    plan.building.scope = 'whole-residential-building';
+    expect(await run(data, plan)).toMatchObject(pending('needs-review', 'building'));
+    plan.building.scope = 'whole-non-suite-residential-building';
+    scope.householdBasis = null;
+    expect(await run(data, plan)).toMatchObject(pending('needs-review', 'common.localEqual'));
+    scope.householdBasis = 'one-household-per-unit';
+    pool.spaceKind = null;
+    expect(await run(data, plan)).toMatchObject(pending('needs-review', 'kitchen'));
+    pool.spaceKind = 'kitchen';
+    for (const ids of [['A'], ['A', 'A'], ['A', 'external'], ['A', 'B', 'C']]) {
+      pool.beneficiaryUnitIds = ids;
+      expect(await run(data, plan)).toMatchObject(pending('conflict', 'kitchen'));
+    }
+    pool.beneficiaryUnitIds = ['A', 'C'];
+    scope.wholeBuildingBasis = null;
+    expect(await run(data, plan)).toMatchObject(pending('needs-review', 'common.localEqual'));
+    scope.wholeBuildingBasis = 'unit-internal';
+    scope.wholeBuildingPartIds = ['p-local', 'p-whole'];
+    expect(await run(data, plan)).toMatchObject(pending('conflict', 'common.localEqual'));
+    scope.wholeBuildingPartIds = [];
+    expect(await run(data, plan)).toMatchObject(pending('conflict', 'common.localEqual'));
+  });
+
+  it('adds exact fractional local shares before rounding each household and reports residue', async () => {
+    const { data, plan } = localResidentialFixture();
+    plan.deductions = [];
+    plan.units = ['A', 'B', 'C', 'D'].map(id => ({ id, ownershipSource: '测试户',
+      parts: [{ id, source: '复核部分', basis: 'unit-wall-centerline', areaM2: 1 }] }));
+    plan.gross = { id: 'gross', basis: 'building-perimeter', source: '测试幢', areaM2: 4.01 };
+    plan.common.beneficiaryUnitIds.push('D');
+    plan.common.parts = [{ id: 'local-1', basis: 'common-wall-centerline', source: '测试局部', areaM2: 0.01 }];
+    const scope = plan.common.localEqual!;
+    scope.wholeBuildingPartIds = [];
+    scope.wholeBuildingBasis = null;
+    scope.groups[0].partIds = ['local-1'];
+    expect(await run(data, plan)).toMatchObject({ status: 'success',
+      reconciliation: { shared: 0.01, distributed: 0.02, reportRoundingDifference: 0.01 },
+      units: [{ sharedArea: 0.01 }, { sharedArea: 0 }, { sharedArea: 0.01 }, { sharedArea: 0 }],
+    });
+    plan.gross.areaM2 = 4.02;
+    plan.common.parts.push({ id: 'local-2', basis: 'common-wall-centerline', source: '测试局部', areaM2: 0.01 });
+    scope.groups.push({ id: 'hall', spaceKind: 'hall', source: '确认共用户', partIds: ['local-2'], beneficiaryUnitIds: ['A', 'B', 'C'] });
+    expect(await run(data, plan)).toMatchObject({ status: 'success',
+      reconciliation: { shared: 0.02, distributed: 0.02, reportRoundingDifference: 0 },
+      units: [{ sharedArea: 0.01 }, { sharedArea: 0 }, { sharedArea: 0.01 }, { sharedArea: 0 }],
+    });
+  });
+
+  it('calculates lower common shares before upper factors and preserves the scoped paths', async () => {
+    const { data, plan } = tieredFixture();
+    const check = await inspectShanghaiPropertyArea(path => data.get(path), JSON.stringify(plan));
+    expect(check).toMatchObject({ status: 'ready-for-review', tierCount: 3 });
+    expect(check).not.toHaveProperty('units');
+    const result = await run(data, plan);
+    expect(result).toMatchObject({ status: 'success', tool: 'shanghai-tiered-allocation@1',
+      reconciliation: { adoptedGross: 273, shared: 53, distributed: 53, reportRoundingDifference: 0, coefficient: null },
+      tieredPools: [
+        { id: 'inner', unitBaseM2: 60, lowerCommonM2: 0, denominatorM2: 60, ownAreaM2: 10 },
+        { id: 'floor', unitBaseM2: 100, lowerCommonM2: 10, denominatorM2: 110, ownAreaM2: 20 },
+        { id: 'building', unitBaseM2: 200, lowerCommonM2: 30, denominatorM2: 230, ownAreaM2: 23 },
+      ],
+      units: [
+        { id: 'A', sharedArea: 31, totalArea: 91, allocation: { groupIds: ['inner', 'floor', 'building'] } },
+        { id: 'B', sharedArea: 12, totalArea: 52, allocation: { groupIds: ['floor', 'building'] } },
+        { id: 'C', sharedArea: 10, totalArea: 110, allocation: { groupIds: ['building'] } },
+      ],
+    });
+    if (result.status !== 'success') return;
+    expect(result.tieredRawDistributedM2).toBeCloseTo(53, 10);
+    const running = new Map([['A', 60], ['B', 40], ['C', 100]]);
+    for (const pool of result.tieredPools!) {
+      const recipients = pool.beneficiaryUnitIds.map(id => ({ id }));
+      const comparison = calculateAreas({
+        version: 1, confirmed: true, ruleSource: '合成分摊对照',
+        nodes: [{ id: pool.id, building: 'B', type: 'pool' },
+          ...recipients.map(({ id }) => ({ id, building: 'B', type: 'unit' as const }))],
+        parts: [{ id: 'shared', owner: pool.id, area: pool.ownAreaM2, kind: 'common', factor: 1, source: '合成面积' },
+          ...recipients.map(({ id }) => ({ id, owner: id, area: running.get(id)!, kind: 'usable' as const,
+            factor: 1 as const, source: '上一步基数' }))],
+        groups: [{ id: 'g', pool: pool.id, recipients, method: 'area', source: '合成比例' }],
+      });
+      expect(comparison.allocations.reduce((sum, part) => sum + part.basis, 0)).toBeCloseTo(pool.denominatorM2, 10);
+      for (const unit of comparison.units) running.set(unit.id, unit.totalArea);
+    }
+    for (const unit of result.units) expect(unit.totalAreaRaw).toBeCloseTo(running.get(unit.id)!, 10);
+  });
+
+  it('blocks unreviewed, cyclic, overlapping or incomplete tier evidence and residential relabelling', async () => {
+    const { data, plan } = tieredFixture();
+    const [root, local, floor] = plan.common.groups!;
+    const pending = (kind: string, field: string) => ({ status: 'input-incomplete', diagnostics: [{ kind, field }] });
+    plan.building.scope = 'whole-residential-building';
+    expect(await run(data, plan)).toMatchObject(pending('needs-review', 'building'));
+    plan.building.scope = 'whole-single-use-nonresidential-building';
+    local.tier = null;
+    expect(await run(data, plan)).toMatchObject(pending('needs-review', 'inner'));
+    local.tier = 'local';
+    floor.parentId = 'inner';
+    expect(await run(data, plan)).toMatchObject(pending('conflict', 'floor'));
+    floor.parentId = root.id;
+    local.parentId = root.id;
+    expect(await run(data, plan)).toMatchObject(pending('conflict', 'floor'));
+    local.parentId = floor.id;
+    floor.beneficiaryUnitIds = ['B'];
+    expect(await run(data, plan)).toMatchObject(pending('conflict', 'inner'));
+    floor.beneficiaryUnitIds = ['A', 'B'];
+    root.partIds.push(local.partIds[0]);
+    expect(await run(data, plan)).toMatchObject(pending('conflict', 'inner'));
+    root.partIds = [];
+    expect(await run(data, plan)).toMatchObject(pending('conflict', 'common.groups'));
+  });
+
+  it('holds group rounding conflicts and reports per-unit rounding residue separately', async () => {
+    const { data, plan } = tieredFixture();
+    const unitParts = plan.units.flatMap(unit => unit.parts);
+    for (const part of unitParts) part.areaM2 = 1;
+    plan.deductions = [];
+    plan.gross = { id: 'gross', basis: 'building-perimeter', source: '测试幢', areaM2: 3.01 };
+    plan.common.parts.forEach(part => { part.areaM2 = part.id === 'p-root' ? 0.01 : 0; });
+    expect(await run(data, plan)).toMatchObject({ status: 'success',
+      reconciliation: { shared: 0.01, distributed: 0, reportRoundingDifference: -0.01 } });
+    plan.common.parts[0].areaM2 = 0.005;
+    plan.common.parts[1].areaM2 = 0.005;
+    plan.common.parts[2].areaM2 = 0;
+    expect(await run(data, plan)).toMatchObject({ status: 'input-incomplete',
+      diagnostics: [{ field: 'common.groups', message: expect.stringContaining('取位') }] });
+  });
+
+  it('remeasures embedded metric room outlines and rejects duplicate scope even in millimetre projects', async () => {
+    const { data, input } = areaPlanFixture();
+    const metadata = JSON.parse(data.get('project_metadata.json')!);
+    data.set('project_metadata.json', JSON.stringify({ ...metadata, units: 'mm' }));
+    data.delete('lv-1/property_boundary.geojson');
+    input.frame = 'bimdown-project-xy';
+    input.includeBoundaryLengths = true;
+    const source = { path: 'space.geojson', snapshot: 'snapshot', boundaryReview: '中心线复核', useReview: '套内复核' };
+    const outline = (width: number) => ({ type: 'Polygon' as const,
+      coordinates: [[[0, 0], [width, 0], [width, 10], [0, 10], [0, 0]]] as [number, number][][] });
+    for (const [index, width] of [8, 12].entries()) input.units[index].parts = [{
+      id: `room-${index}`, basis: 'unit-wall-centerline', source: source.useReview,
+      reviewedBoundary: { level: `lv-${index + 1}`, id: 'room', unit: 'm', frame: input.frame, source, outline: outline(width) },
+    }];
+    const expected = { status: 'success', units: [{ totalArea: 96 }, { totalArea: 144 }] };
+    expect(await run(data, input)).toMatchObject({ ...expected, boundaryLengths: { items: expect.arrayContaining([
+      expect.objectContaining({ partId: 'room-0', status: 'measured',
+        geometry: { path: 'property_area.json#reviewedBoundary', level: 'lv-1', id: 'room', frame: input.frame },
+        rings: expect.arrayContaining([expect.objectContaining({ segments: expect.arrayContaining([
+          expect.objectContaining({ segment: 1, rawLengthM: 8, adoptedLengthM: 8 }),
+        ]) })]),
+      }),
+    ]) } });
+    data.set('property_area.json', JSON.stringify(input));
+    const scratch = mkdtempSync(join(tmpdir(), 'bimdown-linked-ledger-'));
+    try {
+      const archive = join(scratch, 'project.bimdown');
+      writeFileSync(archive, zipSync(Object.fromEntries([...data].map(([key, value]) => [key, strToU8(value)]))));
+      expect(await calculateShanghaiPropertyProject(archive)).toMatchObject(expected);
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+    const boundary = input.units[1].parts[0].reviewedBoundary!;
+    boundary.level = 'lv-1';
+    expect(await run(data, input)).toMatchObject({ status: 'input-incomplete', diagnostics: [{ kind: 'conflict', field: 'room-1' }] });
+    boundary.level = 'lv-2';
+    data.set('global/level.csv', 'id,elevation\nlv-1,0\nlv-2,0');
+    expect(await run(data, input)).toMatchObject({ status: 'input-incomplete',
+      diagnostics: [{ kind: 'conflict', message: expect.stringContaining('同标高') }] });
+  });
+
+  it('recomputes a reviewed two-level Revit gross inventory with a hole and allocates in directory and archive', async () => {
+    const { data, input } = areaPlanFixture();
+    const report = await run(data, input);
+    expect(report).toMatchObject({ status: 'success', reconciliation: { adoptedGross: 260, shared: 40 },
+      gross: { rawArea: 260, areaPlan: { path: 'revit_area_plans.json', schemeId: 'gross-scheme',
+        parts: [{ levelId: 'lv-1', rawArea: 140, modelAreaM2: 140 }, { levelId: 'lv-2', rawArea: 120, modelAreaM2: 120 }] } },
+      units: [{ totalArea: 96 }, { totalArea: 144 }] });
+    expect(await run(data, input, false)).toMatchObject({ diagnostics: [{ field: 'review' }] });
+    data.set('property_area.json', JSON.stringify(input));
+    const scratch = mkdtempSync(join(tmpdir(), 'bimdown-area-plan-'));
+    try {
+      const directory = join(scratch, 'model');
+      for (const [name, contents] of data) {
+        const target = join(directory, name);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, contents, 'utf8');
+      }
+      expect(await calculateShanghaiPropertyProject(directory)).toEqual(report);
+      const path = join(scratch, 'project.bimdown');
+      writeFileSync(path, zipSync(Object.fromEntries([...data].map(([key, value]) => [key, strToU8(value)]))));
+      expect(await calculateShanghaiPropertyProject(path)).toEqual(report);
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  });
+
+  it('blocks duplicate, stale, overlapping, wrong-scheme and inconsistent Revit gross evidence', async () => {
+    const { data, input, inventory, selection } = areaPlanFixture();
+    const check = async (kind: string) => expect(await run(data, input)).toMatchObject({
+      status: 'input-incomplete', diagnostics: [{ field: 'gross.revitAreaPlan', kind }],
+    });
+    selection.areas.push(selection.areas[0]);
+    await check('conflict');
+    selection.areas.pop();
+    data.set('global/level.csv', 'id,elevation\nlv-1,0\nlv-2,0');
+    await check('conflict');
+    data.set('global/level.csv', 'id,elevation\nlv-1,0\nlv-2,3');
+    data.set('revit_area_plans.json', JSON.stringify({ ...inventory, modelRevision: 'older' }));
+    await check('conflict');
+    const republish = () => data.set('revit_area_plans.json', JSON.stringify(inventory));
+    inventory.areas[0].grossScheme = false;
+    republish();
+    await check('conflict');
+    inventory.areas[0].grossScheme = true;
+    inventory.areas[0].modelAreaM2 = 141;
+    republish();
+    await check('conflict');
+    inventory.areas[0].modelAreaM2 = 140;
+    inventory.areas[0].sampling = 'revit-curve-tessellation';
+    republish();
+    await check('needs-review');
+    inventory.areas[0].sampling = 'linear';
+    const overlap = { ...inventory.areas[0], id: 'overlap' };
+    inventory.areas.push(overlap);
+    selection.areas.push({ levelId: overlap.levelId, id: overlap.id });
+    republish();
+    await check('conflict');
+  });
+
   it('deducts the independent space, includes balcony eligible area and preserves directory and ZIP results', async () => {
     const data = files();
     const directory = await calculateShanghaiPropertyProject(dir);

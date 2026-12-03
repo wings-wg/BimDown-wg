@@ -1,13 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDataSource, useEditorState } from 'bimdown-editor';
-import { executeShanghaiPropertyArea, inspectShanghaiPropertyArea, PROPERTY_AREA_PATH, SHANGHAI_PROFILE } from './core/shanghai-property.js';
+import { executeShanghaiPropertyArea, inspectShanghaiDraftSurvey, inspectShanghaiPropertyArea, PROPERTY_AREA_PATH, SHANGHAI_PROFILE,
+  SHANGHAI_TIERED_PROFILE, SHANGHAI_LOCAL_PROFILE, type ShanghaiPropertyPlan } from './core/shanghai-property.js';
+import { PROPERTY_TIERS, type PropertyTierGroup } from './core/tiered-property-allocation.js';
 import { inspectPropertyModelEvidence, type PropertyModelEvidence } from './core/property-model-evidence.js';
 import type { WorkspaceCommandRequest } from './editor-commands.js';
 import { PropertyBoundaryReview } from './PropertyBoundaryReview.tsx';
 import { PropertyBuildingLedger } from './PropertyBuildingLedger.tsx';
+import { RevitAreaPlanReview } from './RevitAreaPlanReview.tsx';
+import { PropertyLocalReview, localSpaceLabels } from './PropertyLocalReview.tsx';
+import { PropertySurveyResult, PropertySurveyReview } from './PropertySurveyReview.tsx';
+import { measureRevitGrossAreas, REVIT_AREA_PLANS_PATH, type RevitGrossAreaSelection } from './core/revit-area-plans.js';
 
 type Result = Awaited<ReturnType<typeof executeShanghaiPropertyArea>>;
 type Readiness = Awaited<ReturnType<typeof inspectShanghaiPropertyArea>>;
+type BoundaryLengths = NonNullable<Extract<Result, { status: 'success' }>['boundaryLengths']>;
+const tierLabels = { local: '局部', 'within-floor': '层内', 'partial-floors': '部分层',
+  'function-zone': '功能区', 'between-zones': '功能区间', 'whole-building': '全幢' };
 const area = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const openingLabels: Record<PropertyModelEvidence['levels'][number]['openings'][number]['status'], string> = {
   'hosted-cut': '按宿主投影扣除',
@@ -23,9 +32,19 @@ const diagnosticLabels: Record<string, string> = {
   ...openingLabels,
   'missing-model-revision': '缺工程导出版本',
   'engineering-revision-mismatch': '工程观测与导出版本不匹配',
+  'unscoped-railing': '护栏缺少楼层绑定',
+  'duplicate-railing-observation': '护栏路径观测重复',
+  'invalid-railing-observation': '护栏路径观测格式或单位无效',
+  'missing-railing-observation': '缺少本版本护栏路径观测',
   'invalid-engineering-evidence': '工程观测文件无效',
   'duplicate-surface-observation': '同一构件的实体面观测重复',
   'invalid-physical-surfaces': '实体面坐标、标高或来源无效',
+  'missing-wall-sides': '该表存在缺少本版本实体侧面观测的墙',
+  'duplicate-wall-side-observation': '同一墙的实体侧面观测重复',
+  'invalid-wall-sides': '墙实体侧面坐标、标高或来源无效',
+  'missing-column-faces': '该表存在缺少本版本水平实体面观测的柱',
+  'duplicate-column-face-observation': '同一柱的水平实体面观测重复',
+  'invalid-column-faces': '柱水平实体面的坐标、朝向、标高或来源无效',
   'missing-id': '缺对象编号',
   'duplicate-id': '文件内对象编号重复',
   'invalid-feature-collection': '轮廓文件无效',
@@ -56,7 +75,7 @@ const roomIssueLabels: Record<string, string> = {
   'overlapping-room-outlines': '与其他房间存在正面积重叠',
   'room-overlap-check-failed': '无法完成房间轮廓重叠校核',
 };
-const candidateInput = /^(global\/level\.csv|engineering_evidence\.json|[^/]+\/(slab|structure_slab|roof|opening|space|wall|structure_wall|curtain_wall|room_separator)\.(csv|geojson))$/;
+const candidateInput = /^(global\/level\.csv|engineering_evidence\.json|[^/]+\/(slab|structure_slab|roof|opening|space|wall|structure_wall|curtain_wall|column|structure_column|room_separator)\.(csv|geojson))$/;
 const displayArea = (value: number | null) => value === null ? '待补' : area.format(value);
 function download(name: string, value: string) {
   const url = URL.createObjectURL(new Blob([value], { type: 'application/json' }));
@@ -69,28 +88,80 @@ function download(name: string, value: string) {
 
 type Locate = (level: string, id?: string) => void;
 type PhysicalSurfaces = NonNullable<PropertyModelEvidence['levels'][number]['surfaces'][number]['physicalSurfaces']>;
+type WallSideCandidates = PropertyModelEvidence['globalWallSides'];
 const elevation = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 });
+const faceLabels = { horizontal: '水平面', vertical: '垂直面', inclined: '倾斜面', nonplanar: '非平面' };
+
+function SurfaceSideView({ label, side }: { label: string; side: PhysicalSurfaces['top'] }) {
+  return <div>
+    <strong>{label} · {side.faces.length} 个面</strong>
+    {side.status === 'unavailable' ? ' · 未取得几何' : side.status === 'partial' ? ' · 提取不完整' : ''}
+    <ul>{side.faces.map((face, i) => <li key={i}>
+      {face.kind === 'horizontal' ? `水平面标高 ${elevation.format(face.horizontalElevationM!)} m`
+        : `${faceLabels[face.kind]}边界标高 ${elevation.format(face.minBoundaryZM)} 至 ${elevation.format(face.maxBoundaryZM)} m`}
+      {' · '}{face.boundaryLoopCount} 个边界环
+    </li>)}</ul>
+    {side.diagnostics.map((diagnostic, i) => <p key={i}><small>{diagnostic}</small></p>)}
+  </div>;
+}
 
 function PhysicalSurfaceView({ surfaces }: { surfaces: PhysicalSurfaces }) {
   return <details>
     <summary>Revit 实体顶底面（待复核）</summary>
     <p>标高以 Revit 宿主内部坐标为基准。斜面和曲面只显示已导出边界点的高程范围。</p>
-    {([['顶面', surfaces.top], ['底面', surfaces.bottom]] as const).map(([label, side]) => <div key={label}>
-      <strong>{label} · {side.faces.length} 个面</strong>
-      {side.status === 'unavailable' ? ' · 未取得几何' : side.status === 'partial' ? ' · 提取不完整' : ''}
-      <ul>{side.faces.map((face, i) => <li key={i}>
-        {face.kind === 'horizontal' ? `水平面标高 ${elevation.format(face.horizontalElevationM!)} m`
-          : `${face.kind === 'inclined' ? '倾斜面' : '非平面'}边界标高 ${elevation.format(face.minBoundaryZM)} 至 ${elevation.format(face.maxBoundaryZM)} m`}
-        {' · '}{face.boundaryLoopCount} 个边界环
-      </li>)}</ul>
-      {side.diagnostics.map((diagnostic, i) => <p key={i}><small>{diagnostic}</small></p>)}
-    </div>)}
+    <SurfaceSideView label="顶面" side={surfaces.top} />
+    <SurfaceSideView label="底面" side={surfaces.bottom} />
     <small>{surfaces.path} · {surfaces.source}</small>
   </details>;
 }
 
-function ModelEvidenceView({ evidence, locate, currentLevel, active, configText }: {
+function WallSidesView({ walls, objectLink }: {
+  walls: WallSideCandidates; objectLink?: (id: string, label: string) => React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!walls.length) return null;
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{objectLink ? '本层墙体' : '全局墙体（无楼层绑定）'}实体侧面候选（{walls.length}）</summary>
+    {open && <>
+      <p>内外侧按 Revit 墙体定义，标高以宿主内部坐标为基准。建筑外围和产权边界待复核。</p>
+      <ul>{walls.map(({ table, id, observation }) => <li key={`${table}/${id}`}>
+        <details>
+          <summary>{table} · {id} · 外侧 {observation.exterior.faces.length} 面 · 内侧 {observation.interior.faces.length} 面</summary>
+          {objectLink?.(id, '定位墙体')}
+          <SurfaceSideView label="墙体外侧" side={observation.exterior} />
+          <SurfaceSideView label="墙体内侧" side={observation.interior} />
+          <small>{[observation.wallKind, observation.wallFunction, observation.path, observation.source].filter(Boolean).join(' · ')}</small>
+        </details>
+      </li>)}</ul>
+    </>}
+  </details>;
+}
+
+function ColumnFacesView({ columns, objectLink }: {
+  columns: PropertyModelEvidence['globalColumnFaces']; objectLink?: (id: string, label: string) => React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!columns.length) return null;
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{objectLink ? '本层柱' : '全局柱（无楼层绑定）'}水平实体面候选（{columns.length}）</summary>
+    {open && <>
+      <p>每个面保留自己的标高和边界环。测算标高处的柱截面需另行复核。</p>
+      <ul>{columns.map(({ table, id, observation }) => <li key={`${table}/${id}`}>
+        <details>
+          <summary>{table} · {id} · 朝上 {observation.upward.faces.length} 面 · 朝下 {observation.downward.faces.length} 面</summary>
+          {objectLink?.(id, '定位柱')}
+          <SurfaceSideView label="朝上水平面" side={observation.upward} />
+          <SurfaceSideView label="朝下水平面" side={observation.downward} />
+          <small>{observation.path} · {observation.source}</small>
+        </details>
+      </li>)}</ul>
+    </>}
+  </details>;
+}
+
+function ModelEvidenceView({ evidence, locate, currentLevel, active, configText, draftText, onDraft }: {
   evidence: PropertyModelEvidence; locate: Locate; currentLevel: string; active: boolean; configText: string;
+  draftText: string; onDraft: (value: string) => void;
 }) {
   const [levelId, selectLevel] = useState(currentLevel);
   const [reviewRevision, setReviewRevision] = useState(0);
@@ -98,7 +169,9 @@ function ModelEvidenceView({ evidence, locate, currentLevel, active, configText 
   const issues = [...evidence.diagnostics, ...level.diagnostics];
   const floorsWithRooms = evidence.levels.filter(item => item.rooms.rowCount > 0).length;
   const floorsWithOutlines = evidence.levels.filter(item => item.rooms.outlineIds.length + item.rooms.derivedOutlineIds.length > 0).length;
-  const ids = [...level.surfaces.map(item => item.id), ...level.openings.map(item => item.ref.id), ...level.rooms.items.map(item => item.id)];
+  const ids = [...level.surfaces.map(item => item.id), ...level.openings.map(item => item.ref.id),
+    ...level.rooms.items.map(item => item.id), ...level.railings.map(item => item.id),
+    ...level.wallSides.map(item => item.id), ...level.columnFaces.map(item => item.id)];
   const objectLink = (id: string, label: string) => ids.indexOf(id) === ids.lastIndexOf(id)
     ? <button type="button" onClick={() => locate(level.id, id)}>{label}</button>
     : <strong>{label}</strong>;
@@ -119,6 +192,7 @@ function ModelEvidenceView({ evidence, locate, currentLevel, active, configText 
     <PropertyBoundaryReview key={level.id} evidence={evidence} level={level} configText={configText}
       active={active} locate={locate} download={download} onSaved={() => setReviewRevision(value => value + 1)} />
     <PropertyBuildingLedger evidence={evidence} configText={configText} revision={reviewRevision} download={download}
+      draftText={draftText} onDraft={onDraft}
       locate={(id, room) => { selectLevel(id); locate(id, room); }} />
     {!level.rooms.rowCount && <p>可从 Revit 补导房间及轮廓，或在网页自动创建房间。</p>}
     {!!level.rooms.items.length && <details><summary>逐间查看面积与边界（{level.rooms.rowCount}）</summary>
@@ -139,6 +213,23 @@ function ModelEvidenceView({ evidence, locate, currentLevel, active, configText 
         {item.physicalSurfaces && <PhysicalSurfaceView surfaces={item.physicalSurfaces} />}
       </li>)}
     </ul></details>}
+    <WallSidesView key={`walls/${level.id}`} walls={level.wallSides} objectLink={objectLink} />
+    <WallSidesView walls={evidence.globalWallSides} />
+    <ColumnFacesView key={`columns/${level.id}`} columns={level.columnFaces} objectLink={objectLink} />
+    <ColumnFacesView columns={evidence.globalColumnFaces} />
+    {!!level.railings.length && <details><summary>护栏路径候选（{level.railings.length}）</summary>
+      <p>路径供定位。护栏用途、边侧及覆盖范围待复核。</p><ul>
+        {level.railings.map(item => <li key={item.id}>
+          {objectLink(item.id, item.id)}{' '}
+          {item.observation ? <>
+            {item.observation.availability === 'unavailable' ? '路径缺失' : `${item.observation.segmentCount} 段路径`}
+            {item.observation.availability === 'partial' && ' · 提取不完整'}
+            {item.observation.tessellatedSegments > 0 && ` · ${item.observation.tessellatedSegments} 段离散采样`}
+            {item.observation.hostClass && ` · 宿主 ${item.observation.hostClass}`}
+            {' '}<small>{item.observation.path}</small>
+          </> : '缺少有效的 Revit 路径观测'}
+        </li>)}
+      </ul></details>}
     {!!level.openings.length && <details><summary>洞口来源（{level.openings.length}）</summary><ul>
       {level.openings.map(item => <li key={item.ref.id}>
         {objectLink(item.ref.id, item.ref.id)}{' '}
@@ -154,6 +245,73 @@ function ModelEvidenceView({ evidence, locate, currentLevel, active, configText 
   </section>;
 }
 
+function PropertyTierReview({ plan, busy, onDraft }: {
+  plan: ShanghaiPropertyPlan; busy: boolean; onDraft: (text: string) => void;
+}) {
+  const groups = plan.common?.groups;
+  if (!Array.isArray(groups) || !groups.length)
+    return <p>从整幢台账带入共用分项，或在专项证据中填写分级范围。</p>;
+  if (groups.some(group => !group || !Array.isArray(group.beneficiaryUnitIds) || !Array.isArray(group.partIds))) return null;
+  const update = (id: string, patch: Partial<PropertyTierGroup>) =>
+    onDraft(JSON.stringify({ ...plan, review: { ...plan.review, confirmed: false },
+      common: { ...plan.common, groups: groups.map(group => group.id === id ? { ...group, ...patch } : group) },
+    }, null, 2));
+  return <details>
+    <summary>复核共有分级（{groups.length} 个范围）</summary>
+    {groups.map(group => {
+      const rank = PROPERTY_TIERS.findIndex(tier => tier === group.tier);
+      const parents = groups.filter(parent => parent !== group && rank >= 0 &&
+        PROPERTY_TIERS.findIndex(tier => tier === parent.tier) > rank &&
+        group.beneficiaryUnitIds.every(id => parent.beneficiaryUnitIds.includes(id)));
+      return <fieldset key={group.id} disabled={busy}>
+        <legend>{group.tier === 'whole-building' ? '全幢' : group.id}</legend>
+        <p>受益单元 {group.beneficiaryUnitIds.join('、')} · {group.partIds.length} 个分项</p>
+        {group.tier !== 'whole-building' && <>
+          <label>分摊级别<select value={group.tier ?? ''} onChange={event =>
+            update(group.id, { tier: PROPERTY_TIERS.find(tier => tier === event.target.value) ?? null, parentId: null })}>
+            <option value="">选择级别</option>
+            {PROPERTY_TIERS.filter(tier => tier !== 'whole-building').map(tier =>
+              <option key={tier} value={tier}>{tierLabels[tier]}</option>)}
+          </select></label>
+          <label>上级共有范围<select value={group.parentId ?? ''} onChange={event => update(group.id, { parentId: event.target.value || null })}>
+            <option value="">选择上级</option>
+            {parents.map(parent => <option key={parent.id} value={parent.id}>{parent.id}</option>)}
+          </select></label>
+        </>}
+        <label>分级和受益范围依据<input value={group.source ?? ''} onChange={event => update(group.id, { source: event.target.value })} /></label>
+      </fieldset>;
+    })}
+  </details>;
+}
+
+function PropertyBoundaryLengthsView({ lengths }: { lengths: BoundaryLengths }) {
+  const [selection, setSelection] = useState<number>();
+  const index = selection ?? Math.max(0, lengths.items.findIndex(item => item.status === 'measured'));
+  const part = lengths.items[index];
+  const measured = lengths.items.filter(item => item.status === 'measured').length;
+  if (!part) return null;
+  return <details>
+    <summary>水平边长取位（{measured} 个轮廓 · {lengths.items.length - measured} 项待核）</summary>
+    <p>逐段按坐标复算并取至 0.01 m。闭合轮廓仍用于面积计算。{lengths.ruleSource}</p>
+    <label>查看分项<select value={index} onChange={event => setSelection(Number(event.target.value))}>
+      {lengths.items.map((item, i) => <option value={i} key={i}>{item.partId}
+        {item.geometry && ` · ${item.geometry.level}/${item.geometry.id}`}</option>)}
+    </select></label>
+    <p>{part.source}{part.geometry && ` · ${part.geometry.path} · ${part.geometry.frame}`}</p>
+    {part.status === 'unavailable' ? <p>{part.reason === 'area-only' ? '该分项只有核定面积，缺少边长轮廓。'
+      : '该轮廓为曲线离散结果，需复核原边长。'}</p> : <table>
+      <thead><tr><th>边界段</th><th>原长（m）</th><th>取位值（m）</th><th>取位差（m）</th></tr></thead>
+      <tbody>{part.rings.flatMap(ring => ring.segments.map(segment => <tr key={`${ring.ring}/${segment.segment}`}>
+        <th>{ring.role === 'outer' ? '外环' : '洞口'} {ring.ring} · 第 {segment.segment} 段</th>
+        <td>{Number(segment.rawLengthM.toPrecision(12))}</td>
+        <td>{area.format(segment.adoptedLengthM)}
+          {segment.status === 'zero-length' ? ' · 重复顶点' : segment.status === 'rounds-to-zero' ? ' · 取位为零' : ''}</td>
+        <td>{Number(segment.roundingDifferenceM.toPrecision(10))}</td>
+      </tr>))}</tbody>
+    </table>}
+  </details>;
+}
+
 export function ShanghaiPropertyArea({ locate, outlineRevision, command, configText, active }: {
   locate: Locate; outlineRevision: number; command?: WorkspaceCommandRequest; configText: string; active: boolean;
 }) {
@@ -161,10 +319,18 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
   const { currentLevel, lastMutation, floorWrites } = useEditorState();
   const [expanded, setExpanded] = useState(false);
   const [draft, setDraft] = useState('');
+  const parsedDraft = useMemo(() => {
+    try {
+      return JSON.parse(draft) as ShanghaiPropertyPlan | null;
+    } catch { return undefined; }
+  }, [draft]);
+  const tieredDraft = parsedDraft?.profile === SHANGHAI_TIERED_PROFILE ? parsedDraft : undefined;
+  const localDraft = parsedDraft?.profile === SHANGHAI_LOCAL_PROFILE ? parsedDraft : undefined;
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<Result>();
   const [readiness, setReadiness] = useState<Readiness>();
+  const [surveyPreview, setSurveyPreview] = useState<Awaited<ReturnType<typeof inspectShanghaiDraftSurvey>>>();
   const [modelEvidence, setModelEvidence] = useState<PropertyModelEvidence>();
   const [error, setError] = useState('');
   const generation = useRef(0);
@@ -173,7 +339,7 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
 
   useEffect(() => {
     const keys = [...(lastMutation?.keys ?? []), ...(floorWrites?.writes.at(-1)?.keys ?? [])];
-    if (!keys.some(key => /\/(space|wall|structure_wall|curtain_wall|room_separator|opening|slab|structure_slab|roof)$/.test(key))) return;
+    if (!keys.some(key => /\/(space|wall|structure_wall|curtain_wall|column|structure_column|room_separator|opening|slab|structure_slab|roof|railing)$/.test(key))) return;
     generation.current++;
     setModelEvidence(undefined);
     setBusy(false);
@@ -191,18 +357,21 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
     setReviewed(false);
     setReport(undefined);
     setReadiness(undefined);
+    setSurveyPreview(undefined);
     setModelEvidence(undefined);
     setError('');
     setBusy(false);
     const stopWatching = ds.watchChanges(path => {
-      const reportChanged = path === 'project_metadata.json' || path === PROPERTY_AREA_PATH || path.endsWith('/property_boundary.geojson');
-      const modelChanged = path === 'project_metadata.json' || candidateInput.test(path);
+      const reportChanged = path === 'project_metadata.json' || path === PROPERTY_AREA_PATH || path === REVIT_AREA_PLANS_PATH ||
+        path === 'global/level.csv' || path.endsWith('/property_boundary.geojson');
+      const modelChanged = path === 'project_metadata.json' || path === REVIT_AREA_PLANS_PATH || candidateInput.test(path);
       if (!reportChanged && !modelChanged) return;
       generation.current++;
       if (reportChanged) {
         setReviewed(false);
         setReport(undefined);
         setReadiness(undefined);
+        setSurveyPreview(undefined);
       }
       if (modelChanged) setModelEvidence(undefined);
       setBusy(false);
@@ -215,6 +384,7 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
     setReviewed(false);
     setReport(undefined);
     setReadiness(undefined);
+    setSurveyPreview(undefined);
     setError('');
   }
 
@@ -238,6 +408,26 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
     });
   }
 
+  function useRevitAreas(selection: RevitGrossAreaSelection, reviewSource: string) {
+    return run(async current => {
+      const [text, inventory, levels] = await Promise.all([
+        draft.trim() || read(PROPERTY_AREA_PATH), read(REVIT_AREA_PLANS_PATH), read('global/level.csv'),
+      ]);
+      if (!current()) return;
+      if (!text?.trim()) throw new Error('请先新建证据草稿或读取已复核的专项证据。');
+      const plan = JSON.parse(text) as ShanghaiPropertyPlan | null;
+      if (plan?.version !== 1 || ![SHANGHAI_PROFILE, SHANGHAI_TIERED_PROFILE, SHANGHAI_LOCAL_PROFILE].includes(plan.profile) ||
+          plan.modelRevision !== modelEvidence?.modelRevision)
+        throw new Error('专项草稿须匹配当前模型版本和单幢房产面积方案。');
+      measureRevitGrossAreas(inventory, plan.modelRevision, levels, selection);
+      edit(JSON.stringify({ ...plan, review: { ...plan.review, confirmed: false },
+        gross: { id: plan.gross?.id || 'gross', basis: 'building-perimeter', source: reviewSource, revitAreaPlan: selection },
+        ...(Array.isArray(plan.surveyChecks) && { surveyChecks: plan.surveyChecks.map(check =>
+          check?.target?.kind === 'building-gross' && check.review ? { ...check, review: { ...check.review, confirmed: false } } : check) }),
+      }, null, 2));
+    });
+  }
+
   function checkConditions() {
     return run(async current => {
       setReport(undefined);
@@ -247,6 +437,27 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
       if (!draft.trim() && text?.trim()) edit(text);
       const result = await inspectShanghaiPropertyArea(read, text ?? '');
       if (current()) setReadiness(result);
+    });
+  }
+
+  function newDraft(profile: ShanghaiPropertyPlan['profile']) {
+    return run(async current => {
+      const raw = await read('project_metadata.json');
+      const version = raw ? JSON.parse(raw).engineering_revision : '';
+      const tiered = profile === SHANGHAI_TIERED_PROFILE;
+      const local = profile === SHANGHAI_LOCAL_PROFILE;
+      if (current()) edit(JSON.stringify({ version: 1,
+        profile, modelRevision: version ?? '',
+        building: { id: '', parcelId: '',
+          scope: tiered ? 'whole-single-use-nonresidential-building' :
+            local ? 'whole-non-suite-residential-building' : 'whole-residential-building', source: '' },
+        business: { type: 'new-survey', measuredOn: '', source: '' }, review: { confirmed: false, source: '' },
+        gross: { id: 'gross', basis: 'building-perimeter', areaM2: null, source: '' },
+        units: [], deductions: [], common: { scope: tiered ? 'tiered' : local ? 'residential-local-equal' : 'whole-building', source: '',
+          beneficiaryUnitIds: [], parts: [], ...(tiered && { groups: [] }),
+          ...(local && { localEqual: { householdBasis: null, householdSource: '', wholeBuildingPartIds: [],
+            wholeBuildingBasis: null, wholeBuildingSource: '', groups: [] } }) },
+      }, null, 2));
     });
   }
 
@@ -288,29 +499,41 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
           if (current()) edit(text);
         });
       }} /></label>
-      <button type="button" disabled={busy || !!draft.trim()} onClick={() => void run(async current => {
-        const raw = await read('project_metadata.json');
-        const version = raw ? JSON.parse(raw).engineering_revision : '';
-        if (current()) edit(JSON.stringify({ version: 1, profile: SHANGHAI_PROFILE, modelRevision: version ?? '',
-          building: { id: '', parcelId: '', scope: 'whole-residential-building', source: '' },
-          business: { type: 'new-survey', measuredOn: '', source: '' }, review: { confirmed: false, source: '' },
-          gross: { id: 'gross', basis: 'building-perimeter', areaM2: null, source: '' },
-          units: [], deductions: [], common: { scope: 'whole-building', source: '', beneficiaryUnitIds: [], parts: [] },
-        }, null, 2));
-      })}>新建证据草稿</button>
+      <button type="button" disabled={busy || !!draft.trim()} onClick={() => void newDraft(SHANGHAI_PROFILE)}>新建住宅差额法草稿</button>
+      <button type="button" disabled={busy || !!draft.trim()} onClick={() => void newDraft(SHANGHAI_TIERED_PROFILE)}>新建单用途非住宅分级草稿</button>
+      <button type="button" disabled={busy || !!draft.trim()} onClick={() => void newDraft(SHANGHAI_LOCAL_PROFILE)}>新建非成套住宅局部共有草稿</button>
     </div>
-    {modelEvidence && <ModelEvidenceView evidence={modelEvidence} locate={locate} currentLevel={currentLevel}
-      active={active && expanded} configText={configText} />}
+    {modelEvidence && <>
+      <RevitAreaPlanReview evidence={modelEvidence} busy={busy} onUse={(selection, source) => void useRevitAreas(selection, source)} />
+      <ModelEvidenceView evidence={modelEvidence} locate={locate} currentLevel={currentLevel}
+        active={active && expanded} configText={configText} draftText={draft} onDraft={edit} />
+    </>}
+    {tieredDraft && <PropertyTierReview plan={tieredDraft} busy={busy} onDraft={edit} />}
+    {localDraft && <PropertyLocalReview plan={localDraft} busy={busy} onDraft={edit} />}
+    {parsedDraft?.version === 1 && <PropertySurveyReview plan={parsedDraft} busy={busy} onDraft={edit} verification={surveyPreview}
+      onCheck={() => void run(async current => {
+        const verification = await inspectShanghaiDraftSurvey(read, parsedDraft);
+        if (current()) setSurveyPreview(verification);
+      })} />}
     <label>房产面积专项证据<textarea rows={8} disabled={busy} value={draft} onChange={event => edit(event.target.value)} /></label>
+    {parsedDraft?.version === 1 && <label className="area-review">
+      <input type="checkbox" checked={parsedDraft.includeBoundaryLengths === true} disabled={busy}
+        onChange={event => edit(JSON.stringify({ ...parsedDraft, includeBoundaryLengths: event.target.checked || undefined }, null, 2))} />
+      随复算报告生成逐段水平边长取位明细
+    </label>}
     {!!draft.trim() && <small>在证据的 review.source 中填写本次复核依据。</small>}
     <p><button type="button" disabled={busy} onClick={() => void checkConditions()}>检查复算条件</button></p>
     {!report && readiness?.status === 'ready-for-review' && <p role="status">
       幢 {readiness.buildingId} 的 {readiness.unitCount} 户及共有台账通过证据检查。
-      {!readiness.hasReviewSource && '请先填写复核依据。'} 勾选审核后即可运行单幢差额法。
+      {readiness.tierCount !== undefined && `已复核 ${readiness.tierCount} 个分级共有范围。`}
+      {readiness.localEqualCount !== undefined && `${readiness.localEqualCount} 个局部共有范围通过证据检查。`}
+      {!readiness.hasReviewSource && '请先填写复核依据。'}
     </p>}
+    {!report && readiness?.status === 'ready-for-review' && readiness.surveyVerification &&
+      <PropertySurveyResult verification={readiness.surveyVerification} />}
     <label className="area-review"><input type="checkbox" checked={reviewed} disabled={busy || !draft.trim()}
       onChange={event => { setReviewed(event.target.checked); setReport(undefined); }} />
-      我已复核业务类型、幢总量、套内边界、权属及全幢受益范围
+      我已复核业务类型、幢总量、套内边界、权属及共有受益范围
     </label>
     <button type="button" disabled={busy || !reviewed} onClick={() => void run(async current => {
       const plan = JSON.parse(draft);
@@ -319,7 +542,7 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
         : draft;
       const result = await executeShanghaiPropertyArea(read, reviewedText, reviewed);
       if (current()) setReport(result);
-    })}>运行单幢差额法</button>
+    })}>{tieredDraft ? '运行分级依次摊算' : localDraft ? '运行局部共有等份核算' : '运行单幢差额法'}</button>
     {!!draft.trim() && <button type="button" onClick={() => download(PROPERTY_AREA_PATH, draft)}>下载证据 JSON</button>}
     {error && <p role="alert">{error}</p>}
     {diagnostics && <ul aria-label="房产面积补证建议">
@@ -329,11 +552,36 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
       <p>幢总面积 {area.format(report.reconciliation.adoptedGross)} m² ·
         扣除 {area.format(report.reconciliation.adoptedDeductions)} m² ·
         待分摊 {area.format(report.reconciliation.shared)} m²</p>
-      <p>分摊系数 {report.reconciliation.coefficient.toPrecision(8)} ·
+      {'areaPlan' in report.gross && report.gross.areaPlan &&
+        <p>幢总量来自 {report.gross.areaPlan.parts.length} 个已复核的 Revit 面积对象 · {report.gross.areaPlan.path}</p>}
+      <p>{report.reconciliation.coefficient !== null && `分摊系数 ${report.reconciliation.coefficient.toPrecision(8)} · `}
         报表尾差 {area.format(report.reconciliation.reportRoundingDifference)} m²</p>
-      <table><thead><tr><th>权属单元</th><th>套内（m²）</th><th>分摊（m²）</th><th>套建筑面积（m²）</th></tr></thead>
+      {report.surveyVerification && <PropertySurveyResult verification={report.surveyVerification} />}
+      {report.boundaryLengths && <PropertyBoundaryLengthsView lengths={report.boundaryLengths} />}
+      {report.tieredPools && <details open><summary>逐级分母与系数</summary>
+        <table><thead><tr><th>范围</th><th>受益单元</th><th>套内</th><th>下级共有</th><th>本级共有</th><th>分母</th><th>乘数</th></tr></thead>
+          <tbody>{report.tieredPools.map(pool => <tr key={pool.id}><th>{pool.tier && tierLabels[pool.tier]} · {pool.id}</th>
+            <td>{pool.beneficiaryUnitIds.join('、')}</td><td>{area.format(pool.unitBaseM2)}</td><td>{area.format(pool.lowerCommonM2)}</td>
+            <td>{area.format(pool.ownAreaM2)}</td><td>{area.format(pool.denominatorM2)}</td><td>{pool.factor.toPrecision(8)}</td>
+          </tr>)}</tbody></table>
+      </details>}
+      {report.localEqualPools && <details open><summary>局部共有与全幢共有</summary>
+        <table><thead><tr><th>共用部位</th><th>共用户</th><th>面积（m²）</th><th>每户分摊原值（m²）</th></tr></thead>
+          <tbody>{report.localEqualPools.map(pool => <tr key={pool.id}>
+            <th>{pool.spaceKind && localSpaceLabels[pool.spaceKind]} · {pool.id}</th>
+            <td>{pool.householdCount} 户 · {pool.beneficiaryUnitIds.join('、')}</td>
+            <td>{area.format(pool.areaM2)}</td><td>{pool.rawSharePerHouseholdM2.toPrecision(8)}</td>
+          </tr>)}</tbody></table>
+        {report.wholeBuildingPool && <p>全幢共有 {area.format(report.wholeBuildingPool.areaM2)} m² ·
+          套内分母 {area.format(report.wholeBuildingPool.denominatorM2)} m² · 系数 {report.wholeBuildingPool.coefficient.toPrecision(8)}</p>}
+      </details>}
+      <table><thead><tr><th>权属单元</th><th>套内（m²）</th><th>分摊（m²）</th><th>套建筑面积（m²）</th>
+        {report.tieredPools && <th>分摊系数与路径</th>}
+        {report.localEqualPools && <th>局部与全幢分摊原值（m²）</th>}</tr></thead>
         <tbody>{report.units.map(unit => <tr key={unit.id}><th>{unit.id}</th>
           <td>{area.format(unit.internalArea)}</td><td>{area.format(unit.sharedArea)}</td><td>{area.format(unit.totalArea)}</td>
+          {unit.allocation && <td>{unit.allocation.coefficient.toPrecision(8)} · {unit.allocation.groupIds.join(' → ')}</td>}
+          {unit.localAllocation && <td>{unit.localAllocation.localRawM2.toPrecision(8)} + {unit.localAllocation.wholeBuildingRawM2.toPrecision(8)}</td>}
         </tr>)}</tbody>
       </table>
       <details><summary>套内分项与轮廓来源</summary>

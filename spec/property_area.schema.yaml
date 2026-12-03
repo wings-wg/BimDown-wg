@@ -21,7 +21,7 @@ fields:
     confirmed: "true to run"
     source: "Review record for boundaries, classification, ownership and coverage"
   frame: "Shared planar frame when any part uses geometry"
-  gross: "Measurement with basis building-perimeter and independently reviewed areaM2"
+  gross: "Measurement with basis building-perimeter. Supply either independently reviewed areaM2 or a reviewed revitAreaPlan selection."
   units: "Array of unique id, ownershipSource and parts"
   deductions: "Array of measurement parts with basis deduction and kind independent-use or non-allocatable"
   common:
@@ -29,13 +29,69 @@ fields:
     source: "Reviewed independent common-property ledger and benefit scope"
     beneficiaryUnitIds: "All and only the unit IDs in the plan"
     parts: "Array of measurement parts with basis common-wall-centerline or outer-half-wall"
+  surveyChecks: "Optional independent survey comparisons for the current plan. See survey_tolerance."
+  includeBoundaryLengths: "Optional boolean to include the audit described in boundary_lengths."
+boundary_lengths:
+  source: "沪房市场〔2022〕49号附件 1.2.1"
+  version: "Uses the plan's model revision and approved measurement bindings."
+  inputs: "Approved property-boundary geometry, embedded reviewed room outlines or linear Revit gross area outlines. Coordinate-only segments do not assert field measurement or a physical curve length."
+  steps: "Compute horizontal endpoint distance in metres from source coordinates, round to 0.01 m and record the difference. Keep ring and segment ordinals, outer or hole roles, endpoints and scoped geometry source."
+  diagnostics: "Pure area records and outlines marked as curve tessellation (boundary_approximation or embedded boundaryApproximation) have unavailable lengths. Duplicate vertices and geometrically short segments rounded to zero are marked separately."
+  use: "The report field boundaryLengths provides an audit of the adopted geometry. Polygon area and the allocation continue to use the approved closed coordinates."
+survey_tolerance:
+  source: "沪房市场〔2022〕49号附件 1.2.3"
+  record: "Each check has a unique id, target {kind, id}, reference and remeasurement {id, areaM2, source}, basis {areaM2, source}, and review {confirmed, source}."
+  targets: "building-gross uses the plan building ID. unit-total uses a scoped unit ID. Review must establish that both independently sourced measurements and the basis concern the same target, surveyed boundaries and area convention."
+  formula: "Compare |remeasurement - reference| against 0.04 × sqrt(S) + 0.002 × S using unrounded m² results, with S from the explicit reviewed basis. Equality is within the limit."
+  report: "surveyVerification records each accepted match, signed and absolute difference, limit, source, and pending diagnostics. It is independent of allocation rounding and conservation."
+  exit: "CLI uses exit 2 if requested checks are pending or exceed the limit, after writing the allocation and survey report."
+tiered_profile:
+  profile: sh-property-2022-tiered-building
+  source: "沪房市场〔2022〕49号附件 3.3.3（2）"
+  scope: "New survey of one single-use nonresidential building with reviewed floor or area based use. building.scope is whole-single-use-nonresidential-building."
+  common: "Set common.scope to tiered. beneficiaryUnitIds remains the full building roster. groups records the actual recipients at each scope."
+  groups: "Each record has id, tier, parentId, source, beneficiaryUnitIds and partIds referencing the measured common parts. Each part is assigned exactly once."
+  tiers: [local, within-floor, partial-floors, function-zone, between-zones, whole-building]
+  hierarchy: "A single whole-building root covers the roster and can have no measured parts. Each other group names a higher tier parent whose beneficiaries contain the child's. Sibling scopes are disjoint. Null draft tiers or missing sources remain pending."
+  rounding: "The sum of group amounts rounded to 0.01 m² must agree with the adopted building difference. Multiply tier factors before rounding each unit's final share. Report rounding residue separately."
+  report: "tieredPools gives unit basis, lower common area, own common area, denominator and factor. Each unit's allocation gives the path and cumulative coefficient."
+  limitation: "The implemented branch is a single-building hierarchy. Mixed-use exception handling, overlapping sibling scopes and residential special cases require further review."
+non_suite_residential_profile:
+  profile: sh-property-2022-non-suite-housing
+  scope: "New survey of one reviewed non-suite residential building. building.scope is whole-non-suite-residential-building."
+  source: "沪房市场〔2022〕49号附件 3.4.12. Any separately reviewed whole-building proportional allocation follows the plan evidence for 3.3.3（1）."
+  common: "Set common.scope to residential-local-equal, with the complete building roster in beneficiaryUnitIds and a localEqual review."
+  household_review: "localEqual.householdBasis is one-household-per-unit with one-to-one household verification in householdSource."
+  local_groups: "localEqual.groups entries contain id, spaceKind (hall, box-room, wall-cupboard, kitchen, toilet), source, beneficiaryUnitIds and partIds. At least two separate households share each room and they form a proper subset of the building roster."
+  whole_building: "Use localEqual.wholeBuildingPartIds for distinct independently confirmed building-wide parts. If present, set wholeBuildingBasis to unit-internal and record the determination in wholeBuildingSource."
+  validation: "Every common part appears once across local and building-wide pools. Adopted common totals must agree with the building difference. A household can benefit from more than one distinct local pool. Calculate exact fractional shares and round each household's combined share to 0.01 m² at reporting."
+  report: "Includes localEqualPools, wholeBuildingPool and each unit's localAllocation with the distinct unrounded contributions."
 measurement:
   id: "Unique across the plan"
   source: "Reviewed survey or drawing reference"
   basis: "Measured meaning. Unit boundary basis is unit-wall-centerline or the explicit unit-usable plus unit-wall-share split."
   areaM2: "Nonnegative raw square metres, used alone when supplied"
   geometry: "Alternatively a level directory and local id identifying a reviewed XY Polygon in <level>/property_boundary.geojson"
+  reviewedBoundary: "Alternatively a frozen, reviewed room boundary embedded in the measurement. Supply level, local id, frame, unit=m, GeoJSON Polygon outline, and source {path, snapshot, boundaryReview, useReview}."
   treatment: "Only for balconies. enclosed (balcony-perimeter), open-eligible (balcony-eligible-footprint), or excluded."
+embedded_room_boundaries:
+  units: "Coordinates are in metres, independent of project units. The frame must match the approved plan frame."
+  scope: "Centre-line unit, whole-building common and deduction parts. The calculator validates active level identifiers and unique datums, and checks the levels against the selected Revit gross areas when present."
+  calculation: "Read the frozen polygons from the plan, recompute area, preserve holes, and check duplicate use and same-level overlap with other polygon parts."
+  review: "Web adoption requires a balanced ledger and explicit perimeter, deduction and whole-building benefit review. Changes to original room reviews require an updated snapshot and a fresh plan approval."
+revit_area_plan_gross:
+  property: "gross.revitAreaPlan with schemeId and areas [{levelId, id}] from one Revit gross building area scheme."
+  review: "gross.source records the independent review of the perimeter and coverage. The plan's building scope, independent common ledger and approval are still required."
+  calculation: "Recompute closed linear polygons with holes, compare each to modelAreaM2 at 0.01 m², and sum unrounded polygon areas across the selected natural floors. Reject duplicates, same-level overlap, ambiguous level bindings and selections on different levels sharing a datum."
+  sidecar:
+    file: revit_area_plans.json
+    version: 1
+    modelRevision: "Match engineering_revision"
+    frame: revit-host-internal-xy
+    unit: m
+    source: "Revit Area.Area, Area.AreaScheme and Area.GetBoundarySegments with the Center option"
+    areas: "Scoped Revit Area ids, BIMDown level id and Revit level reference, scheme id and name, grossScheme, number, name, modelAreaM2, ringsM (closed XY polygon with holes), sampling, boundaryRevitUniqueIds and diagnostics. Unavailable values are null."
+    limitation: "Curved or incomplete boundaries remain candidates. This binding does not establish legal scope, ownership or surveyed accuracy."
 geometry:
   collection: "GeoJSON FeatureCollection with modelRevision matching the plan"
   requiredProperties: "id, frame, boundary_basis, reviewed=true, source"

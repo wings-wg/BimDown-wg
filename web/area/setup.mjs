@@ -30,7 +30,8 @@ for (const file of ['AreaWorkspace.tsx', 'AutomaticRooms.tsx', 'RoomAreaEvidence
   'model-qa-types.ts', 'model-qa.css', 'AreaPalPlan.tsx', 'pal-client.ts', 'pal-intent.ts', 'editor-commands.ts',
   'DevelopmentFeedback.tsx', 'development-request.mts', 'ShanghaiPropertyArea.tsx', 'PropertyBoundaryReview.tsx',
   'property-boundary-review.ts', 'property-boundary-review.test.ts', 'property-room-use.ts', 'PropertyRoomUseReview.tsx',
-  'property-building-ledger.ts', 'property-building-ledger.test.ts', 'PropertyBuildingLedger.tsx'])
+  'property-building-ledger.ts', 'property-building-ledger.test.ts', 'PropertyBuildingLedger.tsx', 'RevitAreaPlanReview.tsx',
+  'PropertyLocalReview.tsx', 'PropertySurveyReview.tsx'])
   copyChanged(join(root, 'web', 'area', file), join(area, file));
 for (const file of ['autoRooms.ts', 'autoRooms.test.ts', 'planDoorAssignment.ts', 'planDoorAssignment.test.ts',
   'unitRoomView.ts', 'unitRoomView.test.ts', 'measurementOutlines.ts', 'measurementOutlines.test.ts', 'modelQaGeometry.ts',
@@ -67,7 +68,8 @@ copyChanged(join(root, 'cli', 'src', 'utils', 'csv-text.ts'), join(area, 'core',
 for (const file of ['room-faces.ts', 'room-ring.ts'])
   copyChanged(join(root, 'cli', 'src', 'build', file), join(area, 'core', file));
 copyChanged(join(root, 'cli', 'src', 'build', 'room-ring.ts'), join(editor, 'editor', 'src', 'state', 'room-ring.ts'));
-for (const file of ['shanghai-property.ts', 'property-model-evidence.ts', 'property-room-evidence.ts']) {
+for (const file of ['shanghai-property.ts', 'property-model-evidence.ts', 'property-room-evidence.ts', 'revit-area-plans.ts',
+  'tiered-property-allocation.ts', 'local-residential-allocation.ts', 'property-survey-tolerance.ts', 'property-boundary-lengths.ts']) {
   const next = readFileSync(join(root, 'cli', 'src', 'area', file), 'utf8')
     .replaceAll("'../engineering/", "'../../check/core/")
     .replaceAll("'../geo/", "'../../check/geo/")

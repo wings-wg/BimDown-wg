@@ -7,16 +7,6 @@ namespace BimDown.RevitAddin.Area;
 /// <summary>Host-document room evidence. No view creation, model mutation or linked-model inference.</summary>
 internal static class AreaFeatureExporter
 {
-    static IEnumerable<Solid> Solids(GeometryElement geometry)
-    {
-        foreach (GeometryObject obj in geometry)
-        {
-            if (obj is Solid s && s.Volume > 0) yield return s;
-            if (obj is GeometryInstance instance)
-                foreach (var nested in Solids(instance.GetInstanceGeometry())) yield return nested;
-        }
-    }
-
     // Explicit shared/project text parameters: "true"/"false" only; absent stays unknown.
     static bool? Confirmed(Element element, string name)
     {
@@ -42,7 +32,7 @@ internal static class AreaFeatureExporter
                     if (box is null) continue;
                     var geometry = element.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine });
                     if (geometry is null) continue;
-                    foreach (var solid in Solids(geometry)) covers.Add((element.UniqueId, solid, box));
+                    foreach (var solid in GeometryUtils.PositiveVolumeSolids(geometry)) covers.Add((element.UniqueId, solid, box));
                 }
                 catch (Exception ex) { errors.Add($"Area cover geometry {element.UniqueId}: {ex.Message}"); }
         var results = new List<object>();

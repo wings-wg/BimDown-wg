@@ -13,6 +13,138 @@ const lines = (...polylines: number[][][]) => JSON.stringify({ type: 'FeatureCol
     ({ type: 'Feature', properties: { id: `w-${index + 1}` }, geometry: { type: 'LineString', coordinates } })) });
 
 describe('property model evidence', () => {
+  it('validates scoped column faces without substituting a footprint for an unavailable direction', async () => {
+    const files: Record<string, string> = {
+      'project_metadata.json': JSON.stringify({ format_version: 2, units: 'm', engineering_revision: 'rev-a' }),
+      'global/level.csv': 'id,elevation\nlv-1,0',
+      'lv-1/column.csv': 'id\nc-1\nc-2',
+      'lv-1/structure_column.csv': 'id\nc-1\nc-2',
+      'global/column.csv': 'id\nc-1',
+    };
+    const face = (z: number, normalZ: number) => ({
+      kind: 'horizontal', normal: [0, 0, normalZ], minBoundaryZM: z, maxBoundaryZM: z, horizontalElevationM: z,
+      loopsM: [[[0, 0, z], [1, 0, z], [1, 1, z], [0, 0, z]], [[0.3, 0.2, z], [0.5, 0.2, z], [0.5, 0.4, z], [0.3, 0.2, z]]],
+    });
+    const observation = (scope: string, table: string, z: number, id = 'c-1') => ({
+      object: { scope, table, id }, revitUniqueId: `${scope}/${table}/${id}`,
+      modelFacts: { horizontalFaces: { status: 'unreviewed', frame: 'revit-host-internal-xyz', unit: 'm',
+        source: 'Revit element geometry',
+        upward: { status: 'available', faces: [face(z, 1), face(z + 0.5, 1)], diagnostics: [] },
+        downward: { status: 'unavailable', faces: [], diagnostics: ['No downward horizontal face.'] },
+      } },
+    });
+    const wrongDirection = observation('lv-1', 'column', 6, 'c-2');
+    wrongDirection.modelFacts.horizontalFaces.upward.faces[0].normal[2] = -1;
+    const unique = observation('lv-1', 'structure_column', 5);
+    const duplicate = observation('lv-1', 'structure_column', 5, 'c-2');
+    const observations = [observation('lv-1', 'column', 3), unique, duplicate, duplicate, wrongDirection,
+      observation('global', 'column', -1)];
+    const inspect = (modelRevision: string) => {
+      files['engineering_evidence.json'] = JSON.stringify({ version: 1, modelRevision, observations });
+      return inspectPropertyModelEvidence(path => files[path]);
+    };
+    const current = await inspect('rev-a');
+    expect(current.levels[0].columnFaces).toMatchObject([
+      { level: 'lv-1', table: 'column', id: 'c-1', observation: {
+        upward: { faces: [{ horizontalElevationM: 3, boundaryLoopCount: 2 }, { horizontalElevationM: 3.5 }] },
+        downward: { status: 'unavailable', faces: [] },
+      } },
+      { level: 'lv-1', table: 'structure_column', id: 'c-1', observation: {
+        upward: { faces: [{ horizontalElevationM: 5 }, { horizontalElevationM: 5.5 }] },
+      } },
+    ]);
+    expect(current.globalColumnFaces).toMatchObject([{ level: 'global', table: 'column', id: 'c-1' }]);
+    expect(current.levels[0].diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'invalid-column-faces', id: 'lv-1/column/c-2' }),
+      expect.objectContaining({ code: 'duplicate-column-face-observation', id: 'lv-1/structure_column/c-2' }),
+    ]));
+    expect(current.levels[0].netProjectionM2).toBeNull();
+    const stale = await inspect('older');
+    expect(stale.levels[0].columnFaces).toEqual([]);
+    expect(stale.globalColumnFaces).toEqual([]);
+    expect(stale.levels[0].diagnostics).toContainEqual({ code: 'missing-column-faces', path: 'lv-1/column.csv' });
+  });
+
+  it('binds wall sides by revision, scope and table and keeps global walls separate', async () => {
+    const files: Record<string, string> = {
+      'project_metadata.json': JSON.stringify({ format_version: 2, units: 'm', engineering_revision: 'rev-a' }),
+      'global/level.csv': 'id,elevation\nlv-1,0\nlv-2,3',
+      'lv-1/wall.csv': 'id\nw-1\nw-missing',
+      'lv-1/structure_wall.csv': 'id\nw-1',
+      'lv-1/curtain_wall.csv': 'id\nw-1',
+      'lv-2/wall.csv': 'id\nw-1',
+      'global/wall.csv': 'id\nw-1',
+    };
+    const observation = (scope: string, table: string, z: number) => ({
+      object: { scope, table, id: 'w-1' }, revitUniqueId: `${scope}/${table}`,
+      modelFacts: { wallKind: 'Basic', wallSides: { frame: 'revit-host-internal-xyz', unit: 'm',
+        status: 'unreviewed', source: 'Revit HostObjectUtils.GetSideFaces',
+        exterior: { status: 'available', diagnostics: [], faces: [{ kind: 'vertical',
+          loopsM: [[[0, 0, z], [1, 0, z], [1, 0, z + 2], [0, 0, z + 2], [0, 0, z]]],
+          minBoundaryZM: z, maxBoundaryZM: z + 2, horizontalElevationM: null }] },
+        interior: { status: 'unavailable', diagnostics: ['Revit returned no face references.'], faces: [] },
+      } },
+    });
+    const invalid = observation('lv-1', 'curtain_wall', 0);
+    invalid.modelFacts.wallSides.unit = 'ft';
+    const duplicate = observation('lv-2', 'wall', 3);
+    const observations = [observation('lv-1', 'wall', 0), observation('lv-1', 'structure_wall', 1),
+      invalid, duplicate, duplicate, observation('global', 'wall', -2)];
+    const inspect = (modelRevision: string) => {
+      files['engineering_evidence.json'] = JSON.stringify({ version: 1, modelRevision, observations });
+      return inspectPropertyModelEvidence(path => files[path]);
+    };
+    const current = await inspect('rev-a');
+    expect(current.levels[0].wallSides).toMatchObject([
+      { level: 'lv-1', table: 'wall', observation: { exterior: { faces: [{ kind: 'vertical', minBoundaryZM: 0 }] },
+        interior: { status: 'unavailable', faces: [] } } },
+      { level: 'lv-1', table: 'structure_wall', observation: { exterior: { faces: [{ minBoundaryZM: 1 }] } } },
+    ]);
+    expect(current.levels[0].diagnostics).toEqual(expect.arrayContaining([
+      { code: 'missing-wall-sides', path: 'lv-1/wall.csv' },
+      { code: 'invalid-wall-sides', path: 'engineering_evidence.json', id: 'lv-1/curtain_wall/w-1' },
+    ]));
+    expect(current.levels[1].wallSides).toEqual([]);
+    expect(current.levels[1].diagnostics).toContainEqual(expect.objectContaining({ code: 'duplicate-wall-side-observation' }));
+    expect(current.globalWallSides).toMatchObject([{ level: 'global',
+      observation: { revitUniqueId: 'global/wall', exterior: { faces: [{ minBoundaryZM: -2 }] } } }]);
+    expect(current.levels.every(level => level.netProjectionM2 === null)).toBe(true);
+    const stale = await inspect('older');
+    expect(stale.diagnostics).toContainEqual(expect.objectContaining({ code: 'engineering-revision-mismatch' }));
+    expect(stale.globalWallSides).toEqual([]);
+    expect(stale.levels.every(level => !level.wallSides.length)).toBe(true);
+  });
+
+  it('binds only current and unique railing paths to their own floor, without adopting area', async () => {
+    const files: Record<string, string> = { 'project_metadata.json': metadata(),
+      'global/level.csv': 'id,elevation\nlv-1,0\nlv-2,3\nlv-3,6\nlv-4,9', 'global/railing.csv': 'id\nrl-global' };
+    for (const scope of ['lv-1', 'lv-2', 'lv-3', 'lv-4']) files[`${scope}/railing.csv`] = 'id\nrl-1';
+    const observed = (scope: string, unit = 'm') => ({
+      object: { scope, table: 'railing', id: 'rl-1' }, revitUniqueId: `source-${scope}`, modelFacts: {
+        hostRevitUniqueId: 'source-host', hostClass: 'Floor', railingPath: { status: 'unreviewed', availability: 'available',
+          frame: 'revit-host-internal-xyz', unit, source: 'Revit Railing.GetPath', diagnostics: [], segments: [
+            { sampling: 'linear', pointsM: [[0, 0, 0], [1, 0, 0]] },
+            { sampling: 'tessellated', pointsM: [[1, 0, 0], [2, 0.5, 0], [3, 1, 0]] },
+          ] } },
+    });
+    const observations = [observed('lv-1'), observed('lv-2'), observed('lv-2'), observed('lv-3', 'mm')];
+    const inspect = async (modelRevision: string) => {
+      files['engineering_evidence.json'] = JSON.stringify({ version: 1, modelRevision, observations });
+      return inspectPropertyModelEvidence(path => files[path]);
+    };
+    const current = await inspect('rev-a');
+    expect(current.levels[0].railings[0].observation).toMatchObject({ availability: 'available', segmentCount: 2,
+      tessellatedSegments: 1, hostClass: 'Floor', revitUniqueId: 'source-lv-1' });
+    expect(current.levels.slice(1).every(level => level.railings[0].observation === null)).toBe(true);
+    expect(current.levels.slice(1).map(level => level.diagnostics.map(issue => issue.code))).toEqual([
+      expect.arrayContaining(['duplicate-railing-observation']), expect.arrayContaining(['invalid-railing-observation']),
+      expect.arrayContaining(['missing-railing-observation']),
+    ]);
+    expect(current.diagnostics).toContainEqual(expect.objectContaining({ code: 'unscoped-railing' }));
+    expect(current.levels.every(level => level.netProjectionM2 === null)).toBe(true);
+    expect((await inspect('older')).levels[0].railings[0].observation).toBeNull();
+  });
+
   it('derives centre-line room candidates for Web while retaining the original saved polygon for CLI', async () => {
     const finish = { ...polygon('sp-1', rect(0.1, 0.1, 3.9, 3.9)),
       properties: { id: 'sp-1', boundary_basis: 'revit-room-finish' } };
