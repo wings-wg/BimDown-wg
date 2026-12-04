@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "id": "shared-engineering-synthetic-v1",
+  "implementation": "registered-engineering-tools-v1",
+  "cases": [
+    {
+      "id": "height-at-limit",
+      "projectGroup": "synthetic-levels",
+      "ruleFamily": "architectural-storey-height",
+      "split": "development",
+      "input": {
+        "rule": {
+          "id": "synthetic-storey-height", "version": "1", "reviewed": true,
+          "source": { "document": "Synthetic benchmark", "locator": "height", "text": "Minimum architectural storey height is 3 m." },
+          "applicability": "Synthetic residential storeys",
+          "concept": "storey.architectural-height", "unit": "m", "operator": ">=", "threshold": 3
+        },
+        "datum": {
+          "object": { "scope": "global", "table": "level", "id": "lv-1" },
+          "concept": "storey.architectural-height", "unit": "mm", "value": 3000,
+          "source": "Confirmed synthetic measurement", "modelVersion": "synthetic-storeys-v1", "confirmed": true
+        }
+      },
+      "reference": {
+        "feasible": true, "outcome": "pass", "source": "3000 mm equals 3 m and the synthetic limit is inclusive.",
+        "numerical": { "metric": "scalar-value", "value": 3, "tolerance": 0 }
+      }
+    },
+    {
+      "id": "height-wrong-concept",
+      "projectGroup": "synthetic-levels",
+      "ruleFamily": "architectural-storey-height",
+      "split": "development",
+      "input": {
+        "rule": {
+          "id": "synthetic-storey-height", "version": "1", "reviewed": true,
+          "source": { "document": "Synthetic benchmark", "locator": "height", "text": "Minimum architectural storey height is 3 m." },
+          "applicability": "Synthetic residential storeys",
+          "concept": "storey.architectural-height", "unit": "m", "operator": ">=", "threshold": 3
+        },
+        "datum": {
+          "object": { "scope": "global", "table": "level", "id": "lv-2" },
+          "concept": "room.finished-clear-height", "unit": "m", "value": 3,
+          "source": "Confirmed synthetic clear height", "modelVersion": "synthetic-storeys-v1", "confirmed": true
+        }
+      },
+      "reference": { "feasible": false, "outcome": "indeterminate", "source": "Finished clear height is not architectural storey height." }
+    },
+    {
+      "id": "overlap-with-hole",
+      "projectGroup": "synthetic-overlap",
+      "ruleFamily": "projected-intersection",
+      "split": "history",
+      "input": {
+        "tool": "space-overlap", "modelVersion": "synthetic-overlap-v1", "frame": "B1 local XY", "unit": "m",
+        "rule": {
+          "id": "synthetic-cross-level-overlap", "version": "1", "reviewed": true,
+          "source": { "document": "Synthetic benchmark", "locator": "overlap", "text": "Projected intersection must be at most 5 square metres." },
+          "applicability": "Two reviewed footprints on consecutive levels",
+          "concept": "space.projected-overlap-area", "unit": "m2", "operator": "<=", "threshold": 5
+        },
+        "footprints": [
+          { "object": { "scope": "lv-1", "table": "space", "id": "sp-1" }, "source": "Reviewed lower outline", "confirmed": true,
+            "rings": [[[0,0],[4,0],[4,4],[0,4],[0,0]],[[2,1],[3,1],[3,2],[2,2],[2,1]]] },
+          { "object": { "scope": "lv-2", "table": "space", "id": "sp-1" }, "source": "Reviewed upper outline", "confirmed": true,
+            "rings": [[[1,0],[4,0],[4,2.5],[1,2.5],[1,0]]] }
+        ]
+      },
+      "reference": {
+        "feasible": true, "outcome": "fail", "source": "Rectangle area 3 × 2.5 minus the 1 m² hole gives 6.5 m².",
+        "numerical": { "metric": "overlap-area", "value": 6.5, "tolerance": 0.000001 }
+      }
+    },
+    {
+      "id": "two-level-area-allocation",
+      "projectGroup": "synthetic-allocation",
+      "ruleFamily": "shared-area-allocation",
+      "split": "holdout",
+      "input": {
+        "tool": "area-allocation", "modelVersion": "synthetic-allocation-v1", "unit": "m2",
+        "input": {
+          "version": 1, "confirmed": true, "ruleSource": "Synthetic example: distribute the upper pool through the lower pool.",
+          "nodes": [
+            { "id": "A", "building": "B1", "type": "unit" }, { "id": "B", "building": "B1", "type": "unit" },
+            { "id": "upper", "building": "B1", "type": "pool" }, { "id": "lower", "building": "B1", "type": "pool" }
+          ],
+          "parts": [
+            { "id": "A-area", "owner": "A", "kind": "usable", "factor": 1, "source": "Reviewed synthetic measure", "area": 60 },
+            { "id": "B-area", "owner": "B", "kind": "usable", "factor": 1, "source": "Reviewed synthetic measure", "area": 40 },
+            { "id": "upper-area", "owner": "upper", "kind": "common", "factor": 1, "source": "Reviewed synthetic measure", "area": 10 },
+            { "id": "lower-area", "owner": "lower", "kind": "common", "factor": 1, "source": "Reviewed synthetic measure", "area": 20 }
+          ],
+          "groups": [
+            { "id": "lower-share", "pool": "lower", "method": "area", "recipients": [{ "id": "A" }, { "id": "B" }], "source": "Synthetic example" },
+            { "id": "upper-share", "pool": "upper", "method": "equal", "recipients": [{ "id": "lower" }], "source": "Synthetic example" }
+          ],
+          "buildingTotals": { "B1": 130 }
+        }
+      },
+      "reference": {
+        "feasible": true, "outcome": "success", "source": "A receives 60% of 30 m², giving 60 + 18 = 78 m².",
+        "numerical": { "metric": "unit-total-area", "unitId": "A", "value": 78, "tolerance": 0.000001 }
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Engineering MVP：首批契约闭环
 
-当前确定性链路支持手工审核的标量核查、面积分摊计划和跨层空间投影叠合。尚无LLM转换、自动空间派生、通用工具图或Engineering批次的BIMDown模型加载。
+当前确定性链路支持手工审核的标量核查、面积分摊计划和跨层空间投影叠合。三种任务复用批次入口和执行前诊断契约。BIMDown 目录与 ZIP 可由对象目录检查，正式计算继续由各任务提供已审核输入。
 
 构建后，从根目录执行：
 
@@ -51,3 +51,39 @@ node cli/dist/cli.js engineering-check research/benchmarks/overlap-input.json -o
 报告保留输入轮廓、对象、来源和以米为单位的交集 MultiPolygon，以及交叠面积和阈值。边或点接触的面积为0；缺少输入、未经确认或几何无效时返回 `indeterminate`。工具检查交叠面积有限且不超过任一输入轮廓面积，并使用规则指定的比较符直接比较阈值。算例的矩形交集为7.5 m²，扣除1 m²洞口得6.5 m²，高于合成上限5 m²，所以写出报告并返回退出码1。
 
 调用方负责选择适用对象、确认楼层关系和对齐XY坐标。当前仅计算两轮廓的平面投影交集，尚未实现自动模型选取、楼层关系推断或三维碰撞核查。
+
+## 共用对象目录和执行前诊断
+
+```bash
+node cli/dist/cli.js engineering-catalog sample_data/rac_advanced --scope global --table level
+node cli/dist/cli.js engineering-check research/benchmarks/overlap-input.json --diagnose
+node cli/dist/cli.js engineering-rule-set research/benchmarks/scalar-rule-set.json research/benchmarks/scalar-evidence-set.json --diagnose
+```
+
+`engineering-catalog` 在指定目录和对象表上生成作用域清单、重复 ID、缺失文件及内容摘要。根目录下的工程证据引用按观测、量测和适用性列出绑定状态。旧包缺证据时仍可检查对象目录。版本匹配只确认包级关联，工程口径、量测复核和指纹仍由各任务验证。网页核查与问答使用同一个对象索引，面积 CLI 与目录命令共用目录和 ZIP 读取。
+
+`--diagnose` 只检查准入条件。批次返回工具 ID、版本及输入要求。标量规则包再按规则和模型对象分别报告证据及适用性状态。几何合法性、阈值和分摊守恒等计算结果由执行阶段给出。
+
+标量规则包诊断与 Web 核查共用 `FeasibilityReport`。逐对象诊断保存模型、规则版本、作用域、诊断状态和补证动作。标量规则包和 Web 外窗防护记录为 `preflight`。其余 Web 规则从现有核查结果适配诊断，记录为 `result-adapter`。Web 的待编译条款标记为 `rule-binding`。
+
+`engineering-rule-set --project <目录或 ZIP>` 可在诊断及执行前核对已审核清单的模型版本和对象引用。对象须在该版模型中唯一存在，报告附此次取数摘要。清单的适用性、测量确认和业务覆盖仍以任务审核记录为依据。
+
+## 基准、复算与回归比较
+
+```bash
+node cli/dist/cli.js engineering-study run research/benchmarks/engineering-study.json -o /tmp/bimdown-baseline.json
+node cli/dist/cli.js engineering-study replay /tmp/bimdown-baseline.json
+node cli/dist/cli.js engineering-study compare /tmp/bimdown-baseline.json /tmp/bimdown-candidate.json
+```
+
+基准用例声明项目组、规则族、开发/历史/留出分组、固定计算输入和参考判定。参考数值及容差可随参考判定保存。运行结果冻结输入、标注、工具版本、诊断、计算记录与摘要。逐例比较要求任务标识、分组和参考值相同，候选可使用新的数据、工具或程序版本。按组输出误放行、误阻断、正确覆盖和数值容差，额外统计历史回归和留出净增益。分母为空时比例为 `null`。仓库样例是公开合成冒烟基准，正式研究留出集需要单独冻结。
+
+## 更新台账
+
+```bash
+node cli/dist/cli.js engineering-update append request.json -o ledger-1.json
+node cli/dist/cli.js engineering-update append change.json --ledger ledger-1.json -o ledger-2.json
+node cli/dist/cli.js engineering-update status ledger-2.json
+```
+
+每个事件记录 `id`、`requestId`、`actor` 和 `time`。请求指定 `channel`（`data`、`tool` 或 `program`）、`baseline`、`trigger` 和 `acceptance`。变更登记 `version`、`artifact` 和 `validation`。观测登记同一 `version`、`report`（可用基准的 `reportDigest`）和 `result`。回退登记 `restoredVersion` 和 `reason`，拒绝登记 `reason`。事件校验通过后写出新台账版本。复验、审批、程序发布和实际恢复由对应流程执行，台账记录这些操作的依据和结果。

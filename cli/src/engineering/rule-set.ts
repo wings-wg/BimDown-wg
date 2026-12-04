@@ -1,4 +1,7 @@
-import { executeRule, validateRule, type EngineeringDatum, type EngineeringRule } from './index.js';
+import { diagnose, executeRule, validateRule, type Diagnostic, type EngineeringDatum, type EngineeringRule } from './index.js';
+import { objectId } from './model-catalog.js';
+import { feasibilityBlocker, permitsPlan, type FeasibilityFinding, type FeasibilityReport, type FeasibilityState } from './feasibility.js';
+export type { FeasibilityState } from './feasibility.js';
 
 export interface ScalarRuleSet {
   rules: Array<EngineeringRule & { targetTable: string }>;
@@ -30,8 +33,7 @@ function uniqueIndex<T>(items: T[], key: (item: T) => string, label: string): Ma
   return index;
 }
 
-/** Check the supplied inventory against versioned rules using explicitly confirmed applicability. */
-export function runScalarRuleSet(ruleSet: ScalarRuleSet, evidenceSet: ScalarEvidenceSet) {
+function bindScalarRuleSet(ruleSet: ScalarRuleSet, evidenceSet: ScalarEvidenceSet): Binding[] {
   if (!Array.isArray(ruleSet?.rules) || !ruleSet.rules.length)
     throw new Error('Expected a non-empty rules array');
   if (!hasText(evidenceSet?.modelVersion) || !Array.isArray(evidenceSet.targets))
@@ -60,28 +62,64 @@ export function runScalarRuleSet(ruleSet: ScalarRuleSet, evidenceSet: ScalarEvid
     }, 'measurement concept');
     return { object: target.object, decisions, measurements };
   });
-  uniqueIndex(targets, ({ object }) => JSON.stringify([object.scope, object.table, object.id]), 'scoped target');
+  uniqueIndex(targets, ({ object }) => objectId(object), 'scoped target');
 
-  const results = Array.from(rules.values(), rule => {
+  return [...rules.values()].flatMap((rule): Binding[] => {
     const base = { ruleId: rule.id, ruleVersion: rule.version, source: rule.source,
       targetTable: rule.targetTable, applicability: rule.applicability, concept: rule.concept,
       threshold: rule.threshold, unit: rule.unit, operator: rule.operator };
     const matchingTargets = targets.filter(target => target.object.table === rule.targetTable);
-    if (!matchingTargets.length) return [{ ...base, object: null, status: 'indeterminate' as const,
-      diagnostic: { status: 'missing-data', reason: 'No supplied target for the rule table' } }];
+    if (!matchingTargets.length) return [{ base: { ...base, object: null }, rule, state: 'missing-data', reason: 'No supplied target for the rule table' }];
 
-    return matchingTargets.map(({ object, decisions, measurements }) => {
-      if (!rule.reviewed) return { ...base, object, ...executeRule(rule) };
+    return matchingTargets.map(({ object, decisions, measurements }): Binding => {
+      const target = { ...base, object };
+      if (!rule.reviewed) return { base: target, rule, state: 'clarification-required',
+        reason: 'Candidate rule requires review', diagnostic: diagnose(rule) };
       const decision = decisions.get(JSON.stringify([rule.id, rule.version]));
-      if (!decision) return { ...base, object, status: 'indeterminate' as const,
-        diagnostic: { status: 'clarification-required', reason: 'Applicability for this rule revision requires confirmation' } };
+      if (!decision) return { base: target, rule, state: 'applicability-unconfirmed',
+        reason: 'Applicability for this rule revision requires confirmation' };
+      const withDecision = { ...target, applicabilitySource: decision.source };
       if (decision.decision === 'does-not-apply')
-        return { ...base, object, status: 'not-applicable' as const, applicabilitySource: decision.source };
+        return { base: withDecision, rule, state: 'not-applicable', reason: decision.source };
 
       const measurement = measurements.get(rule.concept);
       const datum = measurement && { ...measurement, object, modelVersion: evidenceSet.modelVersion };
-      return { ...base, object, applicabilitySource: decision.source, ...executeRule(rule, datum) };
+      const diagnostic = diagnose(rule, datum);
+      const state = diagnostic.status === 'unsupported' ? 'semantic-mismatch' : diagnostic.status;
+      return { base: withDecision, rule, datum, state, reason: diagnostic.reason, diagnostic };
     });
-  }).flat();
+  });
+}
+
+type Rule = ScalarRuleSet['rules'][number];
+type Binding = {
+  base: Pick<Rule, 'source' | 'targetTable' | 'applicability' | 'concept' | 'threshold' | 'operator' | 'unit'> &
+    { ruleId: string; ruleVersion: string; object: EngineeringDatum['object'] | null; applicabilitySource?: string };
+  rule: Rule;
+  state: FeasibilityState;
+  reason: string;
+  diagnostic?: Diagnostic;
+  datum?: EngineeringDatum;
+};
+
+/** C2 reports admission and its evidence requirements without evaluating a threshold. */
+export function diagnoseScalarRuleSet(ruleSet: ScalarRuleSet, evidenceSet: ScalarEvidenceSet):
+  FeasibilityReport<FeasibilityFinding & Binding['base'] & { measurementSource: string | null }> {
+  const results = bindScalarRuleSet(ruleSet, evidenceSet).map(({ base, reason, state, datum }) => ({
+    ...base, state, phase: 'preflight' as const, reason, measurementSource: datum?.source ?? null,
+    blockers: permitsPlan(state) || state === 'not-applicable' ? [] : [feasibilityBlocker(state, state)],
+  }));
+  return { version: 1, modelVersion: evidenceSet.modelVersion, results };
+}
+
+/** C3 executes only admitted bindings and preserves the existing rule-set report format. */
+export function runScalarRuleSet(ruleSet: ScalarRuleSet, evidenceSet: ScalarEvidenceSet) {
+  const results = bindScalarRuleSet(ruleSet, evidenceSet).map(({ base, rule, state, reason, diagnostic, datum }) => {
+    if (state === 'ready') return { ...base, ...executeRule(rule, datum) };
+    if (state === 'not-applicable') return { ...base, status: 'not-applicable' as const };
+    if (diagnostic) return { ...base, tool: 'scalar-threshold@1', diagnostic, status: 'indeterminate' as const };
+    return { ...base, status: 'indeterminate' as const,
+      diagnostic: { status: state === 'applicability-unconfirmed' ? 'clarification-required' : state, reason } };
+  });
   return { version: 1, modelVersion: evidenceSet.modelVersion, results };
 }

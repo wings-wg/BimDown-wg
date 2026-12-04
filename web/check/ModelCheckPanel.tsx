@@ -544,6 +544,9 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
   const activeReady = ready.filter(item => !excludedRules.has(item.id));
   const comparison = useMemo(() => report && baseline && report !== baseline
     ? compareModelCheckReports(baseline, report) : undefined, [report, baseline]);
+  const feasibilityByObject = useMemo(() => new Map(report?.feasibility?.results
+    .filter(row => row.phase !== 'rule-binding')
+    .map(row => [JSON.stringify([row.ruleId, row.object?.scope, row.object?.table, row.object?.id]), row])), [report]);
   const compiled = input?.items.filter(item => item.plan ? item.plan.kind !== 'blocked' : checkRule(item)).length ?? 0;
   const evidenceGapRules = [...new Set(baseline?.exportFeedback.map(item => item.ruleId))]
     .filter(id => activeReady.some(item => item.id === id));
@@ -900,9 +903,13 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
             const groupedCount = 'groupedCount' in row ? row.groupedCount : undefined;
             const windowProtection = 'windowProtection' in row ? row.windowProtection : undefined;
             const roomPlacement = 'roomPlacement' in row ? row.roomPlacement : undefined;
-            const evidenceFiles = row.object && status === 'indeterminate'
+            const preflight = status === 'indeterminate' ? feasibilityByObject.get(JSON.stringify(
+              [row.ruleId, row.object?.scope, row.object?.table, row.object?.id])) : undefined;
+            const identifiedFiles = preflight?.blockers.flatMap(blocker => blocker.file ? [blocker.file] : []) ?? [];
+            const evidenceFiles = identifiedFiles.length ? [...new Set(identifiedFiles)] : row.object && status === 'indeterminate'
               ? report.exportFeedback.find(item => item.ruleId === row.ruleId)?.files.map(path => path.replace('<楼层>', row.object!.scope))
               : undefined;
+            const evidenceFields = [...new Set(preflight?.blockers.flatMap(blocker => blocker.fields ?? []))];
             return <li key={JSON.stringify([row.ruleId, row.object])} className={status === 'fail' ? 'model-check-fail' : undefined}>
               <strong>{labels[status]} · {row.ruleId}</strong>
               {row.name && <span>{row.name}</span>}
@@ -948,6 +955,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
               {'reason' in row && row.reason && <small>{row.reason}</small>}
               {row.diagnosis && <small>{row.diagnosis.blockers.map(kind => blockerLabels[kind]).join('、')}</small>}
               {!!evidenceFiles?.length && <small>补证据文件 {evidenceFiles.join('、')}</small>}
+              {evidenceFields.length > 0 && <small>待复核字段 {evidenceFields.join('、')}</small>}
               {row.diagnosis?.candidate && <small>
                 {row.diagnosis.candidate.label} {measurement.format(row.diagnosis.candidate.value)} {row.diagnosis.candidate.unit}
                 {' · 待复核 · '}{row.diagnosis.candidate.source}

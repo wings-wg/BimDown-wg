@@ -83,6 +83,29 @@ async function reviewFixture() {
 }
 
 describe('conditional sill protection', () => {
+  it('compares the same window inventory with base, unreviewed and reviewed evidence', async () => {
+    const { evidence, run } = fixture();
+    const reviewed = structuredClone(evidence);
+    const base = await run(false);
+    Object.assign(evidence, { measurements: [], applicability: [], windowGuards: [], observations: [{
+      object: equal, revitUniqueId: 'synthetic-window-1',
+      modelFacts: { windowPlacement: { status: 'unreviewed', sillParameterM: 1.2 } },
+    }] });
+    const observed = await run();
+    Object.assign(evidence, reviewed);
+    const adopted = await run();
+    const states = (report: typeof base) => report.feasibility.results.map(({ state }) => state);
+    expect(states(base)).toEqual(Array(7).fill('applicability-unconfirmed'));
+    expect(states(observed)).toEqual(states(base));
+    expect(observed.results[0].diagnosis?.candidate?.value).toBe(1.2);
+    expect(states(adopted)).toEqual([
+      'ready', 'missing-data', 'ready', 'semantic-mismatch', 'not-applicable', 'missing-data', 'ready',
+    ]);
+    expect(adopted.results.map(row => row.status)).toEqual([
+      'pass', 'indeterminate', 'pass', 'indeterminate', 'not-applicable', 'indeterminate', 'fail',
+    ]);
+  });
+
   it('shows raw placement as a scoped candidate without fulfilling the sill measurement', async () => {
     const { evidence, run } = fixture();
     Object.assign(evidence, { observations: [
@@ -92,7 +115,7 @@ describe('conditional sill protection', () => {
         modelFacts: { windowPlacement: { status: 'unreviewed', sillParameterM: 1.2 } } },
     ] });
     evidence.applicability = evidence.applicability.filter(entry => entry.object !== equal && entry.object !== absent);
-    const { results } = await run();
+    const { results, feasibility } = await run();
     const result = (object: ReturnType<typeof window>) => results.find(row =>
       row.object && objectId(row.object) === objectId(object));
 
@@ -103,6 +126,10 @@ describe('conditional sill protection', () => {
       blockers: ['confirm-applicability'], candidate: { value: 1.2, source: expect.stringContaining('lv-1/window/w-1') },
     } });
     expect(result(absent)?.diagnosis).toEqual({ blockers: ['confirm-applicability'] });
+    expect(feasibility.results.find(row => row.object && objectId(row.object) === objectId(equal))).toMatchObject({
+      phase: 'preflight', state: 'applicability-unconfirmed',
+      blockers: [{ reasonCode: 'missing-applicability', action: 'review-applicability' }],
+    });
   });
 
   it('requires both the threshold and the original conditional requirement, including strict comparison', () => {
@@ -146,8 +173,23 @@ describe('conditional sill protection', () => {
       expect.objectContaining({ object: excluded, status: 'not-applicable' }),
     ]));
     expect(report.exportFeedback[0].fields).toContain(WINDOW_SILL_HEIGHT);
+    const admission = (object: ReturnType<typeof window>) => report.feasibility.results
+      .find(row => row.object && objectId(row.object) === objectId(object));
+    for (const object of [equal, absent, protectedWindow]) {
+      expect(admission(object)).toMatchObject({ ruleId: 'JT-11', ruleVersion: 'pal-1', phase: 'preflight', state: 'ready', blockers: [] });
+      expect(admission(object)).not.toHaveProperty('status');
+    }
+    expect(admission(uncertain)).toMatchObject({ state: 'missing-data', blockers: [
+      { code: 'confirm-window-guard', reasonCode: 'missing-guard', action: 'supplement-evidence',
+        file: 'engineering_evidence.json', fields: ['windowGuards', 'windowGuards.location'] },
+    ] });
+    expect(admission(wrongBasis)).toMatchObject({ state: 'semantic-mismatch', blockers: [
+      { reasonCode: 'wrong-sill-basis', fields: ['measurements.windowSillBasis'] },
+    ] });
+    expect(admission(excluded)).toMatchObject({ state: 'not-applicable', blockers: [] });
     const withoutEvidence = await run(false);
     expect(withoutEvidence.results.every(row => row.status === 'indeterminate')).toBe(true);
+    expect(withoutEvidence.feasibility.results.every(row => row.state === 'applicability-unconfirmed')).toBe(true);
     const comparison = compareModelCheckReports(withoutEvidence, report);
     expect(comparison.runs[0].changes).toEqual({ plan: false, evidence: true, review: false });
     expect(comparison.changes).toContainEqual(expect.objectContaining({ object: absent, before: 'indeterminate', after: 'fail' }));
@@ -163,7 +205,11 @@ describe('conditional sill protection', () => {
     }));
     expect(conflicts.results.find(row => row.object?.id === equal.id && row.object.scope === equal.scope)?.status).toBe('pass');
     evidence.modelRevision = 'stale-export';
-    expect((await run()).results.every(row => row.diagnosis?.blockers.includes('invalid-evidence'))).toBe(true);
+    const stale = await run();
+    expect(stale.results.every(row => row.diagnosis?.blockers.includes('invalid-evidence'))).toBe(true);
+    expect(stale.feasibility.results).toMatchObject(stale.results.map(({ object }) => ({
+      object, state: 'stale-version', blockers: [{ reasonCode: 'model-revision-mismatch', action: 'refresh-binding' }],
+    })));
     files.delete('lv-1/window.csv');
     files.delete('lv-2/window.csv');
     expect((await run()).results).toMatchObject([{ object: null, status: 'indeterminate', diagnosis: { blockers: ['missing-object'] } }]);

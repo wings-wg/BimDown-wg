@@ -22,7 +22,7 @@ const ROOT_NOTE_FILE = /^(LICEN[CS]E|COPYING|NOTICE|README|CREDITS)(\.(txt|md))?
 const MIN_FORMAT_VERSION = 2;
 
 /** Fields of project_metadata.json — keep in sync with spec/project_metadata.schema.yaml. */
-export const PROJECT_METADATA_FIELDS = ['format_version', 'project_name', 'project_number', 'client', 'address', 'units', 'source', 'spatial_z', 'discipline', 'numbering'];
+export const PROJECT_METADATA_FIELDS = ['format_version', 'project_name', 'project_number', 'client', 'address', 'units', 'source', 'engineering_revision', 'spatial_z', 'discipline', 'numbering'];
 
 export function validateStructure(dir: string): string[] {
   const issues: string[] = [];
@@ -115,11 +115,11 @@ export function validateStructure(dir: string): string[] {
   const topEntries = readdirSync(dir);
   for (const f of topEntries) {
     if (f === 'global' || /^lv-.+$/.test(f)) continue;
-    if (f === 'project_metadata.json' || f === 'project-config.json') continue;
+    if (f === 'project_metadata.json' || f === 'project-config.json' || f === 'engineering_evidence.json') continue;
     if (f === '_IdMap.csv' || ASSET_DIRS.has(f)) continue;
     if (f.startsWith('.')) continue;
     if (ROOT_NOTE_FILE.test(f)) continue;
-    issues.push(`${f}  unexpected entry in project root — only global/, lv-{n}/, mesh/, underlays/, _IdMap.csv, project_metadata.json, project-config.json and LICENSE/README notes are allowed`);
+    issues.push(`${f}  unexpected entry in project root — only global/, lv-{n}/, mesh/, underlays/, _IdMap.csv, project_metadata.json, project-config.json, engineering_evidence.json and LICENSE/README notes are allowed`);
   }
 
   issues.push(...validateUnderlayFiles(dir));
@@ -153,6 +153,10 @@ export function validateStructure(dir: string): string[] {
           if (!PROJECT_METADATA_FIELDS.includes(key)) {
             issues.push(`project_metadata.json  unknown field "${key}"`);
           }
+        }
+        if (metadata.engineering_revision !== undefined &&
+            (typeof metadata.engineering_revision !== 'string' || !metadata.engineering_revision.trim())) {
+          issues.push('project_metadata.json  "engineering_revision" must be a non-empty string');
         }
         if (metadata.spatial_z !== undefined && metadata.spatial_z !== 'absolute') {
           issues.push(`project_metadata.json  invalid "spatial_z": ${JSON.stringify(metadata.spatial_z)} — must be "absolute"`);

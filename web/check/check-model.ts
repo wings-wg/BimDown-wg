@@ -5,13 +5,13 @@ import { checkClearHeight } from './core/clear-height.js';
 import { HEIGHT, ROOM_NET_AREA, type CheckItem } from './check-import.js';
 import { isStoreyPair, manualHeightMetres, storeyHeightMetres, type StoreyChoice } from './storey-height.js';
 import { buildExportFeedback } from './export-feedback.js';
-import { objectId, parseEvidence, readScopedObjectRows, readToolEvidence, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
+import { objectId, parseEvidence, readScopedObjectRows, readToolEvidence, StaleEvidenceError, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import { indexStoreyHeightReviews, resolveStoreyHeightReview } from './storey-height-review.js';
 import { toolObjectFingerprint } from './tool-review-binding.js';
 import { DOOR_WIDTH } from './door-width.js';
 import { checkSpaceOverlap } from './space-overlap.js';
 import { TOOL_PROFILES, executeToolRecipe, textPresent } from './core/tool-recipes.js';
-import { diagnosePalResults } from './pal-readiness.js';
+import { buildPalFeasibility, diagnosePalResults } from './pal-readiness.js';
 import { CLEAR_HEIGHT_EXECUTOR, checkRule, fingerprint, runFingerprint } from './check-run-fingerprint.js';
 import { indexCheckEvidence } from './check-evidence-fingerprint.js';
 import { checkStairHeadroom, readStairHeadroomInventory } from './stair-headroom.js';
@@ -123,9 +123,13 @@ export async function runModelCheck(
   const projectRevision = metadata?.engineering_revision;
   let sidecar: ReturnType<typeof parseEvidence> | undefined;
   let sidecarError: string | undefined;
+  let sidecarStale = false;
   if (evidenceText) {
     try { sidecar = parseEvidence(evidenceText, projectRevision); }
-    catch (error) { sidecarError = error instanceof Error ? error.message : '工程证据文件无法读取。'; }
+    catch (error) {
+      sidecarError = error instanceof Error ? error.message : '工程证据文件无法读取。';
+      sidecarStale = error instanceof StaleEvidenceError;
+    }
   }
   const projectHeightReviews = indexClearHeightReviews(sidecar?.roomClearHeightReviews);
   const roomSources = new Map(inventory?.data.map(floor => [floor.level.id, floor]));
@@ -284,8 +288,10 @@ export async function runModelCheck(
   const groupedResults = groupedRules.map(rule =>
     checkGroupedCount(rule, projectId, groupedInspections.get(rule.profile)!, modelVersion, sidecar, sidecarError));
   const guards = windows && readWindowGuards(sidecar?.windowGuards);
-  const conditionalResults = windows && guards ? (await Promise.all(conditionalRules.map(rule =>
-    checkWindowSillProtection(rule, windows, guards, modelVersion, levelIndex, sidecar, sidecarError)))).flat() : [];
+  const windowChecks = windows && guards ? await Promise.all(conditionalRules.map(rule =>
+    checkWindowSillProtection(rule, windows, guards, modelVersion, levelIndex, sidecar,
+      sidecarError ? { reason: sidecarError, stale: sidecarStale } : undefined))) : [];
+  const conditionalResults = windowChecks.flatMap(check => check.results);
   const placement = placementRooms && indexRoomPlacement(sidecar?.roomPlacement);
   const placementResults = placementRooms && placement ? (await Promise.all(placementRules.map(rule =>
     checkRoomPlacement(rule, placementRooms, levelIndex, modelVersion, sidecar, sidecarError, placement)))).flat() : [];
@@ -297,6 +303,7 @@ export async function runModelCheck(
     ...componentResults, ...dwellingResults, ...groupedResults, ...conditionalResults, ...placementResults], {
     levels, scale, evidence: sidecar, evidenceError: sidecarError, roomOutlines, manualRoomEntries: clearHeightInput?.entries,
   });
+  const feasibility = buildPalFeasibility(items, results, windowChecks.flatMap(check => check.feasibility), modelVersion);
   const observedByTable: Record<string, number> = Object.create(null);
   for (const { object } of sidecar?.observations.values() ?? [])
     observedByTable[object.table] = (observedByTable[object.table] ?? 0) + 1;
@@ -342,7 +349,7 @@ export async function runModelCheck(
         await fingerprint(await Promise.all([tableEvidence(table), sidecarParts(item)])), await localReview) : undefined,
     };
   }));
-  return { ...result, unit, results, clauseTrace, evidenceInventory: {
+  return { ...result, unit, results, clauseTrace, feasibility, evidenceInventory: {
     revision: typeof projectRevision === 'string' ? projectRevision : undefined,
     status: sidecarError ? 'invalid' as const : sidecar ? 'loaded' as const : 'missing' as const,
     error: sidecarError, observedByTable,
@@ -352,7 +359,7 @@ export async function runModelCheck(
     savedClearHeightReviews: projectHeightReviews.invalid ? 0 : projectHeightReviews.entries.size - projectHeightReviews.duplicates.size,
     roomExport: sidecar?.roomExport,
     dwellingInventory: dwellingInventory?.inventory,
-  }, exportFeedback: buildExportFeedback(items, results),
+  }, exportFeedback: buildExportFeedback(items, feasibility),
     pending: items.filter(item => !checkRule(item))
       .map(item => ({ ...item, status: 'indeterminate' as const })) };
 }

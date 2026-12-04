@@ -1,6 +1,8 @@
 import type { EngineeringDatum } from './core/index.js';
 import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
+import { feasibilityBlocker, type FeasibilityReport, type FeasibilityFinding, type FeasibilityState } from './core/feasibility.js';
 import type { CheckItem } from './check-import.js';
+import { checkRule } from './check-run-fingerprint.js';
 import { HEIGHT, ROOM_NET_AREA } from './pal-plan.js';
 import { isStoreyPair, storeyHeightMetres, suggestStoreyChoices, type ModelLevel } from './storey-height.js';
 import { objectId, type parseEvidence } from './tool-evidence.js';
@@ -8,6 +10,7 @@ import { objectId, type parseEvidence } from './tool-evidence.js';
 type ObjectRef = EngineeringDatum['object'];
 type Evidence = ReturnType<typeof parseEvidence>;
 type Finding = { ruleId: string; object: ObjectRef | null; status: string; blocker?: Blocker };
+type DiagnosedFinding = Finding & { ruleVersion: string; reason?: string; diagnosis?: PalDiagnosis };
 
 export const blockerLabels = {
   'missing-object': '未导出核查对象',
@@ -42,6 +45,44 @@ export type ModelCandidate = { label: string; value: number; unit: 'm' | 'm²'; 
 export interface PalDiagnosis {
   blockers: Blocker[];
   candidate?: ModelCandidate;
+}
+
+function blockerState(blocker: Blocker): FeasibilityState {
+  if (blocker === 'confirm-applicability') return 'applicability-unconfirmed';
+  if (blocker === 'invalid-evidence' || blocker === 'input-conflict' || blocker === 'execution-input')
+    return 'semantic-mismatch';
+  return 'missing-data';
+}
+
+/** Legacy tools disclose that their blockers were obtained through their existing result path. */
+export function buildPalFeasibility(
+  items: readonly CheckItem[], rows: readonly DiagnosedFinding[], preflight: readonly FeasibilityFinding[], modelVersion: string,
+): FeasibilityReport {
+  const itemsById = new Map(items.map(item => [item.id, item]));
+  const evaluatedRules = new Set(preflight.map(finding => finding.ruleId));
+  const results = [...preflight];
+  for (const row of rows) {
+    if (evaluatedRules.has(row.ruleId)) continue;
+    const tool = itemsById.get(row.ruleId)?.libraryTool;
+    const codes = row.diagnosis?.blockers ?? (row.status === 'indeterminate' ? ['execution-input'] : []);
+    const state = row.status === 'indeterminate' ? blockerState(codes[0] ?? 'execution-input')
+      : row.status === 'not-applicable' ? 'not-applicable'
+      : tool?.recipe.operation === 'difference' ? 'derivable' : 'ready';
+    const reason = state === 'ready' || state === 'derivable' ? '核查所需证据已绑定。'
+      : row.reason ?? (codes.length ? blockerLabels[codes[0]] : '不适用。');
+    results.push({ ruleId: row.ruleId, ruleVersion: row.ruleVersion, object: row.object, phase: 'result-adapter',
+      state, reason, blockers: codes.map(code => feasibilityBlocker(blockerState(code), code)) });
+  }
+  for (const item of items) {
+    if (checkRule(item)) continue;
+    const gap = item.plan?.kind === 'blocked' ? item.plan.gap : undefined;
+    const toolPlan = item.plan?.kind === 'tool-draft' || item.plan?.kind === 'registered-tool' || item.plan?.kind === 'door-clear-width-by-use';
+    const state = gap === 'missing-tool' || toolPlan ? 'unsupported-tool'
+      : gap === 'external-evidence' ? 'missing-data' : 'clarification-required';
+    results.push({ ruleId: item.id, ruleVersion: null, object: null, phase: 'rule-binding', state,
+      reason: item.reason ?? '待编译或审核规则。', blockers: [feasibilityBlocker(state, gap ?? state)] });
+  }
+  return { version: 1, modelVersion, results };
 }
 
 interface Inputs {

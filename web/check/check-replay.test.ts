@@ -33,16 +33,32 @@ describe('self-contained model-check replay', () => {
     expect(await fingerprint(restored.report)).toBe(await fingerprint(report));
     expect(restored.report.results.some(row => row.status === 'fail')).toBe(true);
     expect(restored.report.results.some(row => row.status === 'indeterminate')).toBe(true);
+    expect(restored.report.feasibility).toEqual(report.feasibility);
+  });
+
+  it('uses the old report projection for historical v1 snapshots', async () => {
+    const f = await fixture(); const { replay, report } = await f.capture();
+    const { feasibility: _feasibility, ...legacyReport } = report;
+    delete replay.expected.reportSchema;
+    replay.expected.reportDigest = await fingerprint(legacyReport);
+    const result = await replayModelCheck(await resign(replay));
+    expect(result.status).toBe('match');
+    expect(result.report.feasibility).toEqual(report.feasibility);
   });
 
   it('retains pending clauses as data while replaying the executable rules', async () => {
     const f = await fixture();
     const pending = { id: 'PENDING-1', title: '尚无工具的合成条款', reason: '缺少已注册工具',
+      plan: { kind: 'blocked', gap: 'missing-tool', reason: '缺少已注册工具' } as const,
       source: { document: '合成需求表', locator: '第2行', text: '合成不可执行需求' } };
     const captured = await runModelCheckWithReplay(f.ds, [offlineRules()[0], pending], new Map(), f.raw);
     const result = await replayModelCheck(captured.replay);
     expect(result.status).toBe('match');
     expect(result.report.pending).toMatchObject([{ id: pending.id, status: 'indeterminate', reason: pending.reason }]);
+    expect(result.report.feasibility.results).toContainEqual(expect.objectContaining({
+      ruleId: pending.id, state: 'unsupported-tool', phase: 'rule-binding', object: null,
+      blockers: [{ code: 'missing-tool', action: 'supply-tool' }],
+    }));
   });
 
   it('retains explicit session storey and temporary room review inputs', async () => {

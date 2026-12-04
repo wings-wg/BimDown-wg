@@ -1,7 +1,8 @@
 import type { CheckItem } from './check-import.js';
 import { HEIGHT, ROOM_NET_AREA } from './pal-plan.js';
 import { toolDataContract } from './tool-evidence.js';
-import type { Blocker, PalDiagnosis } from './pal-readiness.js';
+import { blockerLabels, type Blocker } from './pal-readiness.js';
+import { permitsPlan, type FeasibilityReport } from './core/feasibility.js';
 import { groupedCountProfiles } from './grouped-count-rule.js';
 import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
 
@@ -16,14 +17,17 @@ export interface ExportFeedback {
 }
 
 /** Use engineering evidence contracts; don't infer export instructions from provider prose. */
-export function buildExportFeedback(items: CheckItem[], results: { ruleId: string; status: string; diagnosis?: PalDiagnosis }[]): ExportFeedback[] {
+export function buildExportFeedback(items: CheckItem[], report: FeasibilityReport): ExportFeedback[] {
   const unresolved = new Map<string, { affected: number; counts: Map<Blocker, number> }>();
-  for (const result of results) {
-    if (result.status !== 'indeterminate') continue;
+  for (const result of report.results) {
+    if (result.phase === 'rule-binding' || permitsPlan(result.state) || result.state === 'not-applicable') continue;
     const entry = unresolved.get(result.ruleId) ?? { affected: 0, counts: new Map<Blocker, number>() };
     entry.affected++;
-    for (const kind of result.diagnosis?.blockers ?? [])
+    for (const { code } of result.blockers) {
+      if (!Object.hasOwn(blockerLabels, code)) continue;
+      const kind = code as Blocker;
       entry.counts.set(kind, (entry.counts.get(kind) ?? 0) + 1);
+    }
     unresolved.set(result.ruleId, entry);
   }
   return items.flatMap(item => {

@@ -1,6 +1,7 @@
 import { parseCsv, type DataSource } from 'bimdown-editor';
 import type { EngineeringDatum } from './core/index.js';
 import type { ScalarEvidenceSet } from './core/rule-set.js';
+import { evidenceEnvelopeStatus, objectId, readModelCatalog, type ScopedObjectRow } from './core/model-catalog.js';
 import { executeToolRecipe, parseToolRecipe, textPresent, TOOL_PROFILES, toolId, type ToolEntry, type ToolMeasurement, type ToolRecipe } from './core/tool-recipes.js';
 import type { CheckItem } from './check-import.js';
 import { DOOR_WIDTH, doorUses, doorReviewFingerprint, type DoorUse } from './door-width.js';
@@ -9,6 +10,7 @@ import type { ModelLevel } from './storey-height.js';
 import { readToolObjectBindings } from './tool-review-binding.js';
 
 export const TOOL_EVIDENCE_PATH = 'engineering_evidence.json';
+export class StaleEvidenceError extends Error {}
 type Reader = Pick<DataSource, 'fetchText'>;
 export async function readEngineeringEvidenceText(ds: Reader & Pick<DataSource, 'listFiles'>) {
   const raw = await ds.fetchText(TOOL_EVIDENCE_PATH);
@@ -21,7 +23,7 @@ type Target = ScalarEvidenceSet['targets'][number];
 type Applicable = Target['applicability'][number] & { object: ObjectRef; applicability: string;
   dwellingCountBasis?: unknown; windowKind?: unknown; roomReviewFingerprint?: unknown; windowReviewFingerprint?: unknown; doorReviewFingerprint?: unknown; stairReviewFingerprint?: unknown; overlapRoomFingerprint?: unknown; toolReviewFingerprint?: unknown };
 type Fact = ToolMeasurement & { object: ObjectRef; concept: string; windowSillBasis?: unknown; boundaryRef?: unknown; toolReviewFingerprint?: unknown; windowReviewFingerprint?: unknown; doorReviewFingerprint?: unknown; stairReviewFingerprint?: unknown };
-export const objectId = ({ scope, table, id }: ObjectRef) => JSON.stringify([scope, table, id]);
+export { objectId, type ScopedObjectRow };
 const validRef = (value: ObjectRef | undefined) => value && [value.scope, value.table, value.id].every(textPresent) &&
   !/[/\\:\0]/.test(value.scope) && !['.', '..'].includes(value.scope);
 export type DoorUseEvidence = { object: ObjectRef; use: DoorUse; source: string; confirmed: boolean;
@@ -69,14 +71,15 @@ export function parseEvidence(text: string | null, projectRevision?: string) {
     spaceRelations?: unknown; observations?: unknown; roomExport?: unknown; stairHeadroomCoverage?: unknown;
     dwellingInventory?: unknown; windowGuards?: unknown; countInventories?: Record<string, unknown>; roomPlacement?: unknown;
     roomClearHeightReviews?: unknown; storeyHeightReviews?: unknown; structuralDesignLife?: unknown };
-  if (value?.version !== 1 || !Array.isArray(value.measurements) || !Array.isArray(value.applicability) ||
+  const envelope = evidenceEnvelopeStatus(value, projectRevision);
+  if (envelope === 'invalid' || !Array.isArray(value.measurements) || !Array.isArray(value.applicability) ||
       (value.doorUses !== undefined && !Array.isArray(value.doorUses)) ||
       (value.clearHeightAreas !== undefined && !Array.isArray(value.clearHeightAreas)) ||
       value.measurements.length + value.applicability.length + (value.doorUses?.length ?? 0) +
         (value.clearHeightAreas?.length ?? 0) > 100_000)
     throw new Error(`${TOOL_EVIDENCE_PATH} 格式无效或超过限制。`);
-  if (!textPresent(projectRevision) || value.modelRevision !== projectRevision)
-    throw new Error('证据文件的 modelRevision 必须匹配 project_metadata.json 的 engineering_revision。');
+  if (envelope === 'stale')
+    throw new StaleEvidenceError('证据文件的 modelRevision 必须匹配 project_metadata.json 的 engineering_revision。');
   for (const fact of value.measurements) {
     if (!fact || !validRef(fact.object) || !textPresent(fact.concept) || !Number.isFinite(fact.value) ||
         !['m', 'mm'].includes(fact.unit) || !textPresent(fact.source) || typeof fact.confirmed !== 'boolean')
@@ -148,13 +151,14 @@ export async function readScopedToolMeasurements(ds: Reader, tool: ToolEntry, ob
   const recipe = parseToolRecipe(tool.recipe);
   if (!recipe || tool.status !== 'active' || tool.id !== toolId(recipe))
     throw new Error('量测工具未启用或版本无效。');
-  if (objects.some(object => object.table !== TOOL_PROFILES[recipe.concept].table ||
+  const table = TOOL_PROFILES[recipe.concept].table;
+  if (objects.some(object => object.table !== table ||
       !validRef(object) || /[\\/:]/.test(object.scope) || object.scope === '.' || object.scope === '..'))
     throw new Error('量测对象缺少有效的楼层、构件表或 ID。');
-  const paths = [...new Set(objects.map(object => `${object.scope}/${object.table}.csv`))];
-  const [text, metadata, tables] = await Promise.all([
+  const scopes = [...new Set(objects.map(object => object.scope))].map(id => ({ id, name: id }));
+  const [text, metadata, inventory] = await Promise.all([
     ds.fetchText(TOOL_EVIDENCE_PATH), ds.fetchText('project_metadata.json'),
-    Promise.all(paths.map(async path => [path, parseCsv((await ds.fetchText(path) ?? '').replace(/^\uFEFF/, ''))] as const)),
+    readScopedObjectRows(ds, scopes, [table]),
   ]);
   let parsed: ReturnType<typeof parseEvidence>;
   try {
@@ -163,17 +167,18 @@ export async function readScopedToolMeasurements(ds: Reader, tool: ToolEntry, ob
     const reason = error instanceof Error ? error.message : '工程证据文件无效。';
     return objects.map(object => ({ object, result: { reason } }));
   }
-  const rows = new Map(tables);
   const stamped = objects.filter(object => recipe.inputs.some(input => parsed.facts.get(objectId(object))?.get(input)?.toolReviewFingerprint !== undefined));
   const levelData = recipe.concept === DOOR_WIDTH || stamped.length ? await readCheckLevels(ds) : undefined;
   const levels = levelData?.levels ?? [];
   const bindings = stamped.length ? await readToolObjectBindings(ds, levels, levelData?.unit, stamped.flatMap(object => {
-    const matches = rows.get(`${object.scope}/${object.table}.csv`)?.filter(row => row.id === object.id);
-    return matches?.length === 1 ? [{ object, row: matches[0] }] : [];
+    const key = objectId(object);
+    const match = inventory.objects.get(key);
+    return match && !inventory.ambiguous.has(key) ? [match] : [];
   })) : undefined;
   return Promise.all(objects.map(async object => {
     const key = objectId(object);
-    if (rows.get(`${object.scope}/${object.table}.csv`)?.filter(row => row.id === object.id).length !== 1 ||
+    const entry = inventory.objects.get(key);
+    if (!entry || inventory.ambiguous.has(key) ||
         recipe.inputs.some(field => parsed.duplicate.has(JSON.stringify([key, field]))))
       return { object, result: { reason: '构件或量测记录缺失、重复，无法唯一绑定。' } };
     if (recipe.inputs.some(input => {
@@ -183,37 +188,15 @@ export async function readScopedToolMeasurements(ds: Reader, tool: ToolEntry, ob
     const width = parsed.facts.get(key)?.get(DOOR_WIDTH);
     if (recipe.concept === DOOR_WIDTH && width?.doorReviewFingerprint !== undefined) {
       const level = levels.find(entry => entry.id === object.scope);
-      const row = rows.get(`${object.scope}/door.csv`)!.find(row => row.id === object.id)!;
-      if (!level || width.doorReviewFingerprint !== await doorReviewFingerprint(level, row))
+      if (!level || width.doorReviewFingerprint !== await doorReviewFingerprint(level, entry.row))
         return { object, result: { reason: '门或楼层记录已变化，请重新复核净宽。' } };
     }
     return { object, result: executeToolRecipe(recipe, parsed.facts.get(key) ?? new Map()) };
   }));
 }
 
-export type ScopedObjectRow = { object: ObjectRef; name: string; row: Record<string, string> };
-
-export async function readScopedObjectRows(ds: Reader, levels: { id: string; name: string }[], tables: readonly string[]) {
-  const sources = await Promise.all(levels.flatMap(level => tables.map(async table => ({
-      level, table, text: await ds.fetchText(`${level.id}/${table}.csv`),
-    }))));
-  const objects = new Map<string, ScopedObjectRow>();
-  const ambiguous = new Set<string>();
-  const missingIds = new Set<string>();
-  for (const { level, table, text: csv } of sources) {
-    if (!csv) continue;
-    for (const row of parseCsv(csv.replace(/^\uFEFF/, ''))) {
-      if (!textPresent(row.id)) {
-        missingIds.add(`${level.id}/${table}.csv`);
-        continue;
-      }
-      const object = { scope: level.id, table, id: row.id };
-      const key = objectId(object);
-      if (objects.has(key)) ambiguous.add(key);
-      objects.set(key, { object, name: `${level.name} · ${row.name || row.number || row.id}`, row });
-    }
-  }
-  return { sources, objects, ambiguous, missingIds };
+export function readScopedObjectRows(ds: Reader, levels: { id: string; name: string }[], tables: readonly string[]) {
+  return readModelCatalog(path => ds.fetchText(path), levels, tables, parseCsv);
 }
 
 export async function readToolEvidence(ds: Reader, levels: ModelLevel[], items: CheckItem[], metadata: string | null, text: string | null) {

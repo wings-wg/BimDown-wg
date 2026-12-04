@@ -22,7 +22,7 @@ export type CheckReplay = {
   inputs: { items: CheckItem[]; choices: [string, StoreyChoice][]; reviewedLevels: (string | null)[];
     clearHeight?: { snapshot: string; entries: [string, RoomClearHeightEntry][] } };
   files: { path: string; text: string | null; digest: string }[];
-  expected: { modelVersion: string; reportDigest: string };
+  expected: { modelVersion: string; reportDigest: string; reportSchema?: 'feasibility-v1' };
   digest: string;
 };
 
@@ -119,7 +119,7 @@ async function captureModelCheck(ds: Pick<DataSource, 'fetchText'>, items: Argum
     return { path, text, digest: await fingerprint(text) };
   }));
   const base: Omit<CheckReplay, 'digest'> = { kind: 'bimdown-model-check-replay', version: 1, inputs, files,
-    expected: { modelVersion: report.modelVersion, reportDigest: await fingerprint(report) } };
+    expected: { modelVersion: report.modelVersion, reportDigest: await fingerprint(report), reportSchema: 'feasibility-v1' } };
   const replay: CheckReplay = { ...base, digest: await replayDigest(base) };
   if (bytes(JSON.stringify(replay)) > REPLAY_MAX_BYTES) throw new ReplayCaptureLimitError('复算包超过 50 MiB，请缩小模型范围。');
   return { report, replay };
@@ -144,6 +144,7 @@ export async function readCheckReplay(value: unknown): Promise<CheckReplay> {
   const packet = JSON.parse(json) as CheckReplay;
   if (packet?.kind !== 'bimdown-model-check-replay' || packet.version !== 1 || !hash(packet.digest) ||
       !hash(packet.expected?.modelVersion) || !hash(packet.expected.reportDigest) || !Array.isArray(packet.files) ||
+      (packet.expected.reportSchema !== undefined && packet.expected.reportSchema !== 'feasibility-v1') ||
       !packet.files.length || packet.files.length > MAX_FILES) throw new Error('复算包版本或清单格式无效。');
   const paths = new Set<string>();
   for (const file of packet.files) {
@@ -161,7 +162,8 @@ export async function readCheckReplay(value: unknown): Promise<CheckReplay> {
 export async function replayModelCheck(value: unknown) {
   const packet = await readCheckReplay(value);
   const report = await execute(packet.inputs, new Map(packet.files.map(file => [file.path, file.text])));
-  const actualDigest = await fingerprint(report);
+  const { feasibility: _feasibility, ...legacyReport } = report;
+  const actualDigest = await fingerprint(packet.expected.reportSchema === 'feasibility-v1' ? report : legacyReport);
   return { status: actualDigest === packet.expected.reportDigest && report.modelVersion === packet.expected.modelVersion ? 'match' as const : 'different' as const,
     expectedDigest: packet.expected.reportDigest, actualDigest, report };
 }

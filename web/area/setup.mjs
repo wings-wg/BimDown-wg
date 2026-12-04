@@ -57,7 +57,7 @@ for (const file of ['ModelCheckPanel.tsx', 'ModelCheckLibrary.tsx', 'RoomClearHe
   'conditional-requirement.ts', 'window-sill-protection.ts', 'window-sill-protection.test.ts', 'window-sill-review.ts', 'WindowSillReviewFields.tsx',
   'room-placement.ts', 'room-placement-rule.ts', 'room-placement-review.ts', 'RoomPlacementFields.tsx', 'room-placement.test.ts', 'model-check.css'])
   copyChanged(join(root, 'web', 'check', file), join(check, file));
-for (const file of ['index.ts', 'rule-set.ts', 'clear-height.ts', 'decimal.ts', 'dwelling-count.ts', 'inventory-count.ts', 'tool-recipes.ts'])
+for (const file of ['index.ts', 'model-catalog.ts', 'feasibility.ts', 'rule-set.ts', 'clear-height.ts', 'decimal.ts', 'dwelling-count.ts', 'inventory-count.ts', 'tool-recipes.ts'])
   copyChanged(join(root, 'cli', 'src', 'engineering', file), join(check, 'core', file));
 for (const file of ['geojson-to-jsts.ts', 'jsts-exports.ts'])
   copyChanged(join(root, 'cli', 'src', 'geo', file), join(check, 'geo', file));

@@ -94,5 +94,11 @@ export { inspectPropertyModelEvidence, type PropertyModelEvidence } from './area
 export { validateRule, diagnose, executeRule, STRUCTURAL_DESIGN_LIFE, type EngineeringRule, type EngineeringDatum, type Diagnostic } from './engineering/index.js';
 export { executeAreaAllocation, type AreaAllocationCase } from './engineering/allocation.js';
 export { executeSpaceOverlap, type SpaceOverlapCase } from './engineering/overlap.js';
-export { runScalarRuleSet, type ScalarRuleSet, type ScalarEvidenceSet } from './engineering/rule-set.js';
+export { diagnoseScalarRuleSet, runScalarRuleSet, type FeasibilityState, type ScalarRuleSet, type ScalarEvidenceSet } from './engineering/rule-set.js';
+export { permitsPlan, type FeasibilityBlocker, type FeasibilityFinding, type FeasibilityReport } from './engineering/feasibility.js';
+export { readModelCatalog, type ObjectRef, type ScopedObjectRow } from './engineering/model-catalog.js';
+export { inspectEngineeringProject, verifyScalarProjectInventory } from './engineering/project-catalog.js';
+export { diagnoseEngineeringBatch, runEngineeringBatch, type EngineeringBatch, type EngineeringToolContract } from './engineering/batch.js';
+export { runEngineeringStudy, replayEngineeringStudy, compareEngineeringStudies, type EngineeringStudy, type EngineeringStudyRun } from './engineering/study.js';
+export { appendEngineeringUpdate, readEngineeringUpdates, type EngineeringUpdateEvent, type EngineeringUpdateLedger } from './engineering/updates.js';
 export { checkInventoryCount, countClassifiedMembers } from './engineering/inventory-count.js';

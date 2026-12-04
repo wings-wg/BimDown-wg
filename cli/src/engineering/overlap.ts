@@ -2,7 +2,7 @@ import { polygonArea } from '../area/index.js';
 import { geoJsonToJsts, type JstsGeometry } from '../geo/geojson-to-jsts.js';
 import { validateRule, type EngineeringDatum, type EngineeringRule } from './index.js';
 
-interface SpaceFootprint {
+export interface SpaceFootprint {
   object: EngineeringDatum['object'];
   source: string;
   confirmed: boolean;
@@ -42,23 +42,30 @@ function intersectionPolygons(geometry: JstsGeometry): number[][][][] {
   }
 }
 
-export function executeSpaceOverlap(plan: SpaceOverlapCase) {
+export function diagnoseSpaceOverlap(plan: SpaceOverlapCase) {
   const { rule, footprints } = plan;
   validateRule(rule);
+  if (!rule.reviewed) return { status: 'clarification-required', reason: 'Candidate rule requires review' } as const;
+  if (rule.concept !== 'space.projected-overlap-area' || rule.unit !== 'm2' || !['m', 'mm'].includes(plan.unit))
+    return { status: 'unsupported', reason: 'Expected projected overlap area in square metres and coordinates in metres or millimetres' } as const;
+  if (!hasText(plan.frame) || !hasText(plan.modelVersion) || !Array.isArray(footprints) || footprints.length !== 2 ||
+      footprints.some(item => !item || !Array.isArray(item.rings) || !hasText(item.source) ||
+        ![item.object?.scope, item.object?.table, item.object?.id].every(hasText)))
+    return { status: 'missing-data', reason: 'Two sourced footprints, scoped IDs, model version and a shared coordinate frame are required' } as const;
+  if (footprints.some(item => item.confirmed !== true) || footprints[0].object.scope === footprints[1].object.scope)
+    return { status: 'clarification-required', reason: 'Confirm both footprints in the same coordinate frame on distinct level scopes' } as const;
+  return { status: 'ready', reason: 'Reviewed footprints and coordinate frame are present', footprints } as const;
+}
+
+export function executeSpaceOverlap(plan: SpaceOverlapCase) {
+  const { rule } = plan;
+  const admission = diagnoseSpaceOverlap(plan);
   const base = { tool: 'space-overlap@1', ruleId: rule.id, ruleVersion: rule.version,
     source: rule.source, applicability: rule.applicability };
   const indeterminate = (status: string, reason: string) =>
     ({ ...base, status: 'indeterminate' as const, diagnostic: { status, reason } });
-  if (!rule.reviewed) return indeterminate('clarification-required', 'Candidate rule requires review');
-  if (rule.concept !== 'space.projected-overlap-area' || rule.unit !== 'm2' || !['m', 'mm'].includes(plan.unit))
-    return indeterminate('unsupported', 'Expected projected overlap area in square metres and coordinates in metres or millimetres');
-  if (!hasText(plan.frame) || !hasText(plan.modelVersion) || !Array.isArray(footprints) || footprints.length !== 2 ||
-      footprints.some(item => !item || !Array.isArray(item.rings) || !hasText(item.source) ||
-        ![item.object?.scope, item.object?.table, item.object?.id].every(hasText)))
-    return indeterminate('missing-data', 'Two sourced footprints, scoped IDs, model version and a shared coordinate frame are required');
-  if (footprints.some(item => item.confirmed !== true) || footprints[0].object.scope === footprints[1].object.scope)
-    return indeterminate('clarification-required', 'Confirm both footprints in the same coordinate frame on distinct level scopes');
-
+  if (admission.status !== 'ready') return indeterminate(admission.status, admission.reason);
+  const { footprints } = admission;
   try {
     const divisor = plan.unit === 'mm' ? 1000 : 1;
     const [first, second] = footprints.map(item => {

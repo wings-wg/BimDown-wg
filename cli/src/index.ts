@@ -5,7 +5,7 @@ import { buildRegistry, getSpecDir } from './schema/registry.js';
 import { schemaIndexLines, schemaTableLines } from './schema/schema-text.js';
 import { discoverLayout, listFiles } from './utils/fs.js';
 import { readCsv } from './utils/csv.js';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 declare const CLI_VERSION: string;
@@ -457,24 +457,16 @@ program.command('area-shanghai-2022 <project>')
 
 program.command('engineering-check <input>')
   .description('Execute reviewed scalar checks, area allocations and projected space overlaps')
+  .option('--diagnose', 'Report execution prerequisites without calculating results')
   .option('-o, --output <file>', 'Write auditable JSON results')
   .action(async (input, opts) => {
     try {
-      const { readFileSync } = await import('node:fs');
-      const { executeRule } = await import('./engineering/index.js');
-      const { executeAreaAllocation } = await import('./engineering/allocation.js');
-      const { executeSpaceOverlap } = await import('./engineering/overlap.js');
+      const { diagnoseEngineeringBatch, runEngineeringBatch } = await import('./engineering/batch.js');
       const batch = JSON.parse(readFileSync(input, 'utf8'));
-      if (!Array.isArray(batch.cases)) throw new Error('Expected cases array');
-      const results = batch.cases.map((item: any) => {
-        if (item.tool === 'area-allocation') return executeAreaAllocation(item);
-        if (item.tool === 'space-overlap') return executeSpaceOverlap(item);
-        if (item.tool !== undefined) throw new Error('Unsupported engineering tool');
-        return executeRule(item.rule, item.datum);
-      });
-      const output = JSON.stringify({ version: 1, results }, null, 2) + '\n';
-      if (opts.output) writeFileSync(opts.output, output); else console.log(output);
-      if (results.some((r: any) => r.status !== 'pass' && r.status !== 'success')) process.exitCode = 1;
+      const report = opts.diagnose ? diagnoseEngineeringBatch(batch) : runEngineeringBatch(batch);
+      writeEngineeringJson(report, opts.output);
+      const completed = opts.diagnose ? ['ready'] : ['pass', 'success'];
+      if (report.results.some(result => !completed.includes(result.status))) process.exitCode = 1;
     } catch (error) {
       console.error(`Engineering check failed: ${(error as Error).message}`);
       process.exitCode = 1;
@@ -483,21 +475,97 @@ program.command('engineering-check <input>')
 
 program.command('engineering-rule-set <rules> <evidence>')
   .description('Run reviewed scalar rules against an independently supplied target inventory')
+  .option('--diagnose', 'Report per-object applicability and evidence requirements before evaluation')
+  .option('--project <path>', 'Verify scoped targets and model revision against a BIMDown directory or ZIP')
   .option('-o, --output <file>', 'Write auditable JSON results')
   .action(async (rules, evidence, opts) => {
     try {
-      const { readFileSync } = await import('node:fs');
-      const { runScalarRuleSet } = await import('./engineering/rule-set.js');
-      const report = runScalarRuleSet(JSON.parse(readFileSync(rules, 'utf8')), JSON.parse(readFileSync(evidence, 'utf8')));
-      const output = JSON.stringify(report, null, 2) + '\n';
-      if (opts.output) writeFileSync(opts.output, output); else console.log(output);
-      if (report.results.some(result => result.status === 'fail' || result.status === 'indeterminate'))
-        process.exitCode = 1;
+      const { diagnoseScalarRuleSet, runScalarRuleSet } = await import('./engineering/rule-set.js');
+      const ruleSet = JSON.parse(readFileSync(rules, 'utf8'));
+      const evidenceSet = JSON.parse(readFileSync(evidence, 'utf8'));
+      let projectBinding;
+      if (opts.project) {
+        const { verifyScalarProjectInventory } = await import('./engineering/project-catalog.js');
+        projectBinding = await verifyScalarProjectInventory(opts.project, evidenceSet);
+      }
+      if (opts.diagnose) {
+        const report = diagnoseScalarRuleSet(ruleSet, evidenceSet);
+        writeEngineeringJson({ ...report, projectBinding }, opts.output);
+        if (report.results.some(result => !['ready', 'not-applicable'].includes(result.state))) process.exitCode = 1;
+      } else {
+        const report = runScalarRuleSet(ruleSet, evidenceSet);
+        writeEngineeringJson({ ...report, projectBinding }, opts.output);
+        if (report.results.some(result => result.status === 'fail' || result.status === 'indeterminate'))
+          process.exitCode = 1;
+      }
     } catch (error) {
       console.error(`Engineering rule set failed: ${(error as Error).message}`);
       process.exitCode = 1;
     }
   });
+
+function writeEngineeringJson(value: unknown, file?: string, exclusive = false) {
+  const json = JSON.stringify(value, null, 2) + '\n';
+  if (file) writeFileSync(file, json, { flag: exclusive ? 'wx' : 'w' }); else console.log(json);
+}
+
+async function engineeringAction(work: () => Promise<void>) {
+  try { await work(); }
+  catch (error) {
+    console.error((error as Error).message);
+    process.exitCode = 1;
+  }
+}
+
+program.command('engineering-catalog <project>')
+  .description('Inspect scoped objects and evidence references in a BIMDown directory or ZIP')
+  .requiredOption('--scope <dir...>', 'Scope directories, including global when needed')
+  .requiredOption('--table <name...>', 'Table names without the CSV suffix')
+  .option('-o, --output <file>', 'Write the catalog as JSON')
+  .action((project, options) => engineeringAction(async () => {
+    const { inspectEngineeringProject } = await import('./engineering/project-catalog.js');
+    writeEngineeringJson(await inspectEngineeringProject(project, options.scope, options.table), options.output);
+  }));
+
+const study = program.command('engineering-study').description('Run, replay and compare fixed engineering benchmarks');
+study.command('run <study>')
+  .option('-o, --output <file>', 'Write a fixed input and report snapshot')
+  .action((file, options) => engineeringAction(async () => {
+    const { runEngineeringStudy } = await import('./engineering/study.js');
+    writeEngineeringJson(runEngineeringStudy(JSON.parse(readFileSync(file, 'utf8'))), options.output, true);
+  }));
+study.command('replay <snapshot>')
+  .option('-o, --output <file>', 'Write replay and comparison')
+  .action((file, options) => engineeringAction(async () => {
+    const { replayEngineeringStudy } = await import('./engineering/study.js');
+    const result = replayEngineeringStudy(JSON.parse(readFileSync(file, 'utf8')));
+    writeEngineeringJson(result, options.output, true);
+    if (result.status !== 'match') process.exitCode = 1;
+  }));
+study.command('compare <baseline> <candidate>')
+  .option('-o, --output <file>', 'Write paired changes and regression metrics')
+  .action((baseline, candidate, options) => engineeringAction(async () => {
+    const { compareEngineeringStudies } = await import('./engineering/study.js');
+    writeEngineeringJson(compareEngineeringStudies(
+      JSON.parse(readFileSync(baseline, 'utf8')), JSON.parse(readFileSync(candidate, 'utf8')),
+    ), options.output, true);
+  }));
+
+const update = program.command('engineering-update').description('Validate versioned data, tool and program update records');
+update.command('append <event>')
+  .option('--ledger <file>', 'Previous ledger version')
+  .requiredOption('-o, --output <file>', 'Create a new ledger version')
+  .action((event, options) => engineeringAction(async () => {
+    const { appendEngineeringUpdate } = await import('./engineering/updates.js');
+    const ledger = options.ledger ? JSON.parse(readFileSync(options.ledger, 'utf8')) : { version: 1, events: [] };
+    const next = appendEngineeringUpdate(ledger, JSON.parse(readFileSync(event, 'utf8')));
+    writeEngineeringJson(next, options.output, true);
+  }));
+update.command('status <ledger>')
+  .action(file => engineeringAction(async () => {
+    const { readEngineeringUpdates } = await import('./engineering/updates.js');
+    writeEngineeringJson(readEngineeringUpdates(JSON.parse(readFileSync(file, 'utf8'))));
+  }));
 
 program.parse();
 

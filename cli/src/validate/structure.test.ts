@@ -38,14 +38,17 @@ describe('validateStructure — project_metadata.json', () => {
     expect(validateStructure(testDir)).toEqual(['project_metadata.json  unknown field "foo"']);
   });
 
-  it('allows area configuration and licence / attribution notes in the project root', () => {
-    writeMeta({ format_version: '3.0' });
+  it('allows reviewed engineering metadata, area configuration and attribution notes in the project root', () => {
+    writeMeta({ format_version: '3.0', engineering_revision: 'r1' });
+    writeFileSync(join(testDir, 'engineering_evidence.json'), JSON.stringify({
+      version: 1, modelRevision: 'r1', measurements: [], applicability: [],
+    }));
     writeFileSync(join(testDir, 'project-config.json'), JSON.stringify({
       version: 1, confirmed: false, ruleSource: '', nodes: [], groups: [], selections: [],
     }));
     for (const f of ['LICENSE.txt', 'README.md', 'NOTICE', 'notes.txt']) writeFileSync(join(testDir, f), 'x');
     expect(validateStructure(testDir)).toEqual([
-      'notes.txt  unexpected entry in project root — only global/, lv-{n}/, mesh/, underlays/, _IdMap.csv, project_metadata.json, project-config.json and LICENSE/README notes are allowed',
+      'notes.txt  unexpected entry in project root — only global/, lv-{n}/, mesh/, underlays/, _IdMap.csv, project_metadata.json, project-config.json, engineering_evidence.json and LICENSE/README notes are allowed',
     ]);
   });
 
