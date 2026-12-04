@@ -3,6 +3,7 @@ import type { ComponentMinimumRule, StairHeadroomBranch } from './component-mini
 import { sameDwellingMinimum, validDwellingMinimum } from './core/dwelling-count.js';
 import type { DwellingMinimumRule } from './dwelling-minimum-rule.js';
 import type { ConditionalRequirementRule } from './conditional-requirement.js';
+import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
 import type { GroupedCountRule } from './grouped-count-rule.js';
 import { hasRoomPlacementConflict, roomPlacementConflict } from './room-placement-rule.js';
 
@@ -15,6 +16,7 @@ export type PalClause = { id: string } & Record<typeof PAL_FIELDS[number], strin
 export const scalarBindings = {
   [HEIGHT]: { table: 'level', unit: 'm', scope: 'project-storeys' },
   [ROOM_NET_AREA]: { table: 'space', unit: 'm2', scope: 'all-model-rooms' },
+  [STRUCTURAL_DESIGN_LIFE]: { table: 'project', unit: 'year', scope: 'project-residential-structures' },
 } as const;
 
 export type ToolPlan = { kind: 'registered-tool' | 'tool-draft'; toolId: string; recipe: ToolRecipe;
@@ -42,10 +44,12 @@ export const PAL_PROMPT = [
   '内置工具支持下列结构：',
   '{"id":"...","kind":"scalar","scope":"project-storeys","concept":"storey.architectural-height","operator":">=","threshold":"3.00 m"}。只用于建筑层高，楼层适用性由用户逐层确认。operator 仅 >= 或 <=，表达达到要求的方向。',
   'scalar 的另一组合是 scope 为 all-model-rooms，concept 为 space.model-recorded-net-area。仅用于明确采用模型记载净面积且适用于模型全部房间的要求。不能替代使用面积、使用功能分类、产权面积或其他测量口径。',
+  '住宅结构整体的设计工作年限下限可用 scalar 的 concept 为 structure.minimum-design-working-life，scope 为 project-residential-structures，operator 为 >=，threshold 引用原文整数加「年」。适用范围须是全部住宅结构，不合并建筑、防水或保温设计工作年限。',
   '{"id":"...","kind":"clear-height-with-local-exception","scope":"ordinary-residential-rooms","nominalHeight":"2.60 m","minimumHeight":"2.20 m","maxLowAreaFraction":"1/3"}。用于普通卧室或起居室的完成面净高，须明确局部最低净高及低于常规限值的面积上限，分母为房间使用面积。由用户确认适用范围和证据，坡屋顶另查。',
   '示例数值仅示意格式。所有数值参数必须是 condition 或 limit 中完整的原文数值加单位片段；比例用原文分数或百分数。不要换算、重写或补充数字。',
   '若无工具，且能用 profiles 中一种口径及一个已注册原语完整表达，可生成 {"id":"...","kind":"tool-draft","recipe":{"concept":"profiles 的精确键","operation":"read","inputs":["精确字段"]},"operator":">=","threshold":"100 mm"}。',
   'read 读取该 profile 的 measured；difference 只用于明确有 upper 与 lower 的 profile，且 inputs 须依次为 upper、lower。适用对象由审核人逐对象确认，不能丢弃分档、其他条件或例外。限值必须是原文引用，工具本身不含限值。',
+  '底层住宅或架空层住户的室内完成地面相对于室外设计地面的最低高差可使用 space.indoor-outdoor-design-elevation-difference 的 difference 配方。按室内减室外，原文若另有强制上限或其他例外，不可只编译最低高差。',
   '门扇开启后的有效通行净宽若按户门、居室门、厨房门和卫生间门明确给出四档下限，返回 {"id":"...","kind":"door-clear-width-by-use","thresholds":{"entrance":"原文数字及单位","habitable":"原文数字及单位","kitchen":"原文数字及单位","bathroom":"原文数字及单位"}}。不能补猜档位或忽略其他限制。',
   '若明确禁止上层卫生间与下层卧室、起居室、厨房及餐厅投影有正面积相交，可返回 {"id":"...","kind":"space-projection-exclusion"}。适用对象与下层清单须确认。',
   '对于楼梯梯段和平台各有一个明确的净高下限，且无其他限值或例外的条款，返回 {"id":"...","kind":"component-minimum","profile":"stair-headroom","thresholds":{"flight":"梯段原文数字及单位","landing":"平台原文数字及单位"}}。允许原文要求核对梁、风管或管线，量测范围由复核证据确认。',
@@ -320,6 +324,41 @@ function doorWidthPlan(candidate: Record<string, unknown>, clause: PalClause): D
   return { kind: 'door-clear-width-by-use', toolId: toolId(recipe), recipe, thresholds, quotes };
 }
 
+function structuralDesignLifeThreshold(clause: PalClause, quote: unknown) {
+  if (typeof quote !== 'string') return undefined;
+  const [target, attribute, condition, limit, scope, note] = [clause.target, clause.attribute, clause.condition,
+    clause.limit, clause.applicability, clause.note].map(text => normalized(text).replace(/[。.]$/, ''));
+  if (target !== '结构整体' || !/^设计(?:使用|工作)年限(?:designlife)?$/.test(attribute) || scope !== '全部住宅结构' ||
+      (note && !/^与建筑[、,]防水[、,]保温设计工作年限分别核查$/.test(note))) return undefined;
+  const required = /^结构设计工作年限(?:不应低于|不低于|不少于)(\d+)年$/.exec(limit);
+  const failure = /^(?:结构设计工作年限)?低于(\d+)年判fail$/.exec(condition);
+  const threshold = Number(required?.[1]);
+  if (!required || !Number.isSafeInteger(threshold) || threshold <= 0 ||
+      (condition && (!failure || Number(failure[1]) !== threshold)) ||
+      ![`${required[1]}年`, failure && `${failure[1]}年`].includes(normalized(quote))) return undefined;
+  return threshold;
+}
+
+function gradeDifferenceThreshold(clause: PalClause, quote: unknown) {
+  if (typeof quote !== 'string') return undefined;
+  const [target, attribute, condition, limit, scope, note] = [clause.target, clause.attribute, clause.condition,
+    clause.limit, clause.applicability, clause.note].map(text => normalized(text).replace(/[。.]$/, ''));
+  if (!/^首层室内(?:完成)?地面$/.test(target) || !/^相对标高(?:elevation)?$/.test(attribute) ||
+      !/^底层住宅[、,]架空层住户$/.test(scope) || (note && !/^与散水[、,]台阶[、,]坡道做法联动核对$/.test(note)))
+    return undefined;
+  const failed = /^首层室内(?:完成)?地面低于室外设计地面\+(\d+(?:\.\d+)?(?:mm|m|毫米|米))判fail$/.exec(condition);
+  const required = /^室内(?:完成)?地面高出室外(?:设计)?地面(?:不少于|不低于)(\d+(?:\.\d+)?(?:mm|m|毫米|米))(?:\(常规(\d+(?:\.\d+)?)[~～至](\d+(?:\.\d+)?)(mm|m|毫米|米)\))?$/.exec(limit);
+  if (!failed || !required || ![failed[1], `+${failed[1]}`, required[1]].includes(normalized(quote))) return undefined;
+  const amount = readQuantity(required[1], 'm');
+  if (amount === undefined || readQuantity(failed[1], 'm') !== amount) return undefined;
+  if (required[4]) {
+    const low = readQuantity(`${required[2]}${required[4]}`, 'm');
+    const high = readQuantity(`${required[3]}${required[4]}`, 'm');
+    if (low === undefined || high === undefined || low < amount || high < low) return undefined;
+  }
+  return amount;
+}
+
 /** Models propose tool calls and quotes. The server derives values from the original row. */
 function validateProposal(candidate: Record<string, unknown>, clause: PalClause, tools: readonly ToolEntry[]): PalPlan {
   if (hasRoomPlacementConflict(clause.id, clause.limit))
@@ -356,9 +395,11 @@ function validateProposal(candidate: Record<string, unknown>, clause: PalClause,
     const validKeys = candidate.kind === 'registered-tool' ? ['id', 'kind', 'toolId', 'operator', 'threshold']
       : ['id', 'kind', 'recipe', 'operator', 'threshold'];
     const recipe = candidate.kind === 'tool-draft' ? parseToolRecipe(candidate.recipe) : active ? active.recipe : undefined;
-    const threshold = quoteValue(candidate.threshold, 'm');
+    const gradeDifference = recipe?.concept === INDOOR_OUTDOOR_ELEVATION_DIFFERENCE;
+    const threshold = gradeDifference ? gradeDifferenceThreshold(clause, candidate.threshold) : quoteValue(candidate.threshold, 'm');
     if (!strictlyKeys(candidate, validKeys) || !recipe || (candidate.operator !== '>=' && candidate.operator !== '<=') ||
-        threshold === undefined || ratios.length || quantities.some(value => readQuantity(value, 'm') !== threshold))
+        threshold === undefined || (gradeDifference ? candidate.operator !== '>='
+          : ratios.length || quantities.some(value => readQuantity(value, 'm') !== threshold)))
       return blocked('工具方案、单位、限值或原文存在冲突，未生成可执行工具。');
     const reused = active || tools.find(tool => tool.id === toolId(recipe) && tool.status === 'active');
     return { kind: reused ? 'registered-tool' : 'tool-draft',
@@ -370,12 +411,12 @@ function validateProposal(candidate: Record<string, unknown>, clause: PalClause,
       typeof candidate.concept === 'string' && Object.hasOwn(scalarBindings, candidate.concept) &&
       (candidate.operator === '>=' || candidate.operator === '<=')) {
     const concept = candidate.concept as keyof typeof scalarBindings;
-    const binding = scalarBindings[concept];
-    const threshold = quoteValue(candidate.threshold, binding.unit);
-    if (candidate.scope !== binding.scope || threshold === undefined || ratios.length ||
-        quantities.some(value => readQuantity(value, binding.unit) !== threshold))
+    const { unit, scope } = scalarBindings[concept];
+    const threshold = unit === 'year' ? structuralDesignLifeThreshold(clause, candidate.threshold) : quoteValue(candidate.threshold, unit);
+    if (candidate.scope !== scope || threshold === undefined || (unit === 'year' ? candidate.operator !== '>='
+      : ratios.length || quantities.some(value => readQuantity(value, unit) !== threshold)))
       return blocked('标量限值、单位或适用范围无法一致地对应原文。');
-    return { kind: 'scalar', concept, scope: binding.scope, operator: candidate.operator, threshold, quote: candidate.threshold as string };
+    return { kind: 'scalar', concept, scope, operator: candidate.operator, threshold, quote: candidate.threshold as string };
   }
   if (candidate.kind === 'clear-height-with-local-exception' &&
       strictlyKeys(candidate, ['id', 'kind', 'scope', 'nominalHeight', 'minimumHeight', 'maxLowAreaFraction']) &&
@@ -420,7 +461,7 @@ export function validatePalResponse(raw: string, clauses: PalClause[], tools: re
       : blocked(candidates?.length ? 'PAL 为同一条款返回了多份方案。' : 'PAL 未返回这条条款。') };
   });
 }
-import { parseToolRecipe, TOOL_PROFILES, toolId, type ToolEntry, type ToolRecipe } from './core/tool-recipes.js';
+import { INDOOR_OUTDOOR_ELEVATION_DIFFERENCE, parseToolRecipe, TOOL_PROFILES, toolId, type ToolEntry, type ToolRecipe } from './core/tool-recipes.js';
 
 
 export function palToolContext(tools: readonly ToolEntry[]) {

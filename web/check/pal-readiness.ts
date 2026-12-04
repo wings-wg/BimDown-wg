@@ -1,4 +1,5 @@
 import type { EngineeringDatum } from './core/index.js';
+import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
 import type { CheckItem } from './check-import.js';
 import { HEIGHT, ROOM_NET_AREA } from './pal-plan.js';
 import { isStoreyPair, storeyHeightMetres, suggestStoreyChoices, type ModelLevel } from './storey-height.js';
@@ -12,6 +13,7 @@ export const blockerLabels = {
   'missing-object': '未导出核查对象',
   'invalid-evidence': '工程证据版本或格式无效',
   'confirm-level': '建筑标高配对或适用范围待确认',
+  'confirm-structural-design-life': '整项目适用住宅结构及其最低设计工作年限待确认',
   'confirm-applicability': '逐对象规则适用性待确认',
   'confirm-measurement': '缺少指定口径的已确认量测',
   'confirm-door-use': '门用途、开启角或测线待确认',
@@ -97,7 +99,7 @@ export function diagnosePalResults<T extends Finding>(items: CheckItem[], rows: 
       const candidate = candidateFor(object);
       if (candidate) return { blockers: [row.blocker], candidate };
     }
-    if ((item.rule?.concept === HEIGHT || item.componentMinimumRule || item.dwellingMinimumRule || item.conditionalRequirementRule || item.groupedCountRule ||
+    if ((item.rule?.concept === HEIGHT || item.rule?.concept === STRUCTURAL_DESIGN_LIFE || item.componentMinimumRule || item.dwellingMinimumRule || item.conditionalRequirementRule || item.groupedCountRule ||
       item.roomPlacementRule || item.clearHeightRule) && row.blocker)
       return { blockers: [row.blocker] };
     if (!object) return { blockers: [row.blocker ?? 'missing-object'] };

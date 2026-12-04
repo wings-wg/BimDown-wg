@@ -1,5 +1,6 @@
 import type { DataSource } from 'bimdown-editor';
 import { runScalarRuleSet, type ScalarEvidenceSet } from './core/rule-set.js';
+import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
 import { checkClearHeight } from './core/clear-height.js';
 import { HEIGHT, ROOM_NET_AREA, type CheckItem } from './check-import.js';
 import { isStoreyPair, manualHeightMetres, storeyHeightMetres, type StoreyChoice } from './storey-height.js';
@@ -19,6 +20,7 @@ import { checkGroupedCount, inspectGroupedInventory } from './grouped-count.js';
 import { checkWindowSillProtection, readWindowGuards } from './window-sill-protection.js';
 import { checkRoomPlacement, indexRoomPlacement } from './room-placement.js';
 import { clearHeightReviewKey, clearHeightRoomFingerprint, indexClearHeightReviews, resolveClearHeightReview } from './clear-height-review.js';
+import { checkStructuralDesignLife } from './structural-design-life.js';
 import { checkNumber, readCheckLevels, readCheckRooms } from './check-room-model.js';
 export { readCheckLevels, readCheckRooms } from './check-room-model.js';
 
@@ -37,7 +39,9 @@ export async function runModelCheck(
   ds: Reader, items: CheckItem[], choices: ReadonlyMap<string, StoreyChoice>, reviewedLevels: Awaited<ReturnType<typeof readCheckLevels>>['raw'],
   clearHeightInput?: { snapshot: string; entries: ReadonlyMap<string, RoomClearHeightEntry> },
 ) {
-  const rules = items.flatMap(item => item.rule && !item.libraryTool ? [{ ...item.rule, reviewed: true }] : []);
+  const scalarRules = items.flatMap(item => item.rule && !item.libraryTool ? [{ ...item.rule, reviewed: true }] : []);
+  const structuralLifeRules = scalarRules.filter(rule => rule.concept === STRUCTURAL_DESIGN_LIFE);
+  const rules = scalarRules.filter(rule => rule.concept !== STRUCTURAL_DESIGN_LIFE);
   const toolItems = items.filter(item => (item.rule || item.doorWidthRule) && item.libraryTool);
   const heightRules = rules.filter(rule => rule.concept === HEIGHT);
   const roomRules = rules.filter(rule => rule.concept === ROOM_NET_AREA);
@@ -267,6 +271,7 @@ export async function runModelCheck(
     checkSpaceOverlap(rule, inventory!, evidenceText, projectRevision, modelVersion, unit)))).flat();
   const componentResults = stairs ? componentRules.flatMap(rule => checkStairHeadroom(rule, stairs, modelVersion, sidecar, sidecarError)) : [];
   const projectId = typeof metadata?.project_number === 'string' ? metadata.project_number.trim() || undefined : undefined;
+  const structuralLifeResults = structuralLifeRules.map(rule => checkStructuralDesignLife(rule, projectId, modelVersion, sidecar, sidecarError));
   const dwellingInventory = dwellingRules.length ? inspectDwellingInventory(sidecar?.dwellingInventory, projectId) : undefined;
   const dwellingResults = dwellingInventory ? dwellingRules.map(rule =>
     checkDwellingMinimum(rule, projectId, dwellingInventory, modelVersion, sidecar, sidecarError)) : [];
@@ -288,7 +293,7 @@ export async function runModelCheck(
     [...byId].filter(([, room]) => room.features.length === 1 && room.features[0].geometry?.type === 'Polygon' &&
       room.features[0].properties?.redundant !== true)
       .map(([id]) => objectId({ scope: level.id, table: 'space', id }))));
-  const results = diagnosePalResults(items, [...scalarResults, ...clearHeightResults, ...toolResults, ...overlapResults,
+  const results = diagnosePalResults(items, [...scalarResults, ...structuralLifeResults, ...clearHeightResults, ...toolResults, ...overlapResults,
     ...componentResults, ...dwellingResults, ...groupedResults, ...conditionalResults, ...placementResults], {
     levels, scale, evidence: sidecar, evidenceError: sidecarError, roomOutlines, manualRoomEntries: clearHeightInput?.entries,
   });
@@ -326,7 +331,7 @@ export async function runModelCheck(
       : item.conditionalRequirementRule ? 'window/sill' : item.componentMinimumRule ? 'stair/components'
       : item.libraryTool ? item.rule?.targetTable ?? 'door'
       : item.clearHeightRule || item.overlapRule || item.rule?.concept === ROOM_NET_AREA ? 'space/geometry'
-      : item.dwellingMinimumRule || item.groupedCountRule ? 'project' : 'level';
+      : item.dwellingMinimumRule || item.groupedCountRule || item.rule?.concept === STRUCTURAL_DESIGN_LIFE ? 'project' : 'level';
     const localReview = item.clearHeightRule ? roomReviewFor(item.clearHeightRule.nominalHeight)
       : item.rule?.concept === HEIGHT && levelReview ? levelReview : noReview;
     return {

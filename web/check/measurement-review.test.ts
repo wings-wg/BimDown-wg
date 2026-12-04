@@ -3,8 +3,10 @@ import { offlineModel, offlineRules } from './pal-offline-fixture.js';
 import { readCheckLevels, runModelCheck } from './check-model.js';
 import { blankMeasurementReview, getMeasurementReview, readMeasurementReview, saveMeasurementReview, type MeasurementReview } from './measurement-review.js';
 import { objectId, readScopedToolMeasurements, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
-import { toolId, verifyToolRecipe, type ToolRecipe } from './core/tool-recipes.js';
+import { INDOOR_OUTDOOR_ELEVATION_DIFFERENCE, TOOL_PROFILES, toolId, verifyToolRecipe, type ToolEntry, type ToolRecipe } from './core/tool-recipes.js';
 import { compareModelCheckReports } from './report-comparison.js';
+import { validatePalResponse, type PalClause } from './pal-plan.js';
+import { bindPalPlan } from './check-import.js';
 
 const slab = 'slab.cast-in-place-solid-structural-thickness';
 const height = 'space.finished-minimum-clear-height';
@@ -30,6 +32,47 @@ async function fixture(item = slabItem, baseline = false) {
 }
 
 describe('registered scalar measurement review', () => {
+  it('compiles a scoped grade difference with the original minimum and executes reviewed negative and zero results', async () => {
+    const clause: PalClause = { id: 'ZT-06', target: '首层室内地面', attribute: '相对标高 Elevation',
+      condition: '首层室内地面 低于 室外设计地面 +0.15m 判FAIL',
+      limit: '室内地面高出室外地面不少于 0.15m(常规 0.15~0.45m)', reference: '复核依据',
+      applicability: '底层住宅、架空层住户', note: '与散水、台阶、坡道做法联动核对' };
+    const concept = INDOOR_OUTDOOR_ELEVATION_DIFFERENCE;
+    const { upper, lower } = TOOL_PROFILES[concept].inputs;
+    const recipe: ToolRecipe = { concept, operation: 'difference', inputs: [upper, lower] };
+    const proposal = { id: clause.id, kind: 'tool-draft', recipe, operator: '>=', threshold: '0.15m' };
+    const planFor = (candidate: object, input = clause) => validatePalResponse(JSON.stringify({ rules: [candidate] }), [input])[0].plan;
+    const plan = planFor(proposal);
+    expect(plan).toMatchObject({ kind: 'tool-draft', threshold: 0.15, operator: '>=' });
+    for (const changed of [{ ...proposal, operator: '<=' }, { ...proposal, threshold: '0.45m' },
+      { ...proposal, recipe: { ...recipe, inputs: [lower, upper] } }]) expect(planFor(changed).kind).toBe('blocked');
+    for (const change of [{ note: '某类房间另判' }, { limit: '室内地面高出室外地面不少于 0.20m' },
+      { limit: '室内地面高出室外地面不少于 0.15m(常规 0.10~0.45m)' },
+      { limit: '室内地面高出室外地面不少于 0.15m且不得超过0.45m' }])
+      expect(planFor(proposal, { ...clause, ...change }).kind).toBe('blocked');
+    const item = { clause, id: clause.id, title: clause.target,
+      source: { document: '合成表', locator: '第 7 行', text: [clause.condition, clause.limit].join('；') } };
+    const tool: ToolEntry = { id: toolId(recipe), recipe, status: 'active', version: 1, createdAt: 'synthetic',
+      approvedAt: 'synthetic', origin: { model: 'synthetic', clauseId: clause.id }, verification: verifyToolRecipe(recipe) };
+    expect(bindPalPlan(item, plan, [{ ...tool, status: 'draft' }]).rule).toBeUndefined();
+    const bound = bindPalPlan(item, plan, [tool]);
+    expect(bound.rule?.applicability).toContain(clause.note);
+    const f = await fixture(bound, true);
+    const reviewed: MeasurementReview = { ...draft(), group: '合成断面/基准A', measurements: {
+      [upper]: { value: '4150', unit: 'mm', source: '完成面复核' }, [lower]: { value: '4', unit: 'm', source: '室外设计剖面' },
+    } };
+    await expect(f.save(roomKey, { ...reviewed, group: '' })).rejects.toThrow('复核断面');
+    expect(await f.finding(roomKey)).toMatchObject({ status: 'indeterminate' });
+    for (const [value, status, normalizedValue] of [['4150', 'pass', 0.15], ['4149', 'fail', 0.149],
+      ['4000', 'fail', 0], ['3950', 'fail', -0.05]] as const) {
+      await f.save(roomKey, { ...reviewed, measurements: { ...reviewed.measurements, [upper]: { ...reviewed.measurements[upper], value } } });
+      expect(await f.finding(roomKey)).toMatchObject({ status, evidence: { normalizedValue },
+        libraryInputs: [{ source: '完成面复核' }, { source: '室外设计剖面' }] });
+    }
+    expect(await f.finding(objectId({ scope: 'lv-2', table: 'space', id: 'r-1' }))).toMatchObject({ status: 'indeterminate' });
+    const query = await readScopedToolMeasurements(f.ds, tool, [{ scope: 'lv-1', table: 'space', id: 'r-1' }]);
+    expect(query[0].result).toMatchObject({ value: -0.05 });
+  });
   it('records a reviewed scalar without inferring nominal model values and reruns a boundary comparison', async () => {
     const f = await fixture(slabItem, true);
     const initial = await f.read();

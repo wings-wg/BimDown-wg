@@ -1,4 +1,6 @@
 /** MVP contracts: candidate rules cannot execute until explicitly reviewed. */
+export const STRUCTURAL_DESIGN_LIFE = 'structure.minimum-design-working-life';
+
 export interface EngineeringRule {
   id: string;
   version: string;
@@ -6,14 +8,14 @@ export interface EngineeringRule {
   source: { document: string; locator: string; text: string };
   applicability: string;
   concept: string;
-  unit: 'm' | 'm2';
+  unit: 'm' | 'm2' | 'year';
   operator: '>=' | '<=';
   threshold: number;
 }
 export interface EngineeringDatum {
   object: { scope: string; table: string; id: string };
   concept: string;
-  unit: 'm' | 'mm' | 'm2' | 'mm2';
+  unit: 'm' | 'mm' | 'm2' | 'mm2' | 'year';
   value: number;
   source: string;
   modelVersion: string;
@@ -28,7 +30,9 @@ export function validateRule(value: unknown): asserts value is EngineeringRule {
   if (!r || typeof r.id !== 'string' || !r.id.trim() || typeof r.version !== 'string' || !r.version.trim() ||
       typeof r.reviewed !== 'boolean' || !r.source ||
       [r.source.document, r.source.locator, r.source.text, r.applicability, r.concept].some(x => typeof x !== 'string' || !x.trim()) ||
-      !['m', 'm2'].includes(r.unit) || !['>=', '<='].includes(r.operator) || !Number.isFinite(r.threshold))
+      !['m', 'm2', 'year'].includes(r.unit) || !['>=', '<='].includes(r.operator) || !Number.isFinite(r.threshold) ||
+      (r.unit === 'year' && (!Number.isSafeInteger(r.threshold) || r.threshold <= 0)) ||
+      (r.concept === STRUCTURAL_DESIGN_LIFE && r.unit !== 'year'))
     throw new Error('Invalid engineering rule contract');
 }
 export function diagnose(rule: EngineeringRule, datum?: EngineeringDatum): Diagnostic {
@@ -40,8 +44,10 @@ export function diagnose(rule: EngineeringRule, datum?: EngineeringDatum): Diagn
     return { status: 'clarification-required', reason: 'Data meaning and provenance require confirmation' };
   if (!datum.object?.scope || !datum.object.table || !datum.object.id || !Number.isFinite(datum.value))
     return { status: 'missing-data', reason: 'Finite value and scoped object reference required' };
-  const compatible = rule.unit === 'm' ? ['m', 'mm'] : ['m2', 'mm2'];
+  const compatible = rule.unit === 'm' ? ['m', 'mm'] : rule.unit === 'm2' ? ['m2', 'mm2'] : ['year'];
   if (!compatible.includes(datum.unit)) return { status: 'unsupported', reason: 'Incompatible measurement dimension' };
+  if (rule.unit === 'year' && (!Number.isSafeInteger(datum.value) || datum.value <= 0))
+    return { status: 'missing-data', reason: 'Design working life requires a positive whole year count' };
   return { status: 'ready', reason: 'Reviewed scalar contract satisfied' };
 }
 export function executeRule(rule: EngineeringRule, datum?: EngineeringDatum) {

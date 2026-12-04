@@ -1,6 +1,7 @@
 const slab = 'slab.cast-in-place-solid-structural-thickness';
 const clearance = 'space.finished-minimum-clear-height';
 const passage = 'door.effective-clear-width';
+export const INDOOR_OUTDOOR_ELEVATION_DIFFERENCE = 'space.indoor-outdoor-design-elevation-difference';
 
 export const TOOL_PROFILES = {
   [slab]: {
@@ -20,6 +21,12 @@ export const TOOL_PROFILES = {
     convention: '按确认的开启角和测线测量，排除门扇、五金和门框的侵入。每条规则适用的门用途须单独确认。',
     inputs: { measured: passage },
     exportAdvice: '分列门用途、开启角、测线和有效通行净宽。名义门宽和洞口宽度不能替代。',
+  },
+  [INDOOR_OUTDOOR_ELEVATION_DIFFERENCE]: {
+    table: 'space', title: '室内完成地面与室外设计地面高差', unit: 'm',
+    convention: '在已确认适用的底层住宅或架空层住户房间，取同一复核断面和高程基准下室内完成地面减室外设计地面的有符号高差。多个断面时使用经复核的最不利配对。',
+    inputs: { upper: 'space.indoor-finished-floor-elevation', lower: 'space.outdoor-design-grade-elevation' },
+    exportAdvice: '逐适用房间复核相邻室外设计地面与室内完成地面的控制断面及高程基准，保留两份高程、共同编号和图纸或测量来源。',
   },
 } as const;
 
@@ -47,7 +54,7 @@ export function parseToolRecipe(value: unknown): ToolRecipe | undefined {
   const concept = data.concept as ToolConcept;
   const fields = TOOL_PROFILES[concept].inputs;
   let required: string[];
-  if (data.operation === 'read') required = [fields.measured];
+  if (data.operation === 'read' && 'measured' in fields) required = [fields.measured];
   else if (data.operation === 'difference' && 'upper' in fields) required = [fields.upper, fields.lower];
   else return undefined;
   const inputs = data.inputs;
@@ -71,9 +78,10 @@ export function executeToolRecipe(recipe: ToolRecipe, facts: ReadonlyMap<string,
       !Number.isFinite(record.value) || !['m', 'mm'].includes(record.unit)))
     return { reason: '缺少已确认的量测、单位或来源。' } as const;
   const measurements = records as ToolMeasurement[];
+  const signed = valid.concept === INDOOR_OUTDOOR_ELEVATION_DIFFERENCE;
   if (valid.operation === 'difference' && (!textPresent(measurements[0].measurementGroup) ||
       measurements[0].measurementGroup !== measurements[1].measurementGroup))
-    return { reason: '顶底量测须属于同一测点和高程基准。' } as const;
+    return { reason: signed ? '室内外高程须属于同一复核断面和高程基准。' : '顶底量测须属于同一测点和高程基准。' } as const;
   const parts = measurements.map(record => {
     const { coefficient, exponent } = decimalParts(record.value);
     return { coefficient, exponent: exponent - (record.unit === 'mm' ? 3 : 0) };
@@ -83,7 +91,8 @@ export function executeToolRecipe(recipe: ToolRecipe, facts: ReadonlyMap<string,
   const align = (part: typeof upper) => part.coefficient * 10n ** BigInt(part.exponent - exponent);
   const length = align(upper) - (lower ? align(lower) : 0n);
   const value = Number(`${length}e${exponent}`);
-  if (!Number.isFinite(value) || value <= 0) return { reason: '量测结果须为正的有限长度。' } as const;
+  if (!Number.isFinite(value) || (!signed && value <= 0))
+    return { reason: signed ? '室内外高差须为有限值。' : '量测结果须为正的有限长度。' } as const;
   return { value, unit: 'm', measurements } as const;
 }
 
@@ -101,12 +110,18 @@ export function verifyToolRecipe(recipe: ToolRecipe) {
   facts.set(first, { ...facts.get(first)!, confirmed: false });
   if (executeToolRecipe(known, facts).value !== undefined) throw new Error('Unconfirmed evidence fixture failed');
   facts.set(first, fixture(-100, 'mm'));
-  if (executeToolRecipe(known, facts).value !== undefined) throw new Error('Invalid length fixture failed');
-  const checks = ['单位换算', '证据缺失', '未确认证据', '无效长度'];
+  const signed = known.concept === INDOOR_OUTDOOR_ELEVATION_DIFFERENCE;
+  if (executeToolRecipe(known, facts).value !== (signed ? -0.1 : undefined)) throw new Error('Measurement sign fixture failed');
+  const checks = ['单位换算', '证据缺失', '未确认证据', signed ? '负高差' : '无效长度'];
+  if (signed) {
+    facts.set(first, fixture(0, 'mm'));
+    if (executeToolRecipe(known, facts).value !== 0) throw new Error('Zero grade difference fixture failed');
+    checks.push('零高差');
+  }
   if (second) {
     facts.set(first, { ...fixture(100, 'mm'), measurementGroup: 'different point' });
     if (executeToolRecipe(known, facts).value !== undefined) throw new Error('Measurement scope fixture failed');
-    checks.push('同测点与坐标基准');
+    checks.push(signed ? '同断面与高程基准' : '同测点与坐标基准');
   }
   return checks;
 }

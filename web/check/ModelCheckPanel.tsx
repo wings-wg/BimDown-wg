@@ -17,6 +17,8 @@ import { MeasurementReviewFields } from './MeasurementReviewFields.tsx';
 import { SpaceOverlapReviewFields } from './SpaceOverlapReviewFields.tsx';
 import { GroupedReviewFields } from './GroupedReviewFields.tsx';
 import { DwellingReviewFields } from './DwellingReviewFields.tsx';
+import { StructuralLifeReviewFields } from './StructuralLifeReviewFields.tsx';
+import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
 import { StairHeadroomReviewFields } from './StairHeadroomReviewFields.tsx';
 import { DoorWidthReviewFields } from './DoorWidthReviewFields.tsx';
 import { ModelCheckLibrary } from './ModelCheckLibrary.tsx';
@@ -117,6 +119,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
       roomPlacementRule: undefined,
       libraryTool: undefined, reason: '本次未审核放行。' } : item) ?? [];
   const heightItems = activeItems.filter(item => item.rule?.concept === HEIGHT && !item.libraryTool);
+  const structuralLifeRules = activeItems.flatMap(item => item.rule?.concept === STRUCTURAL_DESIGN_LIFE ? [item.rule] : []);
   const hasHeight = heightItems.length > 0;
   const persistHeight = !!levelData?.raw[0] && typeof JSON.parse(levelData.raw[0])?.engineering_revision === 'string' && !!JSON.parse(levelData.raw[0])?.engineering_revision.trim();
   const hasRoomArea = activeItems.some(item => item.rule?.concept === ROOM_NET_AREA);
@@ -635,8 +638,9 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
           <li key={id}><strong>{id} · {title}</strong>
             {compiledLocally && <small>限值从原表本地解析 · 确认建筑标高及适用楼层后执行</small>}
             {rule && <small>{libraryTool ? TOOL_PROFILES[libraryTool.recipe.concept].title
-              : rule.concept === HEIGHT ? '建筑层高 · 确认适用楼层' : '模型记载净面积 · 模型全部房间'}
-              {' · '}{rule.operator} {rule.threshold} {rule.unit === 'm2' ? 'm²' : rule.unit}</small>}
+              : rule.concept === HEIGHT ? '建筑层高 · 确认适用楼层'
+              : rule.concept === STRUCTURAL_DESIGN_LIFE ? '整项目住宅结构设计工作年限' : '模型记载净面积 · 模型全部房间'}
+              {' · '}{rule.operator} {rule.threshold} {rule.unit === 'm2' ? 'm²' : rule.unit === 'year' ? '年' : rule.unit}</small>}
             {clearHeightRule && <small>常规净高 {clearHeightRule.nominalHeight} m · 局部下限 {clearHeightRule.minimumHeight} m ·
               低净高面积 ≤ 使用面积的 {clearHeightRule.maxLowAreaFraction.numerator}/{clearHeightRule.maxLowAreaFraction.denominator}</small>}
             {doorWidthRule && <small>{(Object.keys(doorUses) as DoorUse[])
@@ -753,6 +757,12 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
           invalidateReport();
         }} />)}
       {dwellingRules.map(rule => <DwellingReviewFields key={`${rule.id}:${rule.version}`} rule={rule} busy={busy} revision={revision}
+        onSaved={() => {
+          if (originalSource.current !== ds) return;
+          setReviewed(false);
+          invalidateReport();
+        }} />)}
+      {structuralLifeRules.map(rule => <StructuralLifeReviewFields key={`${rule.id}:${rule.version}`} rule={rule} busy={busy} revision={revision}
         onSaved={() => {
           if (originalSource.current !== ds) return;
           setReviewed(false);
@@ -896,8 +906,8 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
             return <li key={JSON.stringify([row.ruleId, row.object])} className={status === 'fail' ? 'model-check-fail' : undefined}>
               <strong>{labels[status]} · {row.ruleId}</strong>
               {row.name && <span>{row.name}</span>}
-              {evidence && <small>核查值 {measurement.format(evidence.normalizedValue)} {evidence.unit === 'm2' ? 'm²' : evidence.unit}
-                {' · 要求 '}{evidence.operator} {evidence.threshold} {evidence.unit === 'm2' ? 'm²' : evidence.unit}</small>}
+              {evidence && <small>核查值 {measurement.format(evidence.normalizedValue)} {evidence.unit === 'm2' ? 'm²' : evidence.unit === 'year' ? '年' : evidence.unit}
+                {' · 要求 '}{evidence.operator} {evidence.threshold} {evidence.unit === 'm2' ? 'm²' : evidence.unit === 'year' ? '年' : evidence.unit}</small>}
               {clearHeightEvidence && <small>最低净高 {measurement.format(clearHeightEvidence.minimumHeight)} m ·
                 低于 {clearHeightEvidence.belowHeight} m 的面积 {measurement.format(clearHeightEvidence.lowArea)} m² /
                 {' '}{measurement.format(clearHeightEvidence.usableArea)} m²（{percent.format(clearHeightEvidence.ratio)}）</small>}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useDataSource } from 'bimdown-editor';
+import { INDOOR_OUTDOOR_ELEVATION_DIFFERENCE } from './core/tool-recipes.js';
 import type { CheckItem } from './check-import.js';
 import { blankMeasurementReview, getMeasurementReview, measurementReviewContract, readMeasurementReview, saveMeasurementReview,
   type MeasurementReview } from './measurement-review.js';
@@ -11,6 +12,9 @@ export function MeasurementReviewFields({ item, revision, currentLevel, busy, lo
 }) {
   const ds = useDataSource();
   const contract = measurementReviewContract(item);
+  const gradeDifference = contract.recipe.concept === INDOOR_OUTDOOR_ELEVATION_DIFFERENCE;
+  const difference = contract.recipe.operation === 'difference';
+  const elevationLabels = gradeDifference ? ['室内完成地面高程', '室外设计地面高程'] : ['结构层顶面高程', '结构层底面高程'];
   const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof readMeasurementReview>>>();
   const [floor, setFloor] = useState(''); const scope = floor || currentLevel;
   const [key, setKey] = useState('');
@@ -67,18 +71,18 @@ export function MeasurementReviewFields({ item, revision, currentLevel, busy, lo
         </select></label>
         <label>量测适用性依据<input value={draft.applicabilitySource} onChange={event => update({ applicabilitySource: event.target.value })} /></label>
         {draft.decision === 'applies' && <>
-          <small>当前工具：{contract.recipe.operation === 'difference' ? '同测点结构层顶底高程差' : '读取已复核量测'}。模型名义值不会自动填入。</small>
+          <small>{difference ? '由两份已复核高程计算差值。' : '读取已复核量测。'}模型名义值不会自动填入。</small>
           {contract.recipe.inputs.map((input, index) => {
             const entry = draft.measurements[input] ?? { value: '', unit: 'm' as const, source: '' };
             const edit = (patch: Partial<typeof entry>) => update({ measurements: { ...draft.measurements, [input]: { ...entry, ...patch } } });
-            const label = contract.recipe.operation === 'difference' ? index === 0 ? '结构层顶面高程' : '结构层底面高程' : contract.profile.title;
+            const label = difference ? elevationLabels[index] : contract.profile.title;
             return <div key={input}>
               <label>{label}<input type="number" step="any" value={entry.value} onChange={event => edit({ value: event.target.value })} /></label>
               <label>{label}单位<select value={entry.unit} onChange={event => edit({ unit: event.target.value as 'm' | 'mm' })}><option value="m">m</option><option value="mm">mm</option></select></label>
               <label>{label}复核来源<input value={entry.source} onChange={event => edit({ source: event.target.value })} /></label>
             </div>;
           })}
-          <label>{contract.recipe.operation === 'difference' ? '共同测点及高程基准编号（必填）' : '量测部位编号（可选）'}<input value={draft.group} onChange={event => update({ group: event.target.value })} /></label>
+          <label>{difference ? `${gradeDifference ? '共同断面' : '共同测点'}及高程基准编号（必填）` : '量测部位编号（可选）'}<input value={draft.group} onChange={event => update({ group: event.target.value })} /></label>
           {contract.recipe.concept === 'space.finished-minimum-clear-height' && <label>使用面积边界编号（与净高面积组合核查共用）<input value={draft.boundaryRef}
             onChange={event => update({ boundaryRef: event.target.value })} /></label>}
           <small>同一量测可能被其他条款复用；保存后请复跑相关条款。未登记的量测工具不能在此执行。</small>

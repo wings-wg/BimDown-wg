@@ -3,6 +3,7 @@ import { HEIGHT, ROOM_NET_AREA } from './pal-plan.js';
 import { toolDataContract } from './tool-evidence.js';
 import type { Blocker, PalDiagnosis } from './pal-readiness.js';
 import { groupedCountProfiles } from './grouped-count-rule.js';
+import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
 
 export interface ExportFeedback {
   ruleId: string;
@@ -42,6 +43,10 @@ export function buildExportFeedback(items: CheckItem[], results: { ruleId: strin
     if (item.rule?.concept === HEIGHT) return [{ ...base, files: ['global/level.csv', 'project_metadata.json'],
       fields: ['楼层 ID', '建筑完成面标高', '标高对应上层 ID', '楼层用途', '单位'],
       advice: '区分结构标高与建筑完成面标高。重导后需复核楼层用途、配对和适用范围。' }];
+    if (item.rule?.concept === STRUCTURAL_DESIGN_LIFE) return [{ ...base, files: ['project_metadata.json', 'engineering_evidence.json'],
+      fields: ['project_number', 'engineering_revision', 'structuralDesignLife', 'applicability'],
+      advice: '核对覆盖全部适用住宅结构的设计说明或计算书，记录已复核的最短结构设计工作年限及独立范围依据。',
+      scope: { ruleId: item.rule.id, ruleVersion: item.rule.version, applicability: item.rule.applicability } }];
     if (item.rule?.concept === ROOM_NET_AREA) return [{ ...base, files: ['<楼层>/space.csv', '<楼层>/space.geojson', 'project_metadata.json'],
       fields: ['房间 ID', '边界与洞口', 'properties.net_area', '面积边界口径', '模型单位'],
       advice: '导出与房间 ID 一一对应的轮廓及模型记载净面积，保留生成来源；种子点不可替代边界。' }];

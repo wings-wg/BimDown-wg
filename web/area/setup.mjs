@@ -53,6 +53,7 @@ for (const file of ['ModelCheckPanel.tsx', 'ModelCheckLibrary.tsx', 'RoomClearHe
   'stair-headroom.test.ts', 'stair-headroom-review.ts', 'stair-headroom-review.test.ts', 'StairHeadroomReviewFields.tsx', 'dwelling-minimum.ts', 'dwelling-minimum-rule.ts', 'dwelling-minimum.test.ts', 'dwelling-review.ts', 'dwelling-review.test.ts', 'DwellingReviewFields.tsx',
   'grouped-count.ts', 'grouped-count-rule.ts', 'grouped-count.test.ts', 'project-review-evidence.ts',
   'grouped-review.ts', 'grouped-review.test.ts', 'GroupedReviewFields.tsx',
+  'structural-design-life.ts', 'structural-design-life.test.ts', 'StructuralLifeReviewFields.tsx',
   'conditional-requirement.ts', 'window-sill-protection.ts', 'window-sill-protection.test.ts', 'window-sill-review.ts', 'WindowSillReviewFields.tsx',
   'room-placement.ts', 'room-placement-rule.ts', 'room-placement-review.ts', 'RoomPlacementFields.tsx', 'room-placement.test.ts', 'model-check.css'])
   copyChanged(join(root, 'web', 'check', file), join(check, file));

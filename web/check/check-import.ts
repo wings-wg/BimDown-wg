@@ -1,8 +1,8 @@
-import { validateRule, type EngineeringRule } from './core/index.js';
+import { STRUCTURAL_DESIGN_LIFE, validateRule, type EngineeringRule } from './core/index.js';
 import { validateClearHeightRule, type ClearHeightRule } from './core/clear-height.js';
 import type { ScalarRuleSet } from './core/rule-set.js';
 import { HEIGHT, ROOM_NET_AREA, localStoreyHeightPlan, parsePalClause, scalarBindings, type PalClause, type PalPlan } from './pal-plan.js';
-import { parseToolRecipe, TOOL_PROFILES, toolId, type ToolEntry } from './core/tool-recipes.js';
+import { INDOOR_OUTDOOR_ELEVATION_DIFFERENCE, parseToolRecipe, TOOL_PROFILES, toolId, type ToolEntry } from './core/tool-recipes.js';
 import { DOOR_WIDTH, validateDoorWidthRule, type DoorWidthRule } from './door-width.js';
 import { validateSpaceOverlapRule, type SpaceOverlapRule } from './space-overlap.js';
 import { validateComponentMinimum, type ComponentMinimumRule } from './component-minimum.js';
@@ -102,7 +102,8 @@ export function importJsonRules(text: string, tools: readonly ToolEntry[] = []):
     }
     validateRule(rule);
     const { id, source, targetTable, concept, unit } = rule;
-    const base = { id, source, title: concept === HEIGHT ? '建筑层高' : concept === ROOM_NET_AREA ? '模型记载房间净面积' : concept };
+    const base = { id, source, title: concept === HEIGHT ? '建筑层高' : concept === ROOM_NET_AREA ? '模型记载房间净面积'
+      : concept === STRUCTURAL_DESIGN_LIFE ? '结构设计工作年限' : concept };
     if (!rule.reviewed) return { ...base, reason: '规则包中的条款尚未审核。' };
     if (rule.registeredToolId) {
       const libraryTool = tools.find(tool => tool.status === 'active' && tool.id === rule.registeredToolId);
@@ -111,7 +112,8 @@ export function importJsonRules(text: string, tools: readonly ToolEntry[] = []):
       return { ...base, reason: '规则指定的工具版本未启用或口径不匹配。' };
     }
     if ((targetTable === 'level' && concept === HEIGHT && unit === 'm') ||
-        (targetTable === 'space' && concept === ROOM_NET_AREA && unit === 'm2'))
+        (targetTable === 'space' && concept === ROOM_NET_AREA && unit === 'm2') ||
+        (targetTable === 'project' && concept === STRUCTURAL_DESIGN_LIFE && unit === 'year'))
       return { ...base, rule };
     return { ...base, reason: '网页尚未支持该对象、工程概念和单位的组合。' };
   }));
@@ -172,7 +174,9 @@ export function bindPalPlan(item: CheckItem, plan: PalPlan, tools: readonly Tool
       const binding = TOOL_PROFILES[recipe.concept];
       const note = item.clause.note;
       const applicability = recipe.concept === 'slab.cast-in-place-solid-structural-thickness' && /悬挑|空心|叠合/.test(note)
-        ? `${common.applicability}；仅已确认适用此基本限值的现浇实心楼板。另判依据：${note}` : common.applicability;
+        ? `${common.applicability}；仅已确认适用此基本限值的现浇实心楼板。另判依据：${note}`
+        : recipe.concept === INDOOR_OUTDOOR_ELEVATION_DIFFERENCE && note
+          ? `${common.applicability}；${note}` : common.applicability;
       const rule = { ...common, applicability, targetTable: binding.table, unit: binding.unit, concept: recipe.concept,
         operator: plan.operator, threshold: plan.threshold };
       validateRule(rule);

@@ -1,5 +1,6 @@
 import type { CheckItem } from './check-import.js';
 import { HEIGHT } from './pal-plan.js';
+import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
 import { fingerprint } from './check-run-fingerprint.js';
 import { stairHeadroomBranches, stairHeadroomTables } from './component-minimum.js';
 import { WINDOW_SILL_HEIGHT } from './conditional-requirement.js';
@@ -57,7 +58,7 @@ export function indexCheckEvidence(evidence: ReturnType<typeof parseEvidence> | 
     else for (const [key, review] of heightReviews.entries)
       add(heightReviewSection(review.ruleId, review.ruleVersion, review.applicability, review.belowHeightMetres),
         key, heightReviews.duplicates.has(key) ? 'duplicate' : review);
-    for (const field of ['spaceRelations', 'stairHeadroomCoverage', 'dwellingInventory', 'windowGuards'] as const) {
+    for (const field of ['spaceRelations', 'stairHeadroomCoverage', 'dwellingInventory', 'windowGuards', 'structuralDesignLife'] as const) {
       if (evidence[field] !== undefined) add(field, field, evidence[field]);
     }
     for (const profile of Object.keys(groupedCountProfiles)) {
@@ -99,6 +100,7 @@ export function indexCheckEvidence(evidence: ReturnType<typeof parseEvidence> | 
     else if (item.conditionalRequirementRule) selected = [applicability('window', id),
       measurements('window', WINDOW_SILL_HEIGHT), 'windowGuards'];
     else if (item.dwellingMinimumRule) selected = [applicability('project', id), 'dwellingInventory'];
+    else if (item.rule?.concept === STRUCTURAL_DESIGN_LIFE) selected = [applicability('project', id), 'structuralDesignLife'];
     else if (item.groupedCountRule) selected = [applicability('project', id), `count-inventory:${item.groupedCountRule.profile}`];
     else if (item.componentMinimumRule) selected = ['stairHeadroomCoverage', ...Object.entries(stairHeadroomTables)
       .flatMap(([table, branch]) => [applicability(table, id), measurements(table, stairHeadroomBranches[branch].concept)])];

@@ -24,13 +24,20 @@ fields:
       unit: "m or mm"
       source: "measurement or reviewed drawing reference"
       confirmed: "boolean"
-      measurementGroup: "same point and vertical datum for operands of a difference, or same reviewed portion for paired window evidence; web door reviews use the doorUses measurementLine"
+      measurementGroup: "common point or reviewed section and vertical datum for paired elevations, or same reviewed portion for paired window evidence; web door reviews use the doorUses measurementLine"
       windowSillBasis: "finished-floor or walkable-surface, required for concept window.sill-clear-height"
       windowReviewFingerprint: "optional SHA-256 binding a web sill review to the level ID, name, elevation and window CSV row"
       doorReviewFingerprint: "optional SHA-256 binding a web door width review to the normalized ModelLevel record and door CSV row"
       stairReviewFingerprint: "optional SHA-256 binding a web stair measurement to the model units, normalized level, table, CSV row, matching GeoJSON features, and same-level stair host row/features"
       toolReviewFingerprint: "optional SHA-256 binding a web registered-tool measurement to project units, normalized level, object table/CSV row and matching GeoJSON features; checked in scalar checks, direct tool queries and JT-02 reuse"
       boundaryRef: "reviewed usable-floor boundary reference required on space.finished-minimum-clear-height when combined with clearHeightAreas"
+    indoorOutdoorDesignElevation:
+      objectTable: "space"
+      minuend: "space.indoor-finished-floor-elevation"
+      subtrahend: "space.outdoor-design-grade-elevation"
+      description: >
+        Bind both reviewed elevations to the same room and the same controlling indoor/outdoor section and vertical datum.
+        Preserve the difference sign. The source review confirms the applicable project scope, controlling section and design grade.
   - name: sourceRevision
     type: object
     required: false
@@ -157,6 +164,22 @@ fields:
         description: >
           Use object scope global, table project, and id equal to project_metadata.project_number.
           The confirmed figures must agree with the reviewed rule for a conclusive result.
+  - name: structuralDesignLife
+    type: object
+    required: false
+    description: >
+      Reviewed minimum structural design working life across all applicable residential structures in the project.
+      The containing document revision must match project_metadata.engineering_revision. Applicability uses the reviewed
+      rule ID, version and scope text on object global/project/project_number. Other design-life concepts are independent.
+    fields:
+      projectId: "same identifier as project_metadata.project_number"
+      concept: "structure.minimum-design-working-life"
+      unit: "year"
+      value: "positive integer, minimum among the applicable residential structures"
+      source: "structural design specification or calculation reference"
+      coverageSource: "reviewed basis for including all applicable residential structures"
+      complete: "true when the source review covers the full applicable scope"
+      confirmed: "true when the minimum and its engineering meaning have been reviewed"
   - name: dwellingInventory
     type: object
     required: false

@@ -10,7 +10,7 @@ node cli/dist/cli.js engineering-check research/benchmarks/scalar-input.json -o 
 
 输入为cases数组，每项包含rule和可选datum。示例包含有意不通过和无法判断的案例，因此命令写报告后退出码为1。全部通过才为0；输入契约异常也为1。
 
-Rule声明id/version/reviewed、原文来源、适用条件、工程概念、单位、比较符和阈值。当前适用条件为审核文本，不自动判断对象适用性；调用方必须先筛选确认对象。候选规则reviewed=false不执行。仅支持>=、<=及m/m2，不支持例外表达式和任意代码。
+Rule 声明 ID、版本、审核状态、原文来源、适用条件、工程概念、单位、比较符和阈值。调用方须先确认对象适用性。候选规则在审核后才执行。标量比较支持 `>=`、`<=`，规则单位为 `m`、`m2` 或 `year`，其中 `year` 的阈值和证据均须为正整数。结构设计工作年限采用 `structure.minimum-design-working-life` 及 `year`，调用方提供覆盖全部适用住宅结构的已复核最短年限及来源。
 
 Datum声明scope/table/id、concept、unit、value、source、modelVersion、confirmed。毫米/平方毫米可归一至米/平方米。concept必须精确匹配；存在数值但概念不同仍拒绝执行。confirmed是外部确认声明，系统不能自行证明其真实性。暂不支持从其他concept派生。
 
