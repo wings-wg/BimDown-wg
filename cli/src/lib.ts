@@ -88,8 +88,15 @@ export { calculateAreas, polygonArea, type AreaInput, type AreaPart, type Alloca
 export { inferAreaFactor, type AreaFeatures, type FactorDecision } from "./area/factor.js";
 
 export { calculateProjectAreas, calculateShanghaiPropertyProject, inspectPropertyModelProject, type ProjectAreaConfig } from "./area/project.js";
-export { executeShanghaiPropertyArea, inspectShanghaiPropertyArea, type ShanghaiPropertyPlan } from './area/shanghai-property.js';
+export { executeShanghaiPropertyArea, inspectShanghaiPropertyArea, SHANGHAI_ENTRANCE_PROFILE, type ShanghaiPropertyPlan } from './area/shanghai-property.js';
+export { comparePublishedPropertyResults, type PublishedPropertyResults } from './area/property-published-results.js';
+export { inspectPropertySpecialUseLedger, type PropertySpecialUseLedger } from './area/property-special-use.js';
 export { inspectPropertyModelEvidence, type PropertyModelEvidence } from './area/property-model-evidence.js';
+export { runWindowProject } from './engineering/window-project.js';
+export { validateEvidenceGraph, type DependencyNode, type EvidenceGraph } from './engineering/evidence-graph.js';
+export { validateExecutionPlan, type Plan, type PlanNode, type ToolContract, type ValidationResult } from './engineering/execution-plan.js';
+export type { WindowEvidenceGraph } from './engineering/window-sill-protection.js';
+export type { ConditionalRequirementRule } from './engineering/conditional-requirement.js';
 
 export { validateRule, diagnose, executeRule, STRUCTURAL_DESIGN_LIFE, type EngineeringRule, type EngineeringDatum, type Diagnostic } from './engineering/index.js';
 export { executeAreaAllocation, type AreaAllocationCase } from './engineering/allocation.js';
@@ -100,5 +107,6 @@ export { readModelCatalog, type ObjectRef, type ScopedObjectRow } from './engine
 export { inspectEngineeringProject, verifyScalarProjectInventory } from './engineering/project-catalog.js';
 export { diagnoseEngineeringBatch, runEngineeringBatch, type EngineeringBatch, type EngineeringToolContract } from './engineering/batch.js';
 export { runEngineeringStudy, replayEngineeringStudy, compareEngineeringStudies, type EngineeringStudy, type EngineeringStudyRun } from './engineering/study.js';
+export { runWindowStudy, replayWindowStudy, compareWindowStudies, type WindowStudy, type WindowStudyRun } from './engineering/window-study.js';
 export { appendEngineeringUpdate, readEngineeringUpdates, type EngineeringUpdateEvent, type EngineeringUpdateLedger } from './engineering/updates.js';
 export { checkInventoryCount, countClassifiedMembers } from './engineering/inventory-count.js';

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "parcelId": "P1",
+  "buildingId": "B1",
+  "source": "合成地下两处分项复核记录",
+  "coverage": "underground",
+  "publishedTotals": { "undergroundM2": 67, "source": "合成独立地下汇总表" },
+  "items": [
+    {
+      "id": "garage",
+      "label": "独立车库",
+      "location": "underground",
+      "floorRef": "地下1层",
+      "role": "independent-use",
+      "areaM2": 7,
+      "source": "合成车库实测表",
+      "partId": "independent"
+    },
+    {
+      "id": "private-basement",
+      "label": "A/201 附属地下空间",
+      "location": "underground",
+      "floorRef": "地下1层",
+      "role": "unit-attachment",
+      "areaM2": 60,
+      "source": "合成套属面积及权属复核",
+      "unitId": "A/201",
+      "partId": "unit-A-201"
+    }
+  ]
+}

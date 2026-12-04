@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDataSource, useEditorDispatch } from 'bimdown-editor';
 import type { PropertyModelEvidence } from './core/property-model-evidence.js';
-import { readShanghaiDraftGross, SHANGHAI_LOCAL_PROFILE, SHANGHAI_TIERED_PROFILE } from './core/shanghai-property.js';
+import { readShanghaiDraftGross, SHANGHAI_ENTRANCE_PROFILE, SHANGHAI_LOCAL_PROFILE, SHANGHAI_TIERED_PROFILE } from './core/shanghai-property.js';
 import { parseProjectAreaConfig } from './project-area-storage.js';
 import { PROPERTY_BOUNDARY_REVIEW_PATH, readBoundaryReview } from './property-boundary-review.js';
 import { adoptPropertyBuildingLedger, ledgerAdoptionIssue, reconcilePropertyBuilding, type PropertyBuildingLedgerResult } from './property-building-ledger.js';
@@ -38,6 +38,7 @@ export function PropertyBuildingLedger({ evidence, configText, revision, locate,
     try {
       const plan = JSON.parse(draftText);
       return (plan?.profile === SHANGHAI_TIERED_PROFILE && plan.building?.scope === 'whole-single-use-nonresidential-building') ||
+        (plan?.profile === SHANGHAI_ENTRANCE_PROFILE && plan.building?.scope === 'whole-residential-building') ||
         (plan?.profile === SHANGHAI_LOCAL_PROFILE && plan.building?.scope === 'whole-non-suite-residential-building');
     } catch { return false; }
   }, [draftText]);

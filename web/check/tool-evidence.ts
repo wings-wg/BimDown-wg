@@ -1,7 +1,7 @@
 import { parseCsv, type DataSource } from 'bimdown-editor';
 import type { EngineeringDatum } from './core/index.js';
 import type { ScalarEvidenceSet } from './core/rule-set.js';
-import { evidenceEnvelopeStatus, objectId, readModelCatalog, type ScopedObjectRow } from './core/model-catalog.js';
+import { objectId, readModelCatalog, type ScopedObjectRow } from './core/model-catalog.js';
 import { executeToolRecipe, parseToolRecipe, textPresent, TOOL_PROFILES, toolId, type ToolEntry, type ToolMeasurement, type ToolRecipe } from './core/tool-recipes.js';
 import type { CheckItem } from './check-import.js';
 import { DOOR_WIDTH, doorUses, doorReviewFingerprint, type DoorUse } from './door-width.js';
@@ -9,8 +9,8 @@ import { readCheckLevels } from './check-room-model.js';
 import type { ModelLevel } from './storey-height.js';
 import { readToolObjectBindings } from './tool-review-binding.js';
 
-export const TOOL_EVIDENCE_PATH = 'engineering_evidence.json';
-export class StaleEvidenceError extends Error {}
+import { indexReviewedEvidence, validRef, TOOL_EVIDENCE_PATH, StaleEvidenceError } from './core/reviewed-evidence.js';
+export { TOOL_EVIDENCE_PATH, StaleEvidenceError };
 type Reader = Pick<DataSource, 'fetchText'>;
 export async function readEngineeringEvidenceText(ds: Reader & Pick<DataSource, 'listFiles'>) {
   const raw = await ds.fetchText(TOOL_EVIDENCE_PATH);
@@ -20,12 +20,7 @@ export async function readEngineeringEvidenceText(ds: Reader & Pick<DataSource, 
 }
 type ObjectRef = EngineeringDatum['object'];
 type Target = ScalarEvidenceSet['targets'][number];
-type Applicable = Target['applicability'][number] & { object: ObjectRef; applicability: string;
-  dwellingCountBasis?: unknown; windowKind?: unknown; roomReviewFingerprint?: unknown; windowReviewFingerprint?: unknown; doorReviewFingerprint?: unknown; stairReviewFingerprint?: unknown; overlapRoomFingerprint?: unknown; toolReviewFingerprint?: unknown };
-type Fact = ToolMeasurement & { object: ObjectRef; concept: string; windowSillBasis?: unknown; boundaryRef?: unknown; toolReviewFingerprint?: unknown; windowReviewFingerprint?: unknown; doorReviewFingerprint?: unknown; stairReviewFingerprint?: unknown };
 export { objectId, type ScopedObjectRow };
-const validRef = (value: ObjectRef | undefined) => value && [value.scope, value.table, value.id].every(textPresent) &&
-  !/[/\\:\0]/.test(value.scope) && !['.', '..'].includes(value.scope);
 export type DoorUseEvidence = { object: ObjectRef; use: DoorUse; source: string; confirmed: boolean;
   openingAngleDeg: number; measurementLine: string; doorReviewFingerprint?: unknown; stairReviewFingerprint?: unknown };
 type ClearHeightAreas = { object: ObjectRef; belowHeightMetres: number; usableAreaM2: number; lowAreaM2: number;
@@ -56,49 +51,22 @@ function readRoomExport(value: unknown): RoomExport | undefined {
 }
 
 export function parseEvidence(text: string | null, projectRevision?: string) {
-  const facts = new Map<string, Map<string, Fact>>();
-  const duplicate = new Set<string>();
-  const applicability = new Map<string, Applicable>();
   const classifications = new Map<string, DoorUseEvidence>();
   const clearHeightAreas = new Map<string, ClearHeightAreas>();
   const observations = new Map<string, Observation>();
-  const empty = { facts, duplicate, applicability, classifications, clearHeightAreas, observations };
-  if (!text) return { ...empty, spaceRelations: undefined, roomExport: undefined, stairHeadroomCoverage: undefined,
-    dwellingInventory: undefined, windowGuards: undefined, countInventories: undefined, roomPlacement: undefined,
-    roomClearHeightReviews: undefined, storeyHeightReviews: undefined, structuralDesignLife: undefined };
-  const value = JSON.parse(text) as { version?: number; modelRevision?: string; measurements?: Fact[];
-    applicability?: Applicable[]; doorUses?: DoorUseEvidence[]; clearHeightAreas?: ClearHeightAreas[];
+  const value = (text ? JSON.parse(text) : undefined) as { doorUses?: DoorUseEvidence[]; clearHeightAreas?: ClearHeightAreas[];
     spaceRelations?: unknown; observations?: unknown; roomExport?: unknown; stairHeadroomCoverage?: unknown;
     dwellingInventory?: unknown; windowGuards?: unknown; countInventories?: Record<string, unknown>; roomPlacement?: unknown;
-    roomClearHeightReviews?: unknown; storeyHeightReviews?: unknown; structuralDesignLife?: unknown };
-  const envelope = evidenceEnvelopeStatus(value, projectRevision);
-  if (envelope === 'invalid' || !Array.isArray(value.measurements) || !Array.isArray(value.applicability) ||
-      (value.doorUses !== undefined && !Array.isArray(value.doorUses)) ||
-      (value.clearHeightAreas !== undefined && !Array.isArray(value.clearHeightAreas)) ||
-      value.measurements.length + value.applicability.length + (value.doorUses?.length ?? 0) +
-        (value.clearHeightAreas?.length ?? 0) > 100_000)
+    roomClearHeightReviews?: unknown; storeyHeightReviews?: unknown; structuralDesignLife?: unknown } | undefined;
+  if ((value?.doorUses !== undefined && !Array.isArray(value.doorUses)) ||
+      (value?.clearHeightAreas !== undefined && !Array.isArray(value.clearHeightAreas)))
     throw new Error(`${TOOL_EVIDENCE_PATH} 格式无效或超过限制。`);
-  if (envelope === 'stale')
-    throw new StaleEvidenceError('证据文件的 modelRevision 必须匹配 project_metadata.json 的 engineering_revision。');
-  for (const fact of value.measurements) {
-    if (!fact || !validRef(fact.object) || !textPresent(fact.concept) || !Number.isFinite(fact.value) ||
-        !['m', 'mm'].includes(fact.unit) || !textPresent(fact.source) || typeof fact.confirmed !== 'boolean')
-      throw new Error(`${TOOL_EVIDENCE_PATH} 包含无效的测量记录。`);
-    const key = objectId(fact.object);
-    const measurements = facts.get(key) ?? new Map<string, Fact>();
-    if (measurements.has(fact.concept)) duplicate.add(JSON.stringify([key, fact.concept]));
-    measurements.set(fact.concept, fact);
-    facts.set(key, measurements);
-  }
-  for (const entry of value.applicability) {
-    if (!entry || !validRef(entry.object) || ![entry.ruleId, entry.ruleVersion, entry.source, entry.applicability].every(textPresent) ||
-        !['applies', 'does-not-apply'].includes(entry.decision))
-      throw new Error(`${TOOL_EVIDENCE_PATH} 包含无效的适用性记录。`);
-    const id = JSON.stringify([objectId(entry.object), entry.ruleId, entry.ruleVersion, entry.applicability]);
-    if (applicability.has(id)) {
-      duplicate.add(id);
-    } else applicability.set(id, entry);
-  }
+  const indexed = indexReviewedEvidence(value, projectRevision, (value?.doorUses?.length ?? 0) + (value?.clearHeightAreas?.length ?? 0));
+  const empty = { ...indexed, classifications, clearHeightAreas, observations };
+  const { duplicate } = indexed;
+  if (!value) return { ...empty, spaceRelations: undefined, roomExport: undefined, stairHeadroomCoverage: undefined,
+    dwellingInventory: undefined, windowGuards: undefined, countInventories: undefined, roomPlacement: undefined,
+    roomClearHeightReviews: undefined, storeyHeightReviews: undefined, structuralDesignLife: undefined };
   for (const entry of value.doorUses ?? []) {
     if (!entry || !validRef(entry.object) || entry.object.table !== 'door' ||
         typeof entry.use !== 'string' || !Object.hasOwn(doorUses, entry.use) || !textPresent(entry.source) ||

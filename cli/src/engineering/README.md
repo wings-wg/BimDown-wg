@@ -68,7 +68,44 @@ node cli/dist/cli.js engineering-rule-set research/benchmarks/scalar-rule-set.js
 
 `engineering-rule-set --project <目录或 ZIP>` 可在诊断及执行前核对已审核清单的模型版本和对象引用。对象须在该版模型中唯一存在，报告附此次取数摘要。清单的适用性、测量确认和业务覆盖仍以任务审核记录为依据。
 
+### JT-11 外窗防护
+
+```powershell
+node cli/dist/cli.js engineering-window-sill model.bimdown reviewed-window-rule.json --diagnose -o window-preflight.json
+node cli/dist/cli.js engineering-window-sill model.bimdown reviewed-window-rule.json --diagnose --window lv-1/wn-1 -o window-preflight.json
+node cli/dist/cli.js engineering-window-sill model.bimdown reviewed-window-rule.json -o window-report.json
+```
+
+规则文件为已审核的 `conditional-requirement` 对象，包含 `window-sill-protection` 配方、规则版本、原文来源、适用范围和以米表示的窗台净高触发阈值。命令读取 `global/level.csv`、各楼层的 `window.csv` 和 `engineering_evidence.json`。CLI 与网页共享逐窗证据绑定和防护核查。模型原始窗台参数可供人工取证，准入采用已复核的适用性、起算面、净高和同部位防护证据。
+
+诊断模式只写准入状态。执行模式另写独立判定。诊断含待核对象，或执行含不通过、无法判断时，命令写报告后返回退出码 1。
+
+两种报告都包含 `evidenceGraphs`。每张图的 `modelVersion` 标识取证快照，节点沿 `inputs` 回溯至审核规则、作用域窗对象、采用的适用性和量测记录、限值比较、同部位防护及工具版本。准入节点保存补证原因与定位字段。执行模式追加 `result` 节点。`validateEvidenceGraph` 检查缺失引用、重复节点或依赖及循环。
+
+补证后可使用 `--diagnose --window <楼层 ID/窗 ID>` 复查指定对象。`--window` 可重复使用。报告保留完整模型指纹和本次检查范围，找不到的窗会逐项列出。执行报告的 `executionPlans` 记录规则摘要、模型版本、工具版本及已准入窗绑定的证据节点，计划节点 ID 可关联证据图中的结果。
+
+跨入口回归在构建 CLI、运行 `node web/area/setup.mjs` 后执行：
+
+```powershell
+$env:BIMDOWN_WINDOW_CLI = (Resolve-Path 'cli/dist/cli.js').Path
+npm --prefix .bimeditor-local exec --workspace=app -- vitest run src/check/window-sill-protection.test.ts
+```
+
 ## 基准、复算与回归比较
+
+### JT-11 七窗基准
+
+```powershell
+node cli/dist/cli.js engineering-study run research/benchmarks/jt11-window-study.json -o jt11-baseline.json
+node cli/dist/cli.js engineering-study replay jt11-baseline.json -o jt11-replay.json
+node cli/dist/cli.js engineering-study compare jt11-baseline.json jt11-candidate.json -o jt11-changes.json
+```
+
+[基准清单](../../../research/benchmarks/jt11-window-study.json) 固定同一模型和规则下的基础导出、原始观测、已复核证据和过期证据。四阶段共 28 项手工参考标注，覆盖准入状态、工程分支、诊断原因和已采用的净高。快照保存模型文本、审核规则、工具版本、报告、计划及摘要，可以脱离 BIMDown 源目录重算。
+
+快照内的 `pairs` 比较不同证据阶段。同一研究和冻结标注的两个快照通过 `compare` 按阶段及楼层、表、ID 配对。引用不同标注的快照会被拒绝。候选偏离参考标注时，命令写出结果并返回退出码 1。七窗基准用于合成开发回归。
+
+### 既有工程基准
 
 ```bash
 node cli/dist/cli.js engineering-study run research/benchmarks/engineering-study.json -o /tmp/bimdown-baseline.json

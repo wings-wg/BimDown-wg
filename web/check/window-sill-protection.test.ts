@@ -1,5 +1,8 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
 import { bindPalPlan, importJsonRules, importTextRule } from './check-import.js';
 import { readCheckLevels, runModelCheck } from './check-model.js';
@@ -9,6 +12,8 @@ import { compareModelCheckReports } from './report-comparison.js';
 import { WINDOW_SILL_HEIGHT } from './conditional-requirement.js';
 import { objectId, readScopedObjectRows, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import { windowReviewFingerprint } from './window-sill-protection.js';
+import { replayModelCheck, runModelCheckWithReplay } from './check-replay.js';
+import { fingerprint } from './fingerprint.js';
 import { blankWindowSillReview, getWindowSillReview, readWindowSillReviewEvidence, saveWindowSillReview,
   type WindowSillReview } from './window-sill-review.js';
 
@@ -83,6 +88,155 @@ async function reviewFixture() {
 }
 
 describe('conditional sill protection', () => {
+  it.skipIf(!process.env.BIMDOWN_WINDOW_CLI)('uses the same frozen research benchmark inputs for CLI and web', async () => {
+    const cli = process.env.BIMDOWN_WINDOW_CLI!;
+    const manifest = resolve(dirname(cli), '../../research/benchmarks/jt11-window-study.json');
+    const run = spawnSync(process.execPath, [cli, 'engineering-study', 'run', manifest], { encoding: 'utf8' });
+    if (run.status !== 0 || !run.stdout) throw new Error(run.stderr || run.error?.message || 'Frozen window study did not match');
+    const { study, report } = JSON.parse(run.stdout);
+    expect(report.matched).toBe(true);
+    const rules = importJsonRules(JSON.stringify({ rules: [study.rule] }));
+    expect(rules[0].conditionalRequirementRule?.id).toBe('JT-11');
+    for (const stage of study.stages) {
+      const evidence = stage.evidence === null ? null : { ...study.evidence[stage.evidence],
+        ...(stage.modelRevision && { modelRevision: stage.modelRevision }) };
+      const ds = { fetchText: async (path: string) => path === TOOL_EVIDENCE_PATH ? evidence && JSON.stringify(evidence) : study.model[path] ?? null };
+      const { raw } = await readCheckLevels(ds);
+      const web = await runModelCheck(ds, rules, new Map(), raw);
+      const actual = report.stages.find((row: { id: string }) => row.id === stage.id).execution;
+      expect(actual.modelVersion).toBe(web.modelVersion);
+      expect(actual.feasibility).toEqual(JSON.parse(JSON.stringify(web.feasibility)));
+      expect(actual.evidenceGraphs).toEqual(JSON.parse(JSON.stringify(web.evidenceGraphs)));
+      expect(actual.executionPlans).toEqual(JSON.parse(JSON.stringify(web.executionPlans)));
+      expect(actual.results).toEqual(JSON.parse(JSON.stringify(web.results.map(({ diagnosis: _presentation, ...row }) => row))));
+    }
+  });
+
+  it.skipIf(!process.env.BIMDOWN_WINDOW_CLI)('matches the built CLI and web on the same directory and ZIP', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'bimdown-window-parity-'));
+    const project = join(root, 'model');
+    const rulePath = join(root, 'rule.json');
+    const cli = process.env.BIMDOWN_WINDOW_CLI!;
+    const { evidence, files } = fixture();
+    const rule = { ...item.conditionalRequirementRule!, reviewed: true };
+    const catalog = await readScopedObjectRows({ fetchText: async path => files.get(path) ?? null }, [{ id: 'lv-1', name: 'F1' }], ['window']);
+    const digest = await windowReviewFingerprint({ id: 'lv-1', name: 'F1', elevation: 0 }, catalog.objects.get(objectId(equal))!.row);
+    const reviewed = { ...evidence, applicability: evidence.applicability.map(row => row.object === equal
+      ? { ...row, windowReviewFingerprint: digest } : row) };
+    const observed = { ...evidence, measurements: [], applicability: [], windowGuards: [],
+      observations: [{ object: equal, revitUniqueId: 'synthetic', modelFacts: { windowPlacement: { sillParameterM: 1.2 } } }] };
+    const runCli = (input: string, flags: string[] = [], exitCode = 1) => {
+      const run = spawnSync(process.execPath, [cli, 'engineering-window-sill', input, rulePath, ...flags], { encoding: 'utf8' });
+      if (!run.stdout) throw new Error(run.stderr || run.error?.message || 'Missing CLI report');
+      expect(run.status).toBe(exitCode);
+      return JSON.parse(run.stdout);
+    };
+    try {
+      await writeFile(rulePath, JSON.stringify(rule));
+      for (const [path, content] of files) {
+        const target = join(project, path);
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, content);
+      }
+      for (const stage of [null, observed, reviewed, { ...reviewed, modelRevision: 'old' }]) {
+        const stageFiles = new Map(files);
+        if (stage) {
+          const raw = JSON.stringify(stage);
+          stageFiles.set(TOOL_EVIDENCE_PATH, raw);
+          await writeFile(join(project, TOOL_EVIDENCE_PATH), raw);
+        }
+        const ds = { fetchText: async (path: string) => stageFiles.get(path) ?? null };
+        const { raw } = await readCheckLevels(ds);
+        const web = await runModelCheck(ds, [item], new Map(), raw);
+        const output = runCli(project);
+        expect(output.modelVersion).toBe(web.modelVersion);
+        expect(output.feasibility).toEqual(JSON.parse(JSON.stringify(web.feasibility)));
+        expect(output.evidenceGraphs).toEqual(JSON.parse(JSON.stringify(web.evidenceGraphs)));
+        expect(output.executionPlans).toEqual(JSON.parse(JSON.stringify(web.executionPlans)));
+        expect(output.results).toEqual(JSON.parse(JSON.stringify(web.results.map(({ diagnosis: _presentation, ...row }) => row))));
+        const preflight = runCli(project, ['--diagnose']);
+        expect(preflight.results).toEqual(output.feasibility.results);
+        expect(preflight.results.every((row: object) => !('status' in row))).toBe(true);
+        expect(preflight.evidenceGraphs[0].nodes).toEqual(output.evidenceGraphs[0].nodes.filter((node: { kind: string }) => node.kind !== 'result'));
+        if (stage === reviewed) {
+          const zip = new JSZip();
+          for (const [path, content] of stageFiles) zip.file(path, content);
+          const archive = join(root, 'model.bimdown');
+          await writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }));
+          expect(runCli(archive)).toEqual(output);
+          const specified = runCli(archive, ['--diagnose', '--window', 'lv-2/w-1', '--window', 'lv-1/w-1'], 0);
+          expect(specified.modelVersion).toBe(output.modelVersion);
+          expect(specified.targets).toEqual([absent, equal]);
+          expect(specified.results.map((row: { object: unknown; state: string }) => [row.object, row.state]))
+            .toEqual([[absent, 'ready'], [equal, 'ready']]);
+          expect(specified.executionPlans).toBeUndefined();
+          const unknown = window('missing', 'lv-2');
+          const notFound = runCli(project, ['--diagnose', '--window', 'lv-2/missing']);
+          expect(notFound.results).toMatchObject([{ object: unknown, state: 'missing-data',
+            blockers: [{ reasonCode: 'target-window-not-found' }] }]);
+          expect(notFound.evidenceGraphs[0].nodes).toContainEqual(expect.objectContaining({ kind: 'object', object: unknown, available: false }));
+        }
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('traces only the accepted evidence of each window and links missing evidence to the admission', async () => {
+    const { run } = fixture();
+    const report = await run();
+    const [graph] = report.evidenceGraphs!;
+    const [{ plan, validation }] = report.executionPlans!;
+    expect(validation.status).toBe('validated');
+    expect(plan.modelVersion).toBe(report.modelVersion);
+    expect(plan.rule).toMatchObject({ id: 'JT-11', version: 'pal-1', digest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(plan.nodes.map(node => node.object)).toEqual([equal, protectedWindow, absent]);
+    expect(plan.nodes.map(node => !!node.inputs.guard)).toEqual([false, true, true]);
+    expect(plan.nodes.every(node => graph.nodes.some(graphNode => graphNode.id === node.id && graphNode.kind === 'result'))).toBe(true);
+    const map = new Map(graph.nodes.map(node => [node.id, node]));
+    const chain = (object: ReturnType<typeof window>) => {
+      const admission = graph.nodes.find(node => node.kind === 'admission' && objectId(node.finding.object!) === objectId(object))!;
+      const result = graph.nodes.find(node => node.kind === 'result' && node.inputs.includes(admission.id))!;
+      const ids = new Set([result.id]);
+      for (const id of ids) for (const input of map.get(id)!.inputs) ids.add(input);
+      return [...ids].map(id => map.get(id)!);
+    };
+    expect(chain(equal)).toContainEqual(expect.objectContaining({ kind: 'derived', heightM: 0.9, thresholdM: 0.9, triggered: false }));
+    expect(chain(equal).some(node => node.kind === 'evidence' && node.section === 'windowGuards')).toBe(false);
+    expect(chain(absent)).toContainEqual(expect.objectContaining({ kind: 'result', status: 'fail' }));
+    expect(chain(absent)).toContainEqual(expect.objectContaining({ kind: 'evidence', file: 'engineering_evidence.json', section: 'windowGuards',
+      object: absent, record: expect.objectContaining({ source: '防护节点复核', provided: false }) }));
+    expect(chain(protectedWindow)).toContainEqual(expect.objectContaining({ kind: 'evidence', section: 'measurements',
+      record: expect.objectContaining({ inputValue: 850, inputUnit: 'mm', valueM: 0.85, basis: 'walkable-surface' }) }));
+    expect(chain(uncertain)).toContainEqual(expect.objectContaining({ kind: 'admission', finding: expect.objectContaining({
+      state: 'missing-data', blockers: [expect.objectContaining({ reasonCode: 'missing-guard' })],
+    }) }));
+    expect(chain(wrongBasis).some(node => node.kind === 'evidence' && node.section === 'measurements')).toBe(false);
+    expect(chain(excluded).filter(node => node.kind === 'evidence')).toMatchObject([{ section: 'applicability' }]);
+  });
+
+  it('rebuilds the graph offline and accepts the historical report projection for the same rule', async () => {
+    const { files, evidence } = fixture();
+    files.set(TOOL_EVIDENCE_PATH, JSON.stringify(evidence));
+    const ds = { fetchText: async (path: string) => files.get(path) ?? null };
+    const { raw } = await readCheckLevels(ds);
+    const { report, replay } = await runModelCheckWithReplay(ds, [item], new Map(), raw);
+    files.clear();
+    expect(replay?.expected.reportSchema).toBe('execution-plan-v1');
+    const restored = await replayModelCheck(JSON.stringify(replay));
+    expect(restored.status).toBe('match');
+    expect(restored.report.evidenceGraphs).toEqual(report.evidenceGraphs);
+    expect(restored.report.executionPlans).toEqual(report.executionPlans);
+    const { evidenceGraphs, executionPlans: _plans, ...legacyReport } = report;
+    const { digest: _digest, ...base } = replay!;
+    for (const reportSchema of ['feasibility-v1', 'evidence-graph-v1'] as const) {
+      const historicalReport = reportSchema === 'evidence-graph-v1' ? { ...legacyReport, evidenceGraphs } : legacyReport;
+      base.expected = { ...base.expected, reportSchema, reportDigest: await fingerprint(historicalReport) };
+      const historical = { ...base, digest: await fingerprint({ ...base, files: base.files.map(({ path, text, digest }) => [path, text === null, digest]) }) };
+      expect((await replayModelCheck(historical)).status).toBe('match');
+    }
+  });
+
   it('compares the same window inventory with base, unreviewed and reviewed evidence', async () => {
     const { evidence, run } = fixture();
     const reviewed = structuredClone(evidence);

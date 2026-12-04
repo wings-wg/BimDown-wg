@@ -7,11 +7,14 @@ import { calculatePropertyTiers, PropertyTierError, type PropertyTierGroup } fro
 import { calculateLocalResidentialAllocation, LocalResidentialError, type LocalResidentialReview } from './local-residential-allocation.js';
 import { inspectPropertySurveyTolerance, type PropertySurveyCheck } from './property-survey-tolerance.js';
 import { BOUNDARY_LENGTH_RULE, measurePropertyBoundaryLengths, type PropertyBoundaryLengthItem } from './property-boundary-lengths.js';
+import { comparePublishedPropertyResults, type PublishedPropertyResults } from './property-published-results.js';
+import { inspectPropertySpecialUseLedger, type PropertySpecialUseLedger } from './property-special-use.js';
 
 export const PROPERTY_AREA_PATH = 'property_area.json';
 export const SHANGHAI_PROFILE = 'sh-property-2022-single-building';
 export const SHANGHAI_TIERED_PROFILE = 'sh-property-2022-tiered-building';
 export const SHANGHAI_LOCAL_PROFILE = 'sh-property-2022-non-suite-housing';
+export const SHANGHAI_ENTRANCE_PROFILE = 'sh-property-2022-residential-entrance';
 export const SHANGHAI_RULE = '沪房市场〔2022〕49号；附件 1.2.1、1.2.2、3.3.1、3.3.2、3.3.3（1）';
 const tieredRule = '沪房市场〔2022〕49号；附件 1.2.1、1.2.2、3.3.1、3.3.2、3.3.3（2）';
 const localRule = '沪房市场〔2022〕49号；附件 1.2.1、1.2.2、3.3.3（1）、3.4.12';
@@ -31,20 +34,22 @@ type Measurement = { id: string; source: string; basis: Basis } &
 type UnitPart = Measurement & { treatment?: 'enclosed' | 'open-eligible' | 'excluded' };
 export interface ShanghaiPropertyPlan {
   version: 1;
-  profile: typeof SHANGHAI_PROFILE | typeof SHANGHAI_TIERED_PROFILE | typeof SHANGHAI_LOCAL_PROFILE;
+  profile: typeof SHANGHAI_PROFILE | typeof SHANGHAI_TIERED_PROFILE | typeof SHANGHAI_LOCAL_PROFILE | typeof SHANGHAI_ENTRANCE_PROFILE;
   modelRevision: string;
   building: { id: string; parcelId: string; scope: 'whole-residential-building' |
-    'whole-single-use-nonresidential-building' | 'whole-non-suite-residential-building'; source: string };
+    'whole-single-use-nonresidential-building' | 'whole-non-suite-residential-building'; source: string; entranceRosterSource?: string };
   business: { type: 'new-survey'; measuredOn: string; source: string };
   review: { confirmed: boolean; source: string };
   frame?: string;
   gross: Measurement | { id: string; source: string; basis: 'building-perimeter'; areaM2?: never; geometry?: never; reviewedBoundary?: never;
     revitAreaPlan: RevitGrossAreaSelection };
-  units: { id: string; ownershipSource: string; parts: UnitPart[] }[];
+  units: { id: string; ownershipSource: string; parts: UnitPart[]; entranceId?: string }[];
   deductions: (Measurement & { kind: 'independent-use' | 'non-allocatable' })[];
   common: { scope: 'whole-building' | 'tiered' | 'residential-local-equal'; source: string; beneficiaryUnitIds: string[];
     parts: Measurement[]; groups?: PropertyTierGroup[]; localEqual?: LocalResidentialReview };
   surveyChecks?: PropertySurveyCheck[];
+  publishedResults?: PublishedPropertyResults;
+  specialUseLedger?: PropertySpecialUseLedger;
   includeBoundaryLengths?: boolean;
 }
 
@@ -67,8 +72,9 @@ function adoptedDate(date: unknown) {
 }
 
 const base = { tool, ruleSource: SHANGHAI_RULE, unit: 'm2' };
-const supportedProfile = (profile: unknown) =>
-  profile === SHANGHAI_PROFILE || profile === SHANGHAI_TIERED_PROFILE || profile === SHANGHAI_LOCAL_PROFILE;
+export const isShanghaiTieredProfile = (profile: unknown) => profile === SHANGHAI_TIERED_PROFILE || profile === SHANGHAI_ENTRANCE_PROFILE;
+export const isShanghaiPropertyProfile = (profile: unknown) =>
+  profile === SHANGHAI_PROFILE || isShanghaiTieredProfile(profile) || profile === SHANGHAI_LOCAL_PROFILE;
 const tieredBase = { ...base, tool: 'shanghai-tiered-allocation@1', ruleSource: tieredRule };
 const localBase = { ...base, tool: 'shanghai-local-equal-allocation@1', ruleSource: localRule };
 
@@ -97,7 +103,7 @@ async function measureGross(text: TextReader, plan: ShanghaiPropertyPlan, length
 
 async function requireCurrentDraft(text: TextReader, plan: ShanghaiPropertyPlan) {
   const metadata = JSON.parse(await text('project_metadata.json') ?? 'null');
-  requireEvidence(plan?.version === 1 && supportedProfile(plan.profile) &&
+  requireEvidence(plan?.version === 1 && isShanghaiPropertyProfile(plan.profile) &&
     String(metadata?.format_version) === '2' && hasText(metadata?.engineering_revision) &&
     metadata.engineering_revision === plan.modelRevision, 'conflict', 'modelRevision', '专项草稿须匹配当前 BIMDown 导出版本。');
 }
@@ -119,6 +125,8 @@ export async function inspectShanghaiDraftSurvey(text: TextReader, plan: Shangha
 async function bindShanghaiPropertyArea(text: TextReader, planText: string | undefined, approval?: { confirmed: boolean }) {
   let modelRevision: string | undefined;
   let contract = base;
+  let publishedComparison: ReturnType<typeof comparePublishedPropertyResults>;
+  let specialUseReconciliation: ReturnType<typeof inspectPropertySpecialUseLedger> | undefined;
   try {
     const metadataText = await text('project_metadata.json');
     requireEvidence(metadataText, 'missing-data', 'project_metadata.json', '缺少 BIMDown 项目元数据。');
@@ -133,11 +141,13 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
         { kind: 'missing-data', field: 'common / deductions', message: '补共有台账、独立空间扣除及全幢受益范围依据。' },
       ] };
     const plan = JSON.parse(raw) as ShanghaiPropertyPlan | null;
-    requireEvidence(plan?.version === 1 && supportedProfile(plan.profile),
-      'unsupported', 'version / profile', '本入口支持上海 2022 版住宅差额法、单用途非住宅分级或非成套住宅局部等份证据。');
-    const tiered = plan.profile === SHANGHAI_TIERED_PROFILE;
+    requireEvidence(plan?.version === 1 && isShanghaiPropertyProfile(plan.profile),
+      'unsupported', 'version / profile', '本入口支持住宅差额法、成套住宅门栋分摊、单用途非住宅分级及非成套住宅局部等份。');
+    const tiered = isShanghaiTieredProfile(plan.profile);
+    const byEntrance = plan.profile === SHANGHAI_ENTRANCE_PROFILE;
     const localEqual = plan.profile === SHANGHAI_LOCAL_PROFILE;
-    if (tiered) contract = tieredBase;
+    if (byEntrance) contract = { ...base, tool: 'shanghai-residential-entrance-allocation@1', ruleSource: plan.business?.source ?? '' };
+    else if (tiered) contract = tieredBase;
     if (localEqual) contract = localBase;
     requireEvidence(String(metadata?.format_version) === '2' && hasText(metadata?.engineering_revision) &&
       metadata.engineering_revision === plan.modelRevision,
@@ -147,16 +157,14 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
     const lengths: PropertyBoundaryLengthItem[] | undefined = approval && plan.includeBoundaryLengths ? [] : undefined;
     requireEvidence(plan.business?.type === 'new-survey' && adoptedDate(plan.business.measuredOn) && hasText(plan.business.source),
       'unsupported', 'business', '本入口需要有业务依据的 2022-07-01 起适用的新测算。历史预测、原成果纠错、登记变更及改扩建需另核。');
-    const scope = tiered ? 'whole-single-use-nonresidential-building' :
+    const scope = plan.profile === SHANGHAI_TIERED_PROFILE ? 'whole-single-use-nonresidential-building' :
       localEqual ? 'whole-non-suite-residential-building' : 'whole-residential-building';
     requireEvidence(plan.building?.scope === scope &&
       [plan.building.id, plan.building.parcelId, plan.building.source].every(hasText),
-    'needs-review', 'building', tiered ? '请确认单宗地单幢、分层或分区使用的单用途非住宅范围及依据。'
+    'needs-review', 'building', plan.profile === SHANGHAI_TIERED_PROFILE ? '请确认单宗地单幢、分层或分区使用的单用途非住宅范围及依据。'
       : localEqual ? '请确认本计划的单宗地单幢非成套住宅范围及依据。' : '请确认单宗地单幢住宅的全幢范围及来源。');
-    if (approval) {
-      requireEvidence(approval.confirmed && plan.review?.confirmed === true && hasText(plan.review.source),
-        'needs-review', 'review', '请确认测算依据、分项和权属范围，并记录复核来源。');
-    }
+    if (byEntrance) requireEvidence(hasText(plan.building.entranceRosterSource),
+      'needs-review', 'building.entranceRosterSource', '请填写本幢门栋及所属户清单的复核依据。');
     requireEvidence(Array.isArray(plan.units) && plan.units.length > 0 && plan.units.length <= 2_000 &&
       Array.isArray(plan.deductions) && Array.isArray(plan.common?.parts),
     'missing-data', 'units / deductions / common', '套内、扣除项和共有台账须完整列出。');
@@ -166,6 +174,12 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
         Array.isArray(unit.parts) && unit.parts.length > 0,
       'invalid', 'units', '权属单元须有唯一 ID、产权来源和完整套内分项。');
       unitIds.add(unit.id);
+    }
+    publishedComparison = comparePublishedPropertyResults(plan.publishedResults, plan.building.id, unitIds);
+    if (plan.specialUseLedger !== undefined) specialUseReconciliation = inspectPropertySpecialUseLedger(plan.specialUseLedger);
+    if (approval) {
+      requireEvidence(approval.confirmed && plan.review?.confirmed === true && hasText(plan.review.source),
+        'needs-review', 'review', '请确认测算依据、分项和权属范围，并记录复核来源。');
     }
     requireEvidence(plan.common.scope === (tiered ? 'tiered' : localEqual ? 'residential-local-equal' : 'whole-building') &&
       (tiered || plan.common.groups === undefined) && (localEqual || plan.common.localEqual === undefined) && hasText(plan.common.source) &&
@@ -314,7 +328,8 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
       const values = parts.map(part => part.countedArea);
       const adopted = cents(values);
       requireEvidence(adopted > 0n, 'conflict', unit.id, '套内建筑面积取位后须为正。');
-      units.push({ id: unit.id, ownershipSource: unit.ownershipSource, parts, adopted, raw: decimalSum(values).raw });
+      units.push({ id: unit.id, ownershipSource: unit.ownershipSource, parts, adopted, raw: decimalSum(values).raw,
+        ...(byEntrance && { entranceId: unit.entranceId }) });
     }
     const deductions = [];
     for (const item of plan.deductions) {
@@ -324,6 +339,20 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
     }
     const common = [];
     for (const item of plan.common.parts) common.push(await measure(item, ['common-wall-centerline', 'outer-half-wall'], 'common'));
+    if (plan.specialUseLedger !== undefined) {
+      specialUseReconciliation = inspectPropertySpecialUseLedger(plan.specialUseLedger, {
+        parcelId: plan.building.parcelId, buildingId: plan.building.id, grossM2: gross.rawArea,
+        parts: [
+          ...units.flatMap(unit => unit.parts.map(part => ({
+            id: part.id, role: 'unit-private' as const, unitId: unit.id, areaM2: part.countedArea,
+          }))),
+          ...deductions.map(part => ({ id: part.id, role: part.kind, areaM2: part.rawArea })),
+          ...common.map(part => ({ id: part.id, role: 'allocatable-common' as const, areaM2: part.rawArea })),
+        ],
+      });
+      const issue = specialUseReconciliation.diagnostics[0];
+      if (issue) throw new EvidenceError('conflict', issue.field, issue.message);
+    }
     if (reviewedRoomDatums.size && 'areaPlan' in gross && gross.areaPlan) {
       const grossLevels = new Set(gross.areaPlan.parts.map(part => part.levelId));
       requireEvidence(grossLevels.size === reviewedRoomDatums.size && [...reviewedRoomDatums.values()].every(level => grossLevels.has(level)),
@@ -334,24 +363,29 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
     const rawShared = decimalSum(rawInputs).raw;
     const commonValues = common.map(item => item.rawArea);
     const ledger = cents(commonValues);
-    requireEvidence(rawShared >= 0 && cents(rawInputs) === ledger,
-      'conflict', 'common', '独立幢总量扣除套内和独立空间后的余量，与已复核共有台账在 0.01 m² 取位下不一致。');
+    const balance = cents(rawInputs);
+    requireEvidence(rawShared >= 0, 'conflict', 'common', '独立幢总量扣除套内和独立空间后为负值。');
+    requireEvidence(balance === ledger, 'conflict', 'common',
+      `独立幢总量差额为 ${squareMetres(balance).toFixed(2)} m²，共有台账为 ${squareMetres(ledger).toFixed(2)} m²，` +
+      `差额减台账为 ${squareMetres(balance - ledger).toFixed(2)} m²。`);
     const adoptedGross = cents([gross.rawArea]);
     const adoptedDeductions = cents(deductions.map(item => item.rawArea));
     const denominator = units.reduce((sum, unit) => sum + unit.adopted, 0n);
     const shared = adoptedGross - adoptedDeductions - denominator;
     requireEvidence(shared >= 0n, 'conflict', 'gross', '取位后的幢总量小于套内及扣除项之和。');
-    const tiers = tiered ? calculatePropertyTiers(plan.common.groups, units, common, shared) : null;
+    const tiers = tiered ? calculatePropertyTiers(plan.common.groups, units, common, shared, byEntrance) : null;
     const locals = localEqual ? calculateLocalResidentialAllocation(plan.common.localEqual, units, common, shared) : null;
     const surveyVerification = inspectPropertySurveyTolerance(plan.surveyChecks, plan.building.id, unitIds);
     return { status: 'bound' as const, contract, plan, units, common, deductions, gross, tiers, locals, surveyVerification, lengths,
+      publishedComparison, unitIds, specialUseReconciliation,
       adoptedGross, adoptedDeductions, denominator, shared, rawShared, ledger, ledgerRaw: decimalSum(commonValues).raw };
   } catch (error) {
     const diagnostic = error instanceof EvidenceError ? error : error instanceof RevitAreaPlanError
       ? new EvidenceError(error.kind, 'gross.revitAreaPlan', error.message) : error instanceof PropertyTierError || error instanceof LocalResidentialError
       ? new EvidenceError(error.kind, error.field, error.message) : new EvidenceError('invalid', PROPERTY_AREA_PATH,
       error instanceof Error ? error.message : '无法读取或复算测算证据。');
-    return { ...contract, modelRevision, status: 'input-incomplete' as const,
+    return { ...contract, modelRevision, status: 'input-incomplete' as const, ...(publishedComparison && { publishedComparison }),
+      ...(specialUseReconciliation && { specialUseReconciliation }),
       diagnostics: [{ kind: diagnostic.kind, field: diagnostic.field, message: diagnostic.message }] };
   }
 }
@@ -360,11 +394,12 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
 export async function inspectShanghaiPropertyArea(text: TextReader, planText?: string) {
   const binding = await bindShanghaiPropertyArea(text, planText);
   if (binding.status === 'input-incomplete') return binding;
-  const { plan, units, contract, tiers, locals, surveyVerification } = binding;
+  const { plan, units, contract, tiers, locals, surveyVerification, publishedComparison, specialUseReconciliation } = binding;
   return { ...contract, status: 'ready-for-review' as const, modelRevision: plan.modelRevision,
     buildingId: plan.building.id, unitCount: units.length, hasReviewSource: hasText(plan.review?.source),
     ...(tiers && { tierCount: tiers.pools.length }), ...(locals && { localEqualCount: locals.pools.length }),
-    ...(surveyVerification && { surveyVerification }) };
+    ...(surveyVerification && { surveyVerification }), ...(publishedComparison && { publishedComparison }),
+    ...(specialUseReconciliation && { specialUseReconciliation }) };
 }
 
 /** Run the reviewed single-building plan without changing BIMDown evidence. */
@@ -372,7 +407,7 @@ export async function executeShanghaiPropertyArea(text: TextReader, planText?: s
   const binding = await bindShanghaiPropertyArea(text, planText, { confirmed: userConfirmed });
   if (binding.status === 'input-incomplete') return binding;
   const { contract, plan, units, gross, common, deductions, adoptedGross, adoptedDeductions, denominator,
-    shared, rawShared, ledger, ledgerRaw, tiers, locals, surveyVerification, lengths } = binding;
+    shared, rawShared, ledger, ledgerRaw, tiers, locals, surveyVerification, lengths, specialUseReconciliation } = binding;
   let distributed = 0n;
   const rows = units.map(({ adopted, raw, ...unit }) => {
     const quota = shared * adopted;
@@ -387,12 +422,16 @@ export async function executeShanghaiPropertyArea(text: TextReader, planText?: s
       ...(scoped && { allocation: { groupIds: scoped.groupIds, coefficient: scoped.coefficient } }),
       ...(local && { localAllocation: { groupIds: local.localGroupIds, localRawM2: local.localRawM2, wholeBuildingRawM2: local.wholeRawM2 } }) };
   });
+  const publishedComparison = comparePublishedPropertyResults(plan.publishedResults, plan.building.id, binding.unitIds,
+    rows.map(row => ({ ...row, coefficient: row.allocation?.coefficient ?? row.sharedAreaRaw / row.internalArea })));
   return { ...contract, status: 'success' as const, modelRevision: plan.modelRevision, plan,
     units: rows, common, deductions, gross,
     ...(tiers && { tieredPools: tiers.pools, tieredRawDistributedM2: tiers.rawSum }),
     ...(locals && { localEqualPools: locals.pools, localEqualRawDistributedM2: locals.rawSum,
       localEqualTotalM2: locals.localTotalM2, wholeBuildingPool: locals.wholeBuilding }),
     ...(surveyVerification && { surveyVerification }),
+    ...(publishedComparison && { publishedComparison }),
+    ...(specialUseReconciliation && { specialUseReconciliation }),
     ...(lengths && { boundaryLengths: { ruleSource: BOUNDARY_LENGTH_RULE, method: 'xy-coordinate-distance',
       unit: 'm' as const, incrementM: 0.01, items: lengths } }),
     reconciliation: { adoptedGross: squareMetres(adoptedGross), adoptedDeductions: squareMetres(adoptedDeductions),

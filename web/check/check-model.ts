@@ -5,7 +5,7 @@ import { checkClearHeight } from './core/clear-height.js';
 import { HEIGHT, ROOM_NET_AREA, type CheckItem } from './check-import.js';
 import { isStoreyPair, manualHeightMetres, storeyHeightMetres, type StoreyChoice } from './storey-height.js';
 import { buildExportFeedback } from './export-feedback.js';
-import { objectId, parseEvidence, readScopedObjectRows, readToolEvidence, StaleEvidenceError, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
+import { objectId, parseEvidence, readScopedObjectRows, readToolEvidence, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import { indexStoreyHeightReviews, resolveStoreyHeightReview } from './storey-height-review.js';
 import { toolObjectFingerprint } from './tool-review-binding.js';
 import { DOOR_WIDTH } from './door-width.js';
@@ -17,7 +17,7 @@ import { indexCheckEvidence } from './check-evidence-fingerprint.js';
 import { checkStairHeadroom, readStairHeadroomInventory } from './stair-headroom.js';
 import { checkDwellingMinimum, inspectDwellingInventory } from './dwelling-minimum.js';
 import { checkGroupedCount, inspectGroupedInventory } from './grouped-count.js';
-import { checkWindowSillProtection, readWindowGuards } from './window-sill-protection.js';
+import { checkWindowSillProtection, readWindowReviewEvidence } from './window-sill-protection.js';
 import { checkRoomPlacement, indexRoomPlacement } from './room-placement.js';
 import { clearHeightReviewKey, clearHeightRoomFingerprint, indexClearHeightReviews, resolveClearHeightReview } from './clear-height-review.js';
 import { checkStructuralDesignLife } from './structural-design-life.js';
@@ -123,12 +123,10 @@ export async function runModelCheck(
   const projectRevision = metadata?.engineering_revision;
   let sidecar: ReturnType<typeof parseEvidence> | undefined;
   let sidecarError: string | undefined;
-  let sidecarStale = false;
   if (evidenceText) {
     try { sidecar = parseEvidence(evidenceText, projectRevision); }
     catch (error) {
       sidecarError = error instanceof Error ? error.message : '工程证据文件无法读取。';
-      sidecarStale = error instanceof StaleEvidenceError;
     }
   }
   const projectHeightReviews = indexClearHeightReviews(sidecar?.roomClearHeightReviews);
@@ -287,10 +285,10 @@ export async function runModelCheck(
   }, 0) > 20_000) throw new Error('分组清单与条款的组合超过 20,000 项，请拆分规则文件。');
   const groupedResults = groupedRules.map(rule =>
     checkGroupedCount(rule, projectId, groupedInspections.get(rule.profile)!, modelVersion, sidecar, sidecarError));
-  const guards = windows && readWindowGuards(sidecar?.windowGuards);
-  const windowChecks = windows && guards ? await Promise.all(conditionalRules.map(rule =>
-    checkWindowSillProtection(rule, windows, guards, modelVersion, levelIndex, sidecar,
-      sidecarError ? { reason: sidecarError, stale: sidecarStale } : undefined))) : [];
+  const windowEvidence = windows && readWindowReviewEvidence(evidenceText, projectRevision);
+  const windowChecks = windows && windowEvidence ? await Promise.all(conditionalRules.map(rule =>
+    checkWindowSillProtection(rule, windows, windowEvidence.guards, modelVersion, levelIndex, windowEvidence.evidence,
+      windowEvidence.issue))) : [];
   const conditionalResults = windowChecks.flatMap(check => check.results);
   const placement = placementRooms && indexRoomPlacement(sidecar?.roomPlacement);
   const placementResults = placementRooms && placement ? (await Promise.all(placementRules.map(rule =>
@@ -349,7 +347,10 @@ export async function runModelCheck(
         await fingerprint(await Promise.all([tableEvidence(table), sidecarParts(item)])), await localReview) : undefined,
     };
   }));
-  return { ...result, unit, results, clauseTrace, feasibility, evidenceInventory: {
+  const executionPlans = windowChecks.flatMap(check => check.executionPlan ? [check.executionPlan] : []);
+  return { ...result, unit, results, clauseTrace, feasibility,
+    ...(executionPlans.length ? { executionPlans } : {}),
+    ...(windowChecks.length ? { evidenceGraphs: windowChecks.map(check => check.evidenceGraph) } : {}), evidenceInventory: {
     revision: typeof projectRevision === 'string' ? projectRevision : undefined,
     status: sidecarError ? 'invalid' as const : sidecar ? 'loaded' as const : 'missing' as const,
     error: sidecarError, observedByTable,

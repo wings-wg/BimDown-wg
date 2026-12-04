@@ -2,7 +2,8 @@ import { cents, decimalSum, squareMetres } from '../check/core/decimal.js';
 import type { PropertyModelEvidence } from './core/property-model-evidence.js';
 import { readPropertyPolygon, roomOutlinesOverlap } from './core/property-room-evidence.js';
 import type { ProjectAreaConfig } from './core/project-input.js';
-import { SHANGHAI_LOCAL_PROFILE, SHANGHAI_PROFILE, SHANGHAI_TIERED_PROFILE, type ShanghaiPropertyPlan } from './core/shanghai-property.js';
+import { SHANGHAI_ENTRANCE_PROFILE, SHANGHAI_LOCAL_PROFILE, SHANGHAI_PROFILE, SHANGHAI_TIERED_PROFILE,
+  type ShanghaiPropertyPlan } from './core/shanghai-property.js';
 import type { PropertyTierGroup } from './core/tiered-property-allocation.js';
 import type { LocalResidentialReview } from './core/local-residential-allocation.js';
 import { activeBoundaryRecords, makeBoundaryScope, type BoundaryReviewFile } from './property-boundary-review.js';
@@ -172,7 +173,8 @@ export function ledgerAdoptionIssue(ledger: PropertyBuildingLedgerResult, allowP
 /** Freeze reviewed outlines and sources in a portable draft. Formal approval remains a separate step. */
 export function adoptPropertyBuildingLedger(plan: ShanghaiPropertyPlan, ledger: PropertyBuildingLedgerResult,
   reviewSource: string, keepDraftGross: boolean): ShanghaiPropertyPlan {
-  const tiered = plan?.profile === SHANGHAI_TIERED_PROFILE && plan.building?.scope === 'whole-single-use-nonresidential-building';
+  const byEntrance = plan?.profile === SHANGHAI_ENTRANCE_PROFILE && plan.building?.scope === 'whole-residential-building';
+  const tiered = byEntrance || plan?.profile === SHANGHAI_TIERED_PROFILE && plan.building?.scope === 'whole-single-use-nonresidential-building';
   const residentialLocal = plan?.profile === SHANGHAI_LOCAL_PROFILE && plan.building?.scope === 'whole-non-suite-residential-building';
   const issue = ledgerAdoptionIssue(ledger, tiered || residentialLocal);
   if (issue || !ledger.gross) throw new Error(issue ?? '缺少独立核定的幢总面积。');
@@ -233,7 +235,7 @@ export function adoptPropertyBuildingLedger(plan: ShanghaiPropertyPlan, ledger: 
     }
   }
   return {
-    ...plan, building: { ...plan.building, id: ledger.building }, frame,
+    ...plan, building: { ...plan.building, id: ledger.building, ...(byEntrance && { entranceRosterSource: '' }) }, frame,
     review: { confirmed: false, source: '' },
     ...(Array.isArray(plan.surveyChecks) && { surveyChecks: plan.surveyChecks.map(check =>
       check?.review ? { ...check, review: { ...check.review, confirmed: false } } : check) }),

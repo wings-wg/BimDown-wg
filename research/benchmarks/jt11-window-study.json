@@ -1,0 +1,289 @@
+{
+  "kind": "bimdown-window-study",
+  "version": 1,
+  "id": "jt-11-seven-window-synthetic-v1",
+  "tool": "conditional-requirement@2",
+  "rule": {
+    "kind": "conditional-requirement",
+    "profile": "window-sill-protection",
+    "id": "JT-11",
+    "version": "pal-1",
+    "reviewed": true,
+    "source": {
+      "document": "七窗合成基准",
+      "locator": "JT-11 合成条件",
+      "text": "外窗窗台净高严格低于 0.900 m 时，同一部位须设防护。普通外窗和落地窗从室内完成面起算，飘窗从可踏面起算。"
+    },
+    "applicability": "外窗、落地窗、飘窗",
+    "sillThreshold": 0.9
+  },
+  "model": {
+    "project_metadata.json": "{\"units\":\"m\",\"engineering_revision\":\"window-v1\"}",
+    "global/level.csv": "id,name,elevation\nlv-1,F1,0\nlv-2,F2,3",
+    "lv-1/window.csv": "id,number,base_offset\nw-1,窗1,1.20\nw-2,窗2,1.20\nw-3,窗3,1.20\nw-4,窗4,1.20\nw-5,窗5,1.20\nw-6,窗6,1.20",
+    "lv-2/window.csv": "id,number\nw-1,二层窗1"
+  },
+  "evidence": {
+    "observed": {
+      "version": 1,
+      "modelRevision": "window-v1",
+      "measurements": [],
+      "applicability": [],
+      "windowGuards": [],
+      "observations": [
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-1" },
+          "revitUniqueId": "synthetic-window-1",
+          "modelFacts": {
+            "windowPlacement": {
+              "status": "unreviewed",
+              "sillParameterM": 1.2
+            }
+          }
+        }
+      ]
+    },
+    "reviewed": {
+      "version": 1,
+      "modelRevision": "window-v1",
+      "measurements": [
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-1" },
+          "concept": "window.sill-clear-height",
+          "value": 900,
+          "unit": "mm",
+          "windowSillBasis": "finished-floor",
+          "confirmed": true,
+          "source": "合成窗台剖面",
+          "measurementGroup": "窗台 A"
+        },
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-2" },
+          "concept": "window.sill-clear-height",
+          "value": 899,
+          "unit": "mm",
+          "windowSillBasis": "finished-floor",
+          "confirmed": true,
+          "source": "合成窗台剖面",
+          "measurementGroup": "窗台 A"
+        },
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-3" },
+          "concept": "window.sill-clear-height",
+          "value": 850,
+          "unit": "mm",
+          "windowSillBasis": "walkable-surface",
+          "confirmed": true,
+          "source": "合成窗台剖面",
+          "measurementGroup": "窗台 A"
+        },
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-4" },
+          "concept": "window.sill-clear-height",
+          "value": 950,
+          "unit": "mm",
+          "windowSillBasis": "finished-floor",
+          "confirmed": true,
+          "source": "合成窗台剖面",
+          "measurementGroup": "窗台 A"
+        },
+        {
+          "object": { "scope": "lv-2", "table": "window", "id": "w-1" },
+          "concept": "window.sill-clear-height",
+          "value": 0,
+          "unit": "mm",
+          "windowSillBasis": "finished-floor",
+          "confirmed": true,
+          "source": "合成窗台剖面",
+          "measurementGroup": "窗台 A"
+        }
+      ],
+      "applicability": [
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-1" },
+          "ruleId": "JT-11",
+          "ruleVersion": "pal-1",
+          "applicability": "外窗、落地窗、飘窗",
+          "windowKind": "ordinary",
+          "decision": "applies",
+          "source": "合成外窗适用性复核"
+        },
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-2" },
+          "ruleId": "JT-11",
+          "ruleVersion": "pal-1",
+          "applicability": "外窗、落地窗、飘窗",
+          "windowKind": "ordinary",
+          "decision": "applies",
+          "source": "合成外窗适用性复核"
+        },
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-3" },
+          "ruleId": "JT-11",
+          "ruleVersion": "pal-1",
+          "applicability": "外窗、落地窗、飘窗",
+          "windowKind": "bay",
+          "decision": "applies",
+          "source": "合成外窗适用性复核"
+        },
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-4" },
+          "ruleId": "JT-11",
+          "ruleVersion": "pal-1",
+          "applicability": "外窗、落地窗、飘窗",
+          "windowKind": "bay",
+          "decision": "applies",
+          "source": "合成外窗适用性复核"
+        },
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-5" },
+          "ruleId": "JT-11",
+          "ruleVersion": "pal-1",
+          "applicability": "外窗、落地窗、飘窗",
+          "windowKind": "ordinary",
+          "decision": "does-not-apply",
+          "source": "合成外窗适用性复核"
+        },
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-6" },
+          "ruleId": "JT-11",
+          "ruleVersion": "pal-1",
+          "applicability": "外窗、落地窗、飘窗",
+          "windowKind": "ordinary",
+          "decision": "applies",
+          "source": "合成外窗适用性复核"
+        },
+        {
+          "object": { "scope": "lv-2", "table": "window", "id": "w-1" },
+          "ruleId": "JT-11",
+          "ruleVersion": "pal-1",
+          "applicability": "外窗、落地窗、飘窗",
+          "windowKind": "full-height",
+          "decision": "applies",
+          "source": "合成外窗适用性复核"
+        }
+      ],
+      "windowGuards": [
+        {
+          "object": { "scope": "lv-1", "table": "window", "id": "w-3" },
+          "provided": true,
+          "confirmed": true,
+          "location": "窗台 A",
+          "source": "合成防护节点复核"
+        },
+        {
+          "object": { "scope": "lv-2", "table": "window", "id": "w-1" },
+          "provided": false,
+          "confirmed": true,
+          "location": "窗台 A",
+          "source": "合成防护节点复核"
+        }
+      ]
+    }
+  },
+  "stages": [
+    {
+      "id": "base",
+      "evidence": null,
+      "reference": {
+        "source": "基础包没有已复核的外窗适用性记录。",
+        "state": "applicability-unconfirmed",
+        "outcome": "indeterminate",
+        "reasonCode": "missing-applicability"
+      }
+    },
+    {
+      "id": "observed",
+      "evidence": "observed",
+      "compareTo": "base",
+      "reference": {
+        "source": "原始窗台参数未经复核，无法确认逐窗适用性。",
+        "state": "applicability-unconfirmed",
+        "outcome": "indeterminate",
+        "reasonCode": "missing-applicability"
+      }
+    },
+    {
+      "id": "reviewed",
+      "evidence": "reviewed",
+      "compareTo": "observed"
+    },
+    {
+      "id": "stale",
+      "evidence": "reviewed",
+      "modelRevision": "window-old",
+      "compareTo": "reviewed",
+      "reference": {
+        "source": "复核证据的模型版本与冻结导出不一致。",
+        "state": "stale-version",
+        "outcome": "indeterminate",
+        "reasonCode": "model-revision-mismatch"
+      }
+    }
+  ],
+  "annotations": [
+    {
+      "object": { "scope": "lv-1", "table": "window", "id": "w-1" },
+      "source": "900 mm 等于限值，严格低于条件不成立。",
+      "expected": {
+        "state": "ready",
+        "outcome": "pass",
+        "heightM": 0.9
+      }
+    },
+    {
+      "object": { "scope": "lv-1", "table": "window", "id": "w-2" },
+      "source": "899 mm 触发防护要求，同部位防护状态尚未复核。",
+      "expected": {
+        "state": "missing-data",
+        "outcome": "indeterminate",
+        "reasonCode": "missing-guard",
+        "heightM": 0.899
+      }
+    },
+    {
+      "object": { "scope": "lv-1", "table": "window", "id": "w-3" },
+      "source": "飘窗从可踏面量得 850 mm，已确认同部位设防护。",
+      "expected": {
+        "state": "ready",
+        "outcome": "pass",
+        "heightM": 0.85
+      }
+    },
+    {
+      "object": { "scope": "lv-1", "table": "window", "id": "w-4" },
+      "source": "飘窗须从可踏面量测，完成地面起算的 950 mm 口径冲突。",
+      "expected": {
+        "state": "semantic-mismatch",
+        "outcome": "indeterminate",
+        "reasonCode": "wrong-sill-basis"
+      }
+    },
+    {
+      "object": { "scope": "lv-1", "table": "window", "id": "w-5" },
+      "source": "适用性复核确认该窗不适用。",
+      "expected": {
+        "state": "not-applicable",
+        "outcome": "not-applicable"
+      }
+    },
+    {
+      "object": { "scope": "lv-1", "table": "window", "id": "w-6" },
+      "source": "已确认适用的普通外窗缺少窗台净高记录。",
+      "expected": {
+        "state": "missing-data",
+        "outcome": "indeterminate",
+        "reasonCode": "missing-sill"
+      }
+    },
+    {
+      "object": { "scope": "lv-2", "table": "window", "id": "w-1" },
+      "source": "二层同编号落地窗净高为零，同部位确认未设防护。",
+      "expected": {
+        "state": "ready",
+        "outcome": "fail",
+        "heightM": 0
+      }
+    }
+  ]
+}

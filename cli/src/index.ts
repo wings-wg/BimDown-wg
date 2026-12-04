@@ -433,27 +433,43 @@ program.command('area-project <project>')
   });
 
 program.command('area-shanghai-2022 <project>')
-  .description('Recalculate a reviewed Shanghai 2022 residential, local household or tiered nonresidential plan (m²)')
+  .description('Recalculate reviewed Shanghai 2022 residential, entrance, local household or tiered nonresidential area (m²)')
   .option('-c, --config <file>', 'Use reviewed evidence JSON instead of property_area.json in the project')
   .option('--inspect-model', 'Inventory candidate slabs, hosted openings and room outlines without calculating property area')
+  .option('--check-conditions', 'Check allocation evidence and audit the published figures before approval')
   .option('-o, --output <file>', 'Write a report or evidence diagnostics')
   .action(async (project, opts) => {
     try {
-      const { calculateShanghaiPropertyProject, inspectPropertyModelProject } = await import('./area/project.js');
+      const { calculateShanghaiPropertyProject, inspectPropertyModelProject, inspectShanghaiPropertyProject } = await import('./area/project.js');
       const { readFileSync } = await import('node:fs');
-      if (opts.inspectModel && opts.config) throw new Error('--inspect-model cannot be combined with --config');
+      if (opts.inspectModel && (opts.config || opts.checkConditions))
+        throw new Error('--inspect-model cannot be combined with --config or --check-conditions');
+      const planText = opts.config ? readFileSync(opts.config, 'utf8') : undefined;
       const result = opts.inspectModel ? await inspectPropertyModelProject(project)
-        : await calculateShanghaiPropertyProject(project, opts.config ? readFileSync(opts.config, 'utf8') : undefined);
+        : opts.checkConditions ? await inspectShanghaiPropertyProject(project, planText)
+          : await calculateShanghaiPropertyProject(project, planText);
       const output = JSON.stringify(result, null, 2) + '\n';
       if (opts.output) writeFileSync(opts.output, output); else console.log(output);
       if (result.status === 'input-incomplete') process.exitCode = 1;
       if (result.status === 'success' && result.surveyVerification && result.surveyVerification.status !== 'within-limit')
+        process.exitCode = 2;
+      if (result.status === 'success' && result.publishedComparison && result.publishedComparison.status !== 'matched')
         process.exitCode = 2;
     } catch (error) {
       console.error(`Shanghai property area calculation failed: ${(error as Error).message}`);
       process.exitCode = 1;
     }
   });
+
+program.command('area-special-use <ledger>')
+  .description('Inspect a building-scoped underground and special-use area ledger')
+  .option('-o, --output <file>', 'Write the ledger reconciliation report')
+  .action((file, opts) => engineeringAction(async () => {
+    const { inspectPropertySpecialUseLedger } = await import('./area/property-special-use.js');
+    const report = inspectPropertySpecialUseLedger(JSON.parse(readFileSync(file, 'utf8')));
+    writeEngineeringJson(report, opts.output, true);
+    if (report.status === 'pending') process.exitCode = 1;
+  }));
 
 program.command('engineering-check <input>')
   .description('Execute reviewed scalar checks, area allocations and projected space overlaps')
@@ -527,28 +543,72 @@ program.command('engineering-catalog <project>')
     writeEngineeringJson(await inspectEngineeringProject(project, options.scope, options.table), options.output);
   }));
 
+program.command('engineering-window-sill <project> <rule>')
+  .description('Check a reviewed window sill and guard rule against BIMDown directory or ZIP evidence')
+  .option('--diagnose', 'Report the reviewed evidence gates without issuing engineering conclusions')
+  .option('--window <scope/id>', 'In diagnose mode, recheck a specific window (repeatable)',
+    (value, targets: string[]) => [...targets, value], [])
+  .option('-o, --output <file>', 'Write auditable JSON results')
+  .action((project, rule, options) => engineeringAction(async () => {
+    const { runWindowProject } = await import('./engineering/window-project.js');
+    const targets = (options.window as string[]).map(target => {
+      const slash = target.indexOf('/');
+      if (slash < 1 || slash === target.length - 1) throw new Error('外窗参数请使用「楼层 ID/窗 ID」。');
+      return { scope: target.slice(0, slash), table: 'window', id: target.slice(slash + 1) };
+    });
+    const report = await runWindowProject(project, JSON.parse(readFileSync(rule, 'utf8')), options.diagnose,
+      targets.length ? targets : undefined);
+    writeEngineeringJson(report, options.output);
+    if (report.mode === 'preflight'
+      ? report.results.some(row => row.state !== 'ready' && row.state !== 'not-applicable')
+      : report.results.some(row => row.status === 'fail' || row.status === 'indeterminate')) process.exitCode = 1;
+  }));
+
 const study = program.command('engineering-study').description('Run, replay and compare fixed engineering benchmarks');
 study.command('run <study>')
   .option('-o, --output <file>', 'Write a fixed input and report snapshot')
   .action((file, options) => engineeringAction(async () => {
+    const input = JSON.parse(readFileSync(file, 'utf8'));
+    const { WINDOW_STUDY_KIND, runWindowStudy } = await import('./engineering/window-study.js');
+    if (input?.kind === WINDOW_STUDY_KIND) {
+      const run = await runWindowStudy(input);
+      writeEngineeringJson(run, options.output, true);
+      if (!run.report.matched) process.exitCode = 1;
+      return;
+    }
     const { runEngineeringStudy } = await import('./engineering/study.js');
-    writeEngineeringJson(runEngineeringStudy(JSON.parse(readFileSync(file, 'utf8'))), options.output, true);
+    writeEngineeringJson(runEngineeringStudy(input), options.output, true);
   }));
 study.command('replay <snapshot>')
   .option('-o, --output <file>', 'Write replay and comparison')
   .action((file, options) => engineeringAction(async () => {
+    const snapshot = JSON.parse(readFileSync(file, 'utf8'));
+    const { WINDOW_STUDY_KIND, replayWindowStudy } = await import('./engineering/window-study.js');
+    if (snapshot?.kind === WINDOW_STUDY_KIND) {
+      const replay = await replayWindowStudy(snapshot);
+      writeEngineeringJson(replay, options.output, true);
+      if (replay.status !== 'match' || !replay.current.report.matched) process.exitCode = 1;
+      return;
+    }
     const { replayEngineeringStudy } = await import('./engineering/study.js');
-    const result = replayEngineeringStudy(JSON.parse(readFileSync(file, 'utf8')));
+    const result = replayEngineeringStudy(snapshot);
     writeEngineeringJson(result, options.output, true);
     if (result.status !== 'match') process.exitCode = 1;
   }));
 study.command('compare <baseline> <candidate>')
   .option('-o, --output <file>', 'Write paired changes and regression metrics')
   .action((baseline, candidate, options) => engineeringAction(async () => {
+    const before = JSON.parse(readFileSync(baseline, 'utf8'));
+    const after = JSON.parse(readFileSync(candidate, 'utf8'));
+    const { WINDOW_STUDY_KIND, compareWindowStudies } = await import('./engineering/window-study.js');
+    if (before?.kind === WINDOW_STUDY_KIND || after?.kind === WINDOW_STUDY_KIND) {
+      const comparison = compareWindowStudies(before, after);
+      writeEngineeringJson(comparison, options.output, true);
+      if (!comparison.candidateMatched) process.exitCode = 1;
+      return;
+    }
     const { compareEngineeringStudies } = await import('./engineering/study.js');
-    writeEngineeringJson(compareEngineeringStudies(
-      JSON.parse(readFileSync(baseline, 'utf8')), JSON.parse(readFileSync(candidate, 'utf8')),
-    ), options.output, true);
+    writeEngineeringJson(compareEngineeringStudies(before, after), options.output, true);
   }));
 
 const update = program.command('engineering-update').description('Validate versioned data, tool and program update records');

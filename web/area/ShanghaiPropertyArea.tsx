@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDataSource, useEditorState } from 'bimdown-editor';
-import { executeShanghaiPropertyArea, inspectShanghaiDraftSurvey, inspectShanghaiPropertyArea, PROPERTY_AREA_PATH, SHANGHAI_PROFILE,
+import { executeShanghaiPropertyArea, inspectShanghaiDraftSurvey, inspectShanghaiPropertyArea, isShanghaiPropertyProfile,
+  isShanghaiTieredProfile, PROPERTY_AREA_PATH, SHANGHAI_PROFILE, SHANGHAI_ENTRANCE_PROFILE,
   SHANGHAI_TIERED_PROFILE, SHANGHAI_LOCAL_PROFILE, type ShanghaiPropertyPlan } from './core/shanghai-property.js';
-import { PROPERTY_TIERS, type PropertyTierGroup } from './core/tiered-property-allocation.js';
+import { PROPERTY_TIERS, RESIDENTIAL_ENTRANCE_TIERS, type PropertyTierGroup } from './core/tiered-property-allocation.js';
 import { inspectPropertyModelEvidence, type PropertyModelEvidence } from './core/property-model-evidence.js';
 import type { WorkspaceCommandRequest } from './editor-commands.js';
 import { PropertyBoundaryReview } from './PropertyBoundaryReview.tsx';
@@ -10,13 +11,15 @@ import { PropertyBuildingLedger } from './PropertyBuildingLedger.tsx';
 import { RevitAreaPlanReview } from './RevitAreaPlanReview.tsx';
 import { PropertyLocalReview, localSpaceLabels } from './PropertyLocalReview.tsx';
 import { PropertySurveyResult, PropertySurveyReview } from './PropertySurveyReview.tsx';
+import { PropertySpecialUsePanel } from './PropertySpecialUsePanel.tsx';
+import type { comparePublishedPropertyResults } from './core/property-published-results.js';
 import { measureRevitGrossAreas, REVIT_AREA_PLANS_PATH, type RevitGrossAreaSelection } from './core/revit-area-plans.js';
 
 type Result = Awaited<ReturnType<typeof executeShanghaiPropertyArea>>;
 type Readiness = Awaited<ReturnType<typeof inspectShanghaiPropertyArea>>;
 type BoundaryLengths = NonNullable<Extract<Result, { status: 'success' }>['boundaryLengths']>;
 const tierLabels = { local: '局部', 'within-floor': '层内', 'partial-floors': '部分层',
-  'function-zone': '功能区', 'between-zones': '功能区间', 'whole-building': '全幢' };
+  'function-zone': '功能区', 'between-zones': '功能区间', entrance: '门栋', 'whole-building': '全幢' };
 const area = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const openingLabels: Record<PropertyModelEvidence['levels'][number]['openings'][number]['status'], string> = {
   'hosted-cut': '按宿主投影扣除',
@@ -252,25 +255,43 @@ function PropertyTierReview({ plan, busy, onDraft }: {
   if (!Array.isArray(groups) || !groups.length)
     return <p>从整幢台账带入共用分项，或在专项证据中填写分级范围。</p>;
   if (groups.some(group => !group || !Array.isArray(group.beneficiaryUnitIds) || !Array.isArray(group.partIds))) return null;
+  const byEntrance = plan.profile === SHANGHAI_ENTRANCE_PROFILE;
+  const tiers: readonly NonNullable<PropertyTierGroup['tier']>[] = byEntrance ? RESIDENTIAL_ENTRANCE_TIERS : PROPERTY_TIERS;
+  const units = Array.isArray(plan.units) ? plan.units.filter(unit => unit && typeof unit.id === 'string') : [];
+  const entranceIds = [...new Set(units.flatMap(unit => unit.entranceId ? [unit.entranceId] : []))].sort();
+  const save = (updated: ShanghaiPropertyPlan) => onDraft(JSON.stringify({
+    ...updated, review: { ...updated.review, confirmed: false },
+  }, null, 2));
   const update = (id: string, patch: Partial<PropertyTierGroup>) =>
-    onDraft(JSON.stringify({ ...plan, review: { ...plan.review, confirmed: false },
+    save({ ...plan,
       common: { ...plan.common, groups: groups.map(group => group.id === id ? { ...group, ...patch } : group) },
-    }, null, 2));
+    });
   return <details>
     <summary>复核共有分级（{groups.length} 个范围）</summary>
+    {byEntrance && <details>
+      <summary>复核权属单元与门栋</summary>
+      <fieldset disabled={busy}>
+        <label>门栋户清单依据<input value={plan.building?.entranceRosterSource ?? ''} onChange={event =>
+          save({ ...plan, building: { ...plan.building, entranceRosterSource: event.target.value } })} /></label>
+        {units.map(unit => <label key={unit.id}>{unit.id} 所属门栋<input value={unit.entranceId ?? ''} onChange={event => {
+          const entranceId = event.target.value;
+          save({ ...plan, units: plan.units.map(row => row?.id === unit.id ? { ...row, entranceId } : row) });
+        }} /></label>)}
+      </fieldset>
+    </details>}
     {groups.map(group => {
-      const rank = PROPERTY_TIERS.findIndex(tier => tier === group.tier);
+      const rank = tiers.findIndex(tier => tier === group.tier);
       const parents = groups.filter(parent => parent !== group && rank >= 0 &&
-        PROPERTY_TIERS.findIndex(tier => tier === parent.tier) > rank &&
+        tiers.findIndex(tier => tier === parent.tier) > rank &&
         group.beneficiaryUnitIds.every(id => parent.beneficiaryUnitIds.includes(id)));
       return <fieldset key={group.id} disabled={busy}>
         <legend>{group.tier === 'whole-building' ? '全幢' : group.id}</legend>
         <p>受益单元 {group.beneficiaryUnitIds.join('、')} · {group.partIds.length} 个分项</p>
         {group.tier !== 'whole-building' && <>
           <label>分摊级别<select value={group.tier ?? ''} onChange={event =>
-            update(group.id, { tier: PROPERTY_TIERS.find(tier => tier === event.target.value) ?? null, parentId: null })}>
+            update(group.id, { tier: tiers.find(tier => tier === event.target.value) ?? null, parentId: null })}>
             <option value="">选择级别</option>
-            {PROPERTY_TIERS.filter(tier => tier !== 'whole-building').map(tier =>
+            {tiers.filter(tier => tier !== 'whole-building').map(tier =>
               <option key={tier} value={tier}>{tierLabels[tier]}</option>)}
           </select></label>
           <label>上级共有范围<select value={group.parentId ?? ''} onChange={event => update(group.id, { parentId: event.target.value || null })}>
@@ -278,6 +299,13 @@ function PropertyTierReview({ plan, busy, onDraft }: {
             {parents.map(parent => <option key={parent.id} value={parent.id}>{parent.id}</option>)}
           </select></label>
         </>}
+        {group.tier === 'entrance' && <label>服务门栋<select value={group.entranceId ?? ''} onChange={event =>
+          update(group.id, { entranceId: event.target.value || undefined })}>
+          <option value="">选择门栋</option>
+          {entranceIds.map(id => <option key={id} value={id}>{id}</option>)}
+        </select></label>}
+        {byEntrance && <label>服务对象原始引用<input value={group.serviceScopeRef ?? ''} onChange={event =>
+          update(group.id, { serviceScopeRef: event.target.value || undefined })} /></label>}
         <label>分级和受益范围依据<input value={group.source ?? ''} onChange={event => update(group.id, { source: event.target.value })} /></label>
       </fieldset>;
     })}
@@ -312,6 +340,35 @@ function PropertyBoundaryLengthsView({ lengths }: { lengths: BoundaryLengths }) 
   </details>;
 }
 
+function PropertyPublishedComparison({ comparison }: {
+  comparison: NonNullable<ReturnType<typeof comparePublishedPropertyResults>>;
+}) {
+  const status = { pending: '待核', differences: '有差异', matched: '一致' };
+  const figures = (internal: number, shared: number, total: number) =>
+    [internal, shared, total].map(value => area.format(value)).join(' / ');
+  return <details open>
+    <summary>公布成果对账 · {status[comparison.status]}</summary>
+    {'source' in comparison && <p>{comparison.source} · {comparison.coverage === 'complete' ? '全幢' : '抽查'}</p>}
+    {!comparison.calculationAvailable && <p>逐户复算值待取得，已列出可核对的公布值。</p>}
+    {'listedSharedM2' in comparison && <p>已列户分摊合计 {area.format(comparison.listedSharedM2)} m²
+      {comparison.ledgerDifferenceM2 !== undefined && ` · 公布共有台账 ${area.format(comparison.publishedLedgerM2!)} m² · 分户合计减台账 ${area.format(comparison.ledgerDifferenceM2)} m²`}</p>}
+    {comparison.diagnostics.length > 0 && <ul>{comparison.diagnostics.map((issue, index) => <li key={index}>{issue}</li>)}</ul>}
+    {comparison.rows.length > 0 && <table><thead><tr>
+      <th>权属单元</th><th>公布套内 / 分摊 / 建筑面积（m²）</th><th>复算三项（m²）</th>
+      <th>复算减公布（m²）</th><th>公布系数 / 复算系数</th><th>按公布系数推算分摊（m²）</th>
+    </tr></thead><tbody>{comparison.rows.map(row => <tr key={row.reference.unitId}>
+      <th>{row.reference.unitId}{row.reference.source && <small>{row.reference.source}</small>}</th>
+      <td>{figures(row.reference.internalM2, row.reference.sharedM2, row.reference.totalM2)}
+        {row.publishedTotalDifferenceM2 !== 0 && <small>公布套内加分摊与建筑面积相差 {area.format(row.publishedTotalDifferenceM2)} m²</small>}</td>
+      <td>{row.actual ? figures(row.actual.internalArea, row.actual.sharedArea, row.actual.totalArea) : '待核'}</td>
+      <td>{row.delta ? figures(row.delta.internalM2, row.delta.sharedM2, row.delta.totalM2) : '—'}</td>
+      <td>{row.reference.coefficient ?? '—'} / {row.actual?.coefficient.toPrecision(12) ?? '—'}
+        {row.coefficientMatch === false && <small>同精度下有差异</small>}</td>
+      <td>{row.byDisplayedCoefficient ? `${area.format(row.byDisplayedCoefficient.shareM2)}（差 ${area.format(row.byDisplayedCoefficient.differenceM2)}）` : '—'}</td>
+    </tr>)}</tbody></table>}
+  </details>;
+}
+
 export function ShanghaiPropertyArea({ locate, outlineRevision, command, configText, active }: {
   locate: Locate; outlineRevision: number; command?: WorkspaceCommandRequest; configText: string; active: boolean;
 }) {
@@ -324,7 +381,7 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
       return JSON.parse(draft) as ShanghaiPropertyPlan | null;
     } catch { return undefined; }
   }, [draft]);
-  const tieredDraft = parsedDraft?.profile === SHANGHAI_TIERED_PROFILE ? parsedDraft : undefined;
+  const tieredDraft = isShanghaiTieredProfile(parsedDraft?.profile) ? parsedDraft : undefined;
   const localDraft = parsedDraft?.profile === SHANGHAI_LOCAL_PROFILE ? parsedDraft : undefined;
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -416,7 +473,7 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
       if (!current()) return;
       if (!text?.trim()) throw new Error('请先新建证据草稿或读取已复核的专项证据。');
       const plan = JSON.parse(text) as ShanghaiPropertyPlan | null;
-      if (plan?.version !== 1 || ![SHANGHAI_PROFILE, SHANGHAI_TIERED_PROFILE, SHANGHAI_LOCAL_PROFILE].includes(plan.profile) ||
+      if (plan?.version !== 1 || !isShanghaiPropertyProfile(plan.profile) ||
           plan.modelRevision !== modelEvidence?.modelRevision)
         throw new Error('专项草稿须匹配当前模型版本和单幢房产面积方案。');
       measureRevitGrossAreas(inventory, plan.modelRevision, levels, selection);
@@ -444,12 +501,12 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
     return run(async current => {
       const raw = await read('project_metadata.json');
       const version = raw ? JSON.parse(raw).engineering_revision : '';
-      const tiered = profile === SHANGHAI_TIERED_PROFILE;
+      const tiered = isShanghaiTieredProfile(profile);
       const local = profile === SHANGHAI_LOCAL_PROFILE;
       if (current()) edit(JSON.stringify({ version: 1,
         profile, modelRevision: version ?? '',
         building: { id: '', parcelId: '',
-          scope: tiered ? 'whole-single-use-nonresidential-building' :
+          scope: profile === SHANGHAI_TIERED_PROFILE ? 'whole-single-use-nonresidential-building' :
             local ? 'whole-non-suite-residential-building' : 'whole-residential-building', source: '' },
         business: { type: 'new-survey', measuredOn: '', source: '' }, review: { confirmed: false, source: '' },
         gross: { id: 'gross', basis: 'building-perimeter', areaM2: null, source: '' },
@@ -474,6 +531,7 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
 
   const diagnostics = report?.status === 'input-incomplete' ? report.diagnostics
     : !report && readiness?.status === 'input-incomplete' ? readiness.diagnostics : undefined;
+  const publishedComparison = report?.publishedComparison ?? readiness?.publishedComparison;
   return <details ref={details} onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>上海 2022 版单幢房产面积</summary>
     <p>使用已核定的幢总面积和已复核的套内、扣除项及共有台账，按套内建筑面积比例复算。</p>
@@ -500,6 +558,7 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
         });
       }} /></label>
       <button type="button" disabled={busy || !!draft.trim()} onClick={() => void newDraft(SHANGHAI_PROFILE)}>新建住宅差额法草稿</button>
+      <button type="button" disabled={busy || !!draft.trim()} onClick={() => void newDraft(SHANGHAI_ENTRANCE_PROFILE)}>新建成套住宅门栋分摊草稿</button>
       <button type="button" disabled={busy || !!draft.trim()} onClick={() => void newDraft(SHANGHAI_TIERED_PROFILE)}>新建单用途非住宅分级草稿</button>
       <button type="button" disabled={busy || !!draft.trim()} onClick={() => void newDraft(SHANGHAI_LOCAL_PROFILE)}>新建非成套住宅局部共有草稿</button>
     </div>
@@ -515,6 +574,19 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
         const verification = await inspectShanghaiDraftSurvey(read, parsedDraft);
         if (current()) setSurveyPreview(verification);
       })} />}
+    {parsedDraft?.version === 1 && <div className="area-actions">
+      <label className="area-file">导入公布成果 JSON<input type="file" accept=".json" disabled={busy} onChange={event => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = '';
+        if (file) void run(async current => {
+          if (file.size > 4 * 1024 * 1024) throw new Error('公布成果不能超过 4 MB。');
+          const publishedResults = JSON.parse(await file.text());
+          if (current()) edit(JSON.stringify({ ...parsedDraft, publishedResults }, null, 2));
+        });
+      }} /></label>
+      {parsedDraft.publishedResults !== undefined && <button type="button" disabled={busy} onClick={() =>
+        edit(JSON.stringify({ ...parsedDraft, publishedResults: undefined }, null, 2))}>移除公布成果</button>}
+    </div>}
     <label>房产面积专项证据<textarea rows={8} disabled={busy} value={draft} onChange={event => edit(event.target.value)} /></label>
     {parsedDraft?.version === 1 && <label className="area-review">
       <input type="checkbox" checked={parsedDraft.includeBoundaryLengths === true} disabled={busy}
@@ -522,6 +594,13 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
       随复算报告生成逐段水平边长取位明细
     </label>}
     {!!draft.trim() && <small>在证据的 review.source 中填写本次复核依据。</small>}
+    <PropertySpecialUsePanel busy={busy} draft={parsedDraft?.building && {
+      buildingId: parsedDraft.building.id, parcelId: parsedDraft.building.parcelId, hasLedger: parsedDraft.specialUseLedger !== undefined,
+    }} linked={report?.specialUseReconciliation ?? readiness?.specialUseReconciliation}
+      modelRevision={report?.modelRevision ?? readiness?.modelRevision}
+      onAttach={ledger => parsedDraft && edit(JSON.stringify({ ...parsedDraft, specialUseLedger: ledger }, null, 2))}
+      onRemove={() => parsedDraft && edit(JSON.stringify({ ...parsedDraft, specialUseLedger: undefined }, null, 2))}
+      download={download} />
     <p><button type="button" disabled={busy} onClick={() => void checkConditions()}>检查复算条件</button></p>
     {!report && readiness?.status === 'ready-for-review' && <p role="status">
       幢 {readiness.buildingId} 的 {readiness.unitCount} 户及共有台账通过证据检查。
@@ -548,6 +627,12 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
     {diagnostics && <ul aria-label="房产面积补证建议">
       {diagnostics.map(diagnostic => <li key={diagnostic.field}><strong>{diagnostic.field}</strong> · {diagnostic.message}</li>)}
     </ul>}
+    {publishedComparison && <>
+      <PropertyPublishedComparison comparison={publishedComparison} />
+      <button type="button" onClick={() => download('published-property-comparison.json', JSON.stringify({
+        modelRevision: report?.modelRevision ?? readiness?.modelRevision, ...publishedComparison,
+      }, null, 2))}>下载公布成果对账</button>
+    </>}
     {report?.status === 'success' && <section aria-label="单幢房产面积复算结果">
       <p>幢总面积 {area.format(report.reconciliation.adoptedGross)} m² ·
         扣除 {area.format(report.reconciliation.adoptedDeductions)} m² ·
@@ -560,7 +645,8 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
       {report.boundaryLengths && <PropertyBoundaryLengthsView lengths={report.boundaryLengths} />}
       {report.tieredPools && <details open><summary>逐级分母与系数</summary>
         <table><thead><tr><th>范围</th><th>受益单元</th><th>套内</th><th>下级共有</th><th>本级共有</th><th>分母</th><th>乘数</th></tr></thead>
-          <tbody>{report.tieredPools.map(pool => <tr key={pool.id}><th>{pool.tier && tierLabels[pool.tier]} · {pool.id}</th>
+          <tbody>{report.tieredPools.map(pool => <tr key={pool.id}><th>{pool.tier && tierLabels[pool.tier]} · {pool.entranceId ?? pool.id}
+            {pool.serviceScopeRef && <small>{pool.serviceScopeRef}</small>}</th>
             <td>{pool.beneficiaryUnitIds.join('、')}</td><td>{area.format(pool.unitBaseM2)}</td><td>{area.format(pool.lowerCommonM2)}</td>
             <td>{area.format(pool.ownAreaM2)}</td><td>{area.format(pool.denominatorM2)}</td><td>{pool.factor.toPrecision(8)}</td>
           </tr>)}</tbody></table>
@@ -580,7 +666,7 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
         {report.localEqualPools && <th>局部与全幢分摊原值（m²）</th>}</tr></thead>
         <tbody>{report.units.map(unit => <tr key={unit.id}><th>{unit.id}</th>
           <td>{area.format(unit.internalArea)}</td><td>{area.format(unit.sharedArea)}</td><td>{area.format(unit.totalArea)}</td>
-          {unit.allocation && <td>{unit.allocation.coefficient.toPrecision(8)} · {unit.allocation.groupIds.join(' → ')}</td>}
+          {unit.allocation && <td>{unit.entranceId && `门栋 ${unit.entranceId} · `}{unit.allocation.coefficient.toPrecision(8)} · {unit.allocation.groupIds.join(' → ')}</td>}
           {unit.localAllocation && <td>{unit.localAllocation.localRawM2.toPrecision(8)} + {unit.localAllocation.wholeBuildingRawM2.toPrecision(8)}</td>}
         </tr>)}</tbody>
       </table>

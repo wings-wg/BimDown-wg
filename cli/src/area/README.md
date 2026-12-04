@@ -100,6 +100,18 @@ node cli/dist/cli.js area-shanghai-2022 "C:\path\to\model" --inspect-model -o pr
 
 单用途非住宅按层或区域使用且已复核适用范围时，同一 `area-shanghai-2022` 命令支持 `sh-property-2022-tiered-building` 草稿。每个共有分项进入唯一分级范围，列明受益单元、上级和依据。报告给出本级共有、纳入分母的下级共有、逐级乘数、各套分摊路径和尾差。详见[专项证据契约](../../../spec/property_area.schema.yaml)。
 
+成套住宅可用 `sh-property-2022-residential-entrance`。按一物理幢填报每户所属门栋、已复核门栋户清单依据、门栋共有与全幢共有。门栋受益名单须与该门栋户清单一致。非连续楼层的共有分项可按已核定的分项面积录入，服务对象编码可保留在 `serviceScopeRef`。
+
+公布分户表可放入专项证据的 `publishedResults`，依物理幢及权属单元 ID 对账。追加 `--check-conditions` 可在审核前取得公布系数推算和表内汇总检查。完成复算后，`publishedComparison` 保留逐户复算减公布的差值和公布精度下的系数比较。复算成功但公布成果有差异或证据待核时，CLI 写出报告并返回退出码 2。 [公布成果契约](../../../spec/property_area.schema.yaml)
+
+独立核对地下及特殊用途台账可运行 `node cli/dist/cli.js area-special-use sample_data/shanghai-property-entrance-example/special_use.example.json`。带入专项草稿时存为 `specialUseLedger`，按宗地、物理幢、采用分项和权属绑定。地下全量或全幢覆盖须明确声明，选取的部位可逐项列示。 [分类台账契约](../../../spec/property_area.schema.yaml)
+
+```powershell
+node cli/dist/cli.js area-shanghai-2022 sample_data/shanghai-property-entrance-example -o entrance-report.json
+```
+
+合成样例的 A、B 门栋系数分别为 0.32、0.21。全幢共有分母为 230 m²，含下级共有 30 m²。幢总量扣除独用、扣除项后的余量与共有台账有差额时，报告列出两值和差额并进入待核。
+
 对于已确认的单幢非成套住宅，同一命令支持 `sh-property-2022-non-suite-housing`。在 `common.localEqual` 明确户数核定依据、逐处局部共用部位和受益户，以及另行审核的全幢共有分项。局部按户数分配，全幢项有独立依据时按套内面积比例分摊。最终按户汇总后取位，保留尾差及两类分摊原值。
 
 护栏候选同样按版本和楼层绑定。报告包括可用路径段数、曲边采样数和可读宿主。原始路径顶点保存在 `engineering_evidence.json`。用途、实际边侧和覆盖范围需结合工程依据复核。

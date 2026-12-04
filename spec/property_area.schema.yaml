@@ -30,6 +30,8 @@ fields:
     beneficiaryUnitIds: "All and only the unit IDs in the plan"
     parts: "Array of measurement parts with basis common-wall-centerline or outer-half-wall"
   surveyChecks: "Optional independent survey comparisons for the current plan. See survey_tolerance."
+  publishedResults: "Optional published unit figures scoped to the same physical building. See published_comparison."
+  specialUseLedger: "Optional underground and special-use register, scoped to the same parcel and physical building. See special_use_ledger."
   includeBoundaryLengths: "Optional boolean to include the audit described in boundary_lengths."
 boundary_lengths:
   source: "沪房市场〔2022〕49号附件 1.2.1"
@@ -38,6 +40,18 @@ boundary_lengths:
   steps: "Compute horizontal endpoint distance in metres from source coordinates, round to 0.01 m and record the difference. Keep ring and segment ordinals, outer or hole roles, endpoints and scoped geometry source."
   diagnostics: "Pure area records and outlines marked as curve tessellation (boundary_approximation or embedded boundaryApproximation) have unavailable lengths. Duplicate vertices and geometrically short segments rounded to zero are marked separately."
   use: "The report field boundaryLengths provides an audit of the adopted geometry. Polygon area and the allocation continue to use the approved closed coordinates."
+special_use_ledger:
+  input: "Version 1, parcelId, buildingId, source, coverage (selected, underground, building), items and optional publishedTotals {buildingM2, undergroundM2, source}."
+  items: "Unique id, label, location (above-ground or underground), floorRef, role (independent-use, non-allocatable, unit-attachment, unit-private, allocatable-common or separately-reported), source and measured areaM2. Unit roles require a scoped unitId. Use separately-reported for source figures pending classification. Each linked row must reference a unique adopted part of a confirmed classification."
+  coverage: "Use selected for extracts, underground for all underground space in this physical building, and building for every measured part in this physical building. Compare a published total only when its scope is covered. Interpret floorRef as the recorded floor label."
+  binding: "Match the parcel, physical building, classification, owner and adopted area. An attached underground area is a disclosure of part of an existing adopted unit area. Independent and non-allocatable items bind to existing deductions. Common items bind to existing allocatable common parts."
+  report: "specialUseReconciliation reports location and role totals, unit attachments, applicable total differences and binding diagnostics. A linked conflict returns input-incomplete. CLI area-special-use audits a standalone register without requiring an allocation plan."
+published_comparison:
+  input: "Specify buildingId matching the plan, source, coverage (complete or partial), optional sharedLedgerM2, and units. Each row has unitId matching the plan, optional source, internalM2, sharedM2, totalM2 and optional coefficient as decimal text preserving displayed precision."
+  rounding: "Published area inputs are nonnegative square metres with up to two decimals. Calculate published internal area times the displayed coefficient with exact decimal arithmetic and round half-up to 0.01 m²."
+  coverage: "Validate unique unit IDs and check full coverage when marked complete. Compare the sum of published unit shares with the supplied ledger only for valid complete coverage."
+  report: "publishedComparison retains the supplied and recomputed values, signed differences and comparisons at the published coefficient precision. Published table checks are available after the roster is bound, including when allocation is pending."
+  exit: "An executed allocation with differences or pending published evidence writes its report and exits 2. Allocation evidence conflicts continue to exit 1."
 survey_tolerance:
   source: "沪房市场〔2022〕49号附件 1.2.3"
   record: "Each check has a unique id, target {kind, id}, reference and remeasurement {id, areaM2, source}, basis {areaM2, source}, and review {confirmed, source}."
@@ -55,7 +69,15 @@ tiered_profile:
   hierarchy: "A single whole-building root covers the roster and can have no measured parts. Each other group names a higher tier parent whose beneficiaries contain the child's. Sibling scopes are disjoint. Null draft tiers or missing sources remain pending."
   rounding: "The sum of group amounts rounded to 0.01 m² must agree with the adopted building difference. Multiply tier factors before rounding each unit's final share. Report rounding residue separately."
   report: "tieredPools gives unit basis, lower common area, own common area, denominator and factor. Each unit's allocation gives the path and cumulative coefficient."
-  limitation: "The implemented branch is a single-building hierarchy. Mixed-use exception handling, overlapping sibling scopes and residential special cases require further review."
+  limitation: "The implemented branch is a single-building hierarchy. Mixed-use exception handling and overlapping sibling scopes require further review."
+residential_entrance_profile:
+  profile: sh-property-2022-residential-entrance
+  scope: "One parcel and one physical building of suite housing, with building.scope set to whole-residential-building. business.source records the reviewed applicability and rule basis."
+  roster: "building.entranceRosterSource records the roster source. Each unit has a scoped unique id and an explicit entranceId scoped to this physical building."
+  common: "Use common.scope tiered and the complete building unit roster. Each group is whole-building or entrance. Use the sole whole-building group as the parent of every entrance group."
+  entrance: "Each entrance group has entranceId, source, beneficiaryUnitIds and partIds. The beneficiary list must match every unit in the corresponding reviewed entrance roster. A shared part belongs to exactly one group. serviceScopeRef can retain a survey service code without interpreting its wildcards."
+  calculation: "The whole-building denominator includes the unit bases and lower-tier common areas. Multiply the applicable factors before rounding each unit's share. Retain the gross-to-ledger discrepancy as a conflict and report rounding residue separately."
+  report: "Returns tieredPools, each unit's entranceId and allocation path, adopted deductions, raw and rounded areas, and reconciliation."
 non_suite_residential_profile:
   profile: sh-property-2022-non-suite-housing
   scope: "New survey of one reviewed non-suite residential building. building.scope is whole-non-suite-residential-building."

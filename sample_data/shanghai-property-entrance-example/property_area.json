@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "profile": "sh-property-2022-residential-entrance",
+  "modelRevision": "synthetic-sh-entrance-v1",
+  "building": {
+    "id": "B1",
+    "parcelId": "P1",
+    "scope": "whole-residential-building",
+    "source": "合成权属及服务范围复核",
+    "entranceRosterSource": "合成权属及服务范围复核"
+  },
+  "business": {
+    "type": "new-survey",
+    "measuredOn": "2026-12-04",
+    "source": "合成新测算及成套住宅门栋分级依据"
+  },
+  "review": {
+    "confirmed": true,
+    "source": "合成权属及服务范围复核"
+  },
+  "gross": {
+    "id": "gross",
+    "basis": "building-perimeter",
+    "source": "合成权属及服务范围复核",
+    "areaM2": 260
+  },
+  "units": [
+    {
+      "id": "A/201",
+      "entranceId": "A",
+      "ownershipSource": "合成权属及服务范围复核",
+      "parts": [
+        {
+          "id": "unit-A-201",
+          "source": "合成权属及服务范围复核",
+          "basis": "unit-wall-centerline",
+          "areaM2": 60
+        }
+      ]
+    },
+    {
+      "id": "A/202",
+      "entranceId": "A",
+      "ownershipSource": "合成权属及服务范围复核",
+      "parts": [
+        {
+          "id": "unit-A-202",
+          "source": "合成权属及服务范围复核",
+          "basis": "unit-wall-centerline",
+          "areaM2": 40
+        }
+      ]
+    },
+    {
+      "id": "B/201",
+      "entranceId": "B",
+      "ownershipSource": "合成权属及服务范围复核",
+      "parts": [
+        {
+          "id": "unit-B-201",
+          "source": "合成权属及服务范围复核",
+          "basis": "unit-wall-centerline",
+          "areaM2": 20
+        }
+      ]
+    },
+    {
+      "id": "B/202",
+      "entranceId": "B",
+      "ownershipSource": "合成权属及服务范围复核",
+      "parts": [
+        {
+          "id": "unit-B-202",
+          "source": "合成权属及服务范围复核",
+          "basis": "unit-wall-centerline",
+          "areaM2": 80
+        }
+      ]
+    }
+  ],
+  "deductions": [
+    {
+      "id": "independent",
+      "kind": "independent-use",
+      "basis": "deduction",
+      "source": "合成权属及服务范围复核",
+      "areaM2": 7
+    }
+  ],
+  "common": {
+    "scope": "tiered",
+    "source": "合成权属及服务范围复核",
+    "beneficiaryUnitIds": [
+      "A/201",
+      "A/202",
+      "B/201",
+      "B/202"
+    ],
+    "parts": [
+      {
+        "id": "pool-a",
+        "source": "合成权属及服务范围复核",
+        "basis": "common-wall-centerline",
+        "areaM2": 20
+      },
+      {
+        "id": "pool-b",
+        "source": "合成权属及服务范围复核",
+        "basis": "common-wall-centerline",
+        "areaM2": 10
+      },
+      {
+        "id": "pool-root",
+        "source": "合成权属及服务范围复核",
+        "basis": "common-wall-centerline",
+        "areaM2": 23
+      }
+    ],
+    "groups": [
+      {
+        "id": "root",
+        "tier": "whole-building",
+        "parentId": null,
+        "source": "合成权属及服务范围复核",
+        "beneficiaryUnitIds": [
+          "A/201",
+          "A/202",
+          "B/201",
+          "B/202"
+        ],
+        "partIds": [
+          "pool-root"
+        ]
+      },
+      {
+        "id": "entrance-a",
+        "tier": "entrance",
+        "entranceId": "A",
+        "parentId": "root",
+        "source": "合成权属及服务范围复核",
+        "serviceScopeRef": "35:A/*/*",
+        "beneficiaryUnitIds": [
+          "A/201",
+          "A/202"
+        ],
+        "partIds": [
+          "pool-a"
+        ]
+      },
+      {
+        "id": "entrance-b",
+        "tier": "entrance",
+        "entranceId": "B",
+        "parentId": "root",
+        "source": "合成权属及服务范围复核",
+        "beneficiaryUnitIds": [
+          "B/201",
+          "B/202"
+        ],
+        "partIds": [
+          "pool-b"
+        ]
+      }
+    ]
+  }
+}

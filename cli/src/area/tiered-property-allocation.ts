@@ -1,7 +1,8 @@
 import { cents, halfUp, squareMetres } from '../engineering/decimal.js';
 
 export const PROPERTY_TIERS = ['local', 'within-floor', 'partial-floors', 'function-zone', 'between-zones', 'whole-building'] as const;
-type Tier = typeof PROPERTY_TIERS[number];
+export const RESIDENTIAL_ENTRANCE_TIERS = ['entrance', 'whole-building'] as const;
+type Tier = typeof PROPERTY_TIERS[number] | typeof RESIDENTIAL_ENTRANCE_TIERS[number];
 export type PropertyTierGroup = {
   id: string;
   tier: Tier | null;
@@ -9,6 +10,8 @@ export type PropertyTierGroup = {
   source: string;
   beneficiaryUnitIds: string[];
   partIds: string[];
+  entranceId?: string;
+  serviceScopeRef?: string;
 };
 
 export class PropertyTierError extends Error {
@@ -17,13 +20,25 @@ export class PropertyTierError extends Error {
 
 /** Validate the reviewed hierarchy and calculate each lower-tier contribution before its parent. */
 export function calculatePropertyTiers(groups: PropertyTierGroup[] | undefined,
-  units: { id: string; adopted: bigint }[], parts: { id: string; rawArea: number }[], shared: bigint) {
+  units: { id: string; adopted: bigint; entranceId?: string }[], parts: { id: string; rawArea: number }[], shared: bigint,
+  residentialEntrances = false) {
   const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
   const fail = (field: string, message: string): never => { throw new PropertyTierError(field, 'conflict', message); };
   if (!Array.isArray(groups) || !groups.length || groups.length > 2_000)
     throw new PropertyTierError('common.groups', 'needs-review', '请提供已复核的分级共有范围。');
   const unitAreas = new Map(units.map(unit => [unit.id, unit.adopted]));
   const partAreas = new Map(parts.map(part => [part.id, part.rawArea]));
+  const tiers: readonly Tier[] = residentialEntrances ? RESIDENTIAL_ENTRANCE_TIERS : PROPERTY_TIERS;
+  const entranceRosters = new Map<string, Set<string>>();
+  const usedEntrances = new Set<string>();
+  if (residentialEntrances) {
+    for (const { id, entranceId } of units) {
+      if (!text(entranceId)) throw new PropertyTierError(id, 'needs-review', '请确认该户所属门栋。');
+      const roster = entranceRosters.get(entranceId) ?? new Set<string>();
+      roster.add(id);
+      entranceRosters.set(entranceId, roster);
+    }
+  }
   const usedParts = new Set<string>();
   const index = new Map<string, { group: PropertyTierGroup; rank: number; units: Set<string>;
     own: bigint; descendants: bigint; childIds: string[] }>();
@@ -32,12 +47,21 @@ export function calculatePropertyTiers(groups: PropertyTierGroup[] | undefined,
   for (const group of groups) {
     const id = group?.id;
     if (!text(id) || index.has(id)) throw new PropertyTierError('common.groups', 'conflict', '分级共有编号须唯一。');
-    const rank = PROPERTY_TIERS.findIndex(tier => tier === group.tier);
+    const rank = tiers.findIndex(tier => tier === group.tier);
     if (rank < 0 || !text(group.source))
       throw new PropertyTierError(id, 'needs-review', '请确认分摊级别及范围依据。');
     if (!Array.isArray(group.beneficiaryUnitIds) || !group.beneficiaryUnitIds.length ||
       new Set(group.beneficiaryUnitIds).size !== group.beneficiaryUnitIds.length ||
       group.beneficiaryUnitIds.some(unit => !unitAreas.has(unit))) fail(id, '受益户须为本幢唯一且已量算的套。');
+    if (group.serviceScopeRef !== undefined && !text(group.serviceScopeRef)) fail(id, '服务对象原始引用无效。');
+    if (group.tier === 'entrance') {
+      const entrance = group.entranceId;
+      if (!text(entrance)) throw new PropertyTierError(id, 'needs-review', '请为该共有范围确认服务门栋。');
+      const roster = entranceRosters.get(entrance);
+      if (!roster || usedEntrances.has(entrance) || roster.size !== group.beneficiaryUnitIds.length ||
+          group.beneficiaryUnitIds.some(unit => !roster.has(unit))) fail(id, '门栋共有须唯一对应一个门栋，受益户须与该门栋的已核定户清单一致。');
+      usedEntrances.add(entrance);
+    }
     if (group.tier === 'whole-building') {
       if (rootId !== undefined || group.parentId !== null || group.beneficiaryUnitIds.length !== units.length)
         fail(id, '全幢层级须唯一、没有上级，并覆盖本幢全部受益户。');

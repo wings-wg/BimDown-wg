@@ -61,6 +61,102 @@ function tieredFixture() {
   return { data, plan };
 }
 
+function entranceFixture() {
+  const folder = new URL('../../../sample_data/shanghai-property-entrance-example/', import.meta.url);
+  const data = new Map(['project_metadata.json', 'property_area.json']
+    .map(path => [path, readFileSync(new URL(path, folder), 'utf8')]));
+  return { data, plan: parse(data) };
+}
+
+describe('成套住宅门栋分摊', () => {
+  it('按同幢门栋分别计费并将下级共有纳入全幢分母', async () => {
+    const { data, plan } = entranceFixture();
+    expect(await inspectShanghaiPropertyArea(path => data.get(path), JSON.stringify(plan))).toMatchObject({
+      status: 'ready-for-review', tierCount: 3,
+    });
+    const report = await run(data, plan);
+    expect(report.status).toBe('success');
+    if (report.status !== 'success') return;
+    expect(report.tieredPools).toMatchObject([
+      { id: 'entrance-a', serviceScopeRef: '35:A/*/*', denominatorM2: 100 },
+      { id: 'entrance-b', denominatorM2: 100 },
+      { id: 'root', lowerCommonM2: 30, denominatorM2: 230 },
+    ]);
+    expect(report.units.map(unit => [unit.id, unit.entranceId, unit.sharedArea, unit.allocation?.coefficient])).toEqual([
+      ['A/201', 'A', 19.2, 0.32], ['A/202', 'A', 12.8, 0.32], ['B/201', 'B', 4.2, 0.21], ['B/202', 'B', 16.8, 0.21],
+    ]);
+    expect(report.reconciliation).toMatchObject({ adoptedGross: 260, adoptedDeductions: 7, shared: 53,
+      distributed: 53, ledgerRoundingDifference: 0, reportRoundingDifference: 0 });
+  });
+
+  it('拒绝门栋资料缺失、同室号串门栋和错用非住宅层级', async () => {
+    const { data, plan } = entranceFixture();
+    delete plan.building.entranceRosterSource;
+    expect(await run(data, plan)).toMatchObject({
+      status: 'input-incomplete', diagnostics: [{ field: 'building.entranceRosterSource', kind: 'needs-review' }],
+    });
+    plan.building.entranceRosterSource = '复核户名册';
+    plan.common.groups![1].beneficiaryUnitIds[0] = 'B/201';
+    expect(await run(data, plan)).toMatchObject({
+      status: 'input-incomplete', diagnostics: [{ field: 'entrance-a', kind: 'conflict' }],
+    });
+    plan.common.groups![1].beneficiaryUnitIds[0] = 'A/201';
+    plan.common.groups![1].tier = 'function-zone';
+    expect(await run(data, plan)).toMatchObject({
+      status: 'input-incomplete', diagnostics: [{ field: 'entrance-a' }],
+    });
+  });
+
+  it('列出幢总量差额与共有台账的差值，保留待核状态', async () => {
+    const { data, plan } = entranceFixture();
+    plan.gross = { id: 'gross', basis: 'building-perimeter', source: '合成复核', areaM2: 260.07 };
+    expect(await run(data, plan)).toMatchObject({ status: 'input-incomplete', diagnostics: [{
+      field: 'common', kind: 'conflict', message: expect.stringContaining('差额减台账为 0.07 m²'),
+    }] });
+  });
+
+  it('对照公布值并在分摊被阻断时保留表内与台账差异', async () => {
+    const { data, plan } = entranceFixture();
+    const published = new URL('../../../sample_data/shanghai-property-entrance-example/published_results.example.json', import.meta.url);
+    const reference = JSON.parse(readFileSync(published, 'utf8')) as NonNullable<ShanghaiPropertyPlan['publishedResults']>;
+    plan.publishedResults = reference;
+    expect(await run(data, plan)).toMatchObject({
+      status: 'success', publishedComparison: { status: 'matched', calculationAvailable: true, ledgerDifferenceM2: 0 },
+    });
+    reference.units[2].sharedM2 = 4.21;
+    reference.units[2].totalM2 = 24.21;
+    const changed = await run(data, plan);
+    expect(changed).toMatchObject({ status: 'success', reconciliation: { distributed: 53 },
+      publishedComparison: { status: 'differences', ledgerDifferenceM2: 0.01 } });
+    expect(changed.publishedComparison?.rows[2]).toMatchObject({
+      delta: { sharedM2: -0.01, totalM2: -0.01 }, byDisplayedCoefficient: { shareM2: 4.2, differenceM2: -0.01 },
+    });
+    plan.gross = { id: 'gross', basis: 'building-perimeter', source: '合成复核', areaM2: 260.07 };
+    expect(await inspectShanghaiPropertyArea(path => data.get(path), JSON.stringify(plan))).toMatchObject({
+      status: 'input-incomplete', publishedComparison: { status: 'differences', calculationAvailable: false, ledgerDifferenceM2: 0.01 },
+    });
+  });
+
+  it('核验独立车库与套属地下引用，保持分摊守恒', async () => {
+    const { data, plan } = entranceFixture();
+    const sample = new URL('../../../sample_data/shanghai-property-entrance-example/special_use.example.json', import.meta.url);
+    const ledger = JSON.parse(readFileSync(sample, 'utf8')) as NonNullable<ShanghaiPropertyPlan['specialUseLedger']>;
+    plan.specialUseLedger = ledger;
+    expect(await run(data, plan)).toMatchObject({
+      status: 'success', reconciliation: { adoptedDeductions: 7, distributed: 53 },
+      specialUseReconciliation: { allocationLinked: true, status: 'reconciled', undergroundListedM2: 67,
+        unitAttachments: [{ unitId: 'A/201', areaM2: 60 }] },
+    });
+    ledger.items[1].unitId = 'B/201';
+    expect(await run(data, plan)).toMatchObject({ status: 'input-incomplete',
+      specialUseReconciliation: { status: 'pending' }, diagnostics: [{ field: 'specialUseLedger.items[1]' }] });
+    ledger.items[1].unitId = 'A/201';
+    ledger.items[0].areaM2 = 7.01;
+    expect(await run(data, plan)).toMatchObject({ status: 'input-incomplete',
+      diagnostics: [{ field: 'specialUseLedger.items[0]', message: expect.stringContaining('0.01 m²') }] });
+  });
+});
+
 function localResidentialFixture() {
   const data = files();
   const plan = parse(data);

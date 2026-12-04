@@ -1,0 +1,12 @@
+{
+  "buildingId": "B1",
+  "source": "四户合成公布成果",
+  "coverage": "complete",
+  "sharedLedgerM2": 53,
+  "units": [
+    { "unitId": "A/201", "internalM2": 60, "sharedM2": 19.2, "totalM2": 79.2, "coefficient": "0.320000" },
+    { "unitId": "A/202", "internalM2": 40, "sharedM2": 12.8, "totalM2": 52.8, "coefficient": "0.320000" },
+    { "unitId": "B/201", "internalM2": 20, "sharedM2": 4.2, "totalM2": 24.2, "coefficient": "0.210000" },
+    { "unitId": "B/202", "internalM2": 80, "sharedM2": 16.8, "totalM2": 96.8, "coefficient": "0.210000" }
+  ]
+}

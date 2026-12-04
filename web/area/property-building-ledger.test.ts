@@ -5,7 +5,7 @@ import { createBoundaryRecord, makeBoundaryScope, readBoundaryReview, storeBound
 import { adoptPropertyBuildingLedger, reconcilePropertyBuilding } from './property-building-ledger.js';
 import { reviewPropertyRoomUse, type PropertyRoomUseInput } from './property-room-use.js';
 import { executeShanghaiPropertyArea, readShanghaiDraftGross, SHANGHAI_LOCAL_PROFILE, SHANGHAI_PROFILE,
-  SHANGHAI_TIERED_PROFILE, type ShanghaiPropertyPlan } from './core/shanghai-property.js';
+  SHANGHAI_ENTRANCE_PROFILE, SHANGHAI_TIERED_PROFILE, type ShanghaiPropertyPlan } from './core/shanghai-property.js';
 
 const config: ProjectAreaConfig = {
   version: 1, confirmed: false, ruleSource: '合成算例', groups: [],
@@ -206,11 +206,12 @@ describe('candidate building register', () => {
     expect(() => adoptPropertyBuildingLedger(draft, adjustedLedger, '采用依据', false)).toThrow('中心线口径');
   });
 
-  it('preserves partial beneficiaries as a draft scope that requires its own tier and parent review', async () => {
+  it.each([SHANGHAI_TIERED_PROFILE, SHANGHAI_ENTRANCE_PROFILE] as const)('reviews partial beneficiaries carried from the ledger for %s', async profile => {
     const { evidence, file, files } = await fixture();
     const ledger = await reconcilePropertyBuilding(evidence, file, config, input);
-    const plan = adoptPropertyBuildingLedger({ ...draft, profile: SHANGHAI_TIERED_PROFILE, building: {
-      ...draft.building, scope: 'whole-single-use-nonresidential-building',
+    const byEntrance = profile === SHANGHAI_ENTRANCE_PROFILE;
+    const plan = adoptPropertyBuildingLedger({ ...draft, profile, building: {
+      ...draft.building, scope: byEntrance ? 'whole-residential-building' : 'whole-single-use-nonresidential-building',
     } }, ledger, '已复核全幢范围', false);
     expect(plan.common.groups).toMatchObject([
       { id: 'whole-building', tier: 'whole-building', beneficiaryUnitIds: ['101', '201'], partIds: ['room:["lv-1","common"]'] },
@@ -218,8 +219,14 @@ describe('candidate building register', () => {
     ]);
     plan.review = { confirmed: true, source: '最终复核' };
     const run = () => executeShanghaiPropertyArea(path => files.get(path), JSON.stringify(plan));
+    if (byEntrance) {
+      expect(await run()).toMatchObject({ status: 'input-incomplete', diagnostics: [{ field: 'building.entranceRosterSource' }] });
+      plan.building.entranceRosterSource = '门栋名册复核';
+      plan.units.forEach(unit => { unit.entranceId = unit.id === '101' ? 'A' : 'B'; });
+    }
     expect(await run()).toMatchObject({ status: 'input-incomplete', diagnostics: [{ field: 'partial-1', kind: 'needs-review' }] });
-    Object.assign(plan.common.groups![1], { tier: 'local', parentId: 'whole-building', source: '局部使用依据' });
+    Object.assign(plan.common.groups![1], { tier: byEntrance ? 'entrance' : 'local', parentId: 'whole-building', source: '共有部位复核',
+      ...(byEntrance && { entranceId: 'B' }) });
     expect(await run()).toMatchObject({
       status: 'success', reconciliation: { shared: 8, distributed: 8 },
       units: [{ id: '101', sharedArea: 1.89 }, { id: '201', sharedArea: 6.11 }],
