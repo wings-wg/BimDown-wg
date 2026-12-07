@@ -1,5 +1,6 @@
 import type { DataSource } from 'bimdown-editor';
 import { validateRule } from './core/index.js';
+import { hasSlabThicknessSource, slabThicknessToolId, validateSlabThicknessRuleVersion } from './core/slab-thickness-rule.js';
 import { executeToolRecipe, parseToolRecipe, toolId, TOOL_PROFILES } from './core/tool-recipes.js';
 import type { CheckItem } from './check-import.js';
 import { DOOR_WIDTH } from './door-width.js';
@@ -22,6 +23,11 @@ export function measurementReviewContract(item: CheckItem) {
 }
 export async function readMeasurementReview(ds: Pick<Files, 'fetchText' | 'listFiles'>, item: CheckItem) {
   const contract = measurementReviewContract(item);
+  if (hasSlabThicknessSource(contract.rule)) {
+    await validateSlabThicknessRuleVersion(contract.rule);
+    if (!contract.rule.reviewed || contract.tool.id !== slabThicknessToolId)
+      throw new Error('楼板规则 v1 须使用审核规则和已启用的顶底高程差工具。');
+  }
   const [levelData, raw] = await Promise.all([readCheckLevels(ds), readEngineeringEvidenceText(ds)]);
   const modelRevision: unknown = levelData.raw[0] && JSON.parse(levelData.raw[0])?.engineering_revision;
   if (typeof modelRevision !== 'string' || !modelRevision.trim()) throw new Error('保存量测复核需要 engineering_revision。');

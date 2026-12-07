@@ -22,6 +22,11 @@ export const blockerLabels = {
   'confirm-door-use': '门用途、开启角或测线待确认',
   'confirm-height-areas': '同一使用面积边界和限值下面积待确认',
   'confirm-height-boundary': '最低净高与面积的共同使用面积边界待确认',
+  'stale-clear-height-rule': '净高复核对应旧规则版本',
+  'stale-slab-rule': '楼板适用性复核对应旧规则版本',
+  'stale-door-rule': '门适用性复核对应旧规则版本',
+  'stale-stair-rule': '楼梯部位适用性复核对应旧规则版本',
+  'stale-grouped-rule': '分组清单或适用性对应旧规则版本',
   'confirm-space-relations': '房间用途、跨层配对或下层清单待确认',
   'confirm-stair-component': '楼梯实体部位或宿主待确认',
   'confirm-stair-obstructions': '净空测点及结构和管线障碍覆盖待确认',
@@ -49,6 +54,8 @@ export interface PalDiagnosis {
 
 function blockerState(blocker: Blocker): FeasibilityState {
   if (blocker === 'confirm-applicability') return 'applicability-unconfirmed';
+  if (blocker === 'stale-clear-height-rule' || blocker === 'stale-slab-rule' || blocker === 'stale-door-rule' ||
+      blocker === 'stale-stair-rule' || blocker === 'stale-grouped-rule') return 'stale-version';
   if (blocker === 'invalid-evidence' || blocker === 'input-conflict' || blocker === 'execution-input')
     return 'semantic-mismatch';
   return 'missing-data';
@@ -79,7 +86,7 @@ export function buildPalFeasibility(
     const toolPlan = item.plan?.kind === 'tool-draft' || item.plan?.kind === 'registered-tool' || item.plan?.kind === 'door-clear-width-by-use';
     const state = gap === 'missing-tool' || toolPlan ? 'unsupported-tool'
       : gap === 'external-evidence' ? 'missing-data' : 'clarification-required';
-    results.push({ ruleId: item.id, ruleVersion: null, object: null, phase: 'rule-binding', state,
+    results.push({ ruleId: item.id, ruleVersion: item.pendingRuleVersion ?? null, object: null, phase: 'rule-binding', state,
       reason: item.reason ?? '待编译或审核规则。', blockers: [feasibilityBlocker(state, gap ?? state)] });
   }
   return { version: 1, modelVersion, results };
@@ -135,6 +142,7 @@ export function diagnosePalResults<T extends Finding>(items: CheckItem[], rows: 
 
   function diagnose(row: T, item: CheckItem): PalDiagnosis {
     const object = row.object;
+    if (row.blocker === 'stale-slab-rule' || row.blocker === 'stale-door-rule') return { blockers: [row.blocker] };
     if (object?.table === 'window' && item.conditionalRequirementRule &&
         (row.blocker === 'confirm-applicability' || row.blocker === 'confirm-window-sill')) {
       const candidate = candidateFor(object);

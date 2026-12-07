@@ -64,6 +64,8 @@ node cli/dist/cli.js engineering-rule-set research/benchmarks/scalar-rule-set.js
 
 `--diagnose` 只检查准入条件。批次返回工具 ID、版本及输入要求。标量规则包再按规则和模型对象分别报告证据及适用性状态。几何合法性、阈值和分摊守恒等计算结果由执行阶段给出。
 
+`engineering-rule-set --diagnose` 的 `worklist` 统计九种诊断状态，并为受阻对象记录一项当前优先动作、规则版本、作用域和对应字段。旧版适用性要求重新绑定，未确认量测要求补证，量纲不匹配要求复核取数。已就绪、可派生及明确不适用的对象无需任务。
+
 标量规则包诊断与 Web 核查共用 `FeasibilityReport`。逐对象诊断保存模型、规则版本、作用域、诊断状态和补证动作。标量规则包和 Web 外窗防护记录为 `preflight`。其余 Web 规则从现有核查结果适配诊断，记录为 `result-adapter`。Web 的待编译条款标记为 `rule-binding`。
 
 `engineering-rule-set --project <目录或 ZIP>` 可在诊断及执行前核对已审核清单的模型版本和对象引用。对象须在该版模型中唯一存在，报告附此次取数摘要。清单的适用性、测量确认和业务覆盖仍以任务审核记录为依据。
@@ -124,3 +126,93 @@ node cli/dist/cli.js engineering-update status ledger-2.json
 ```
 
 每个事件记录 `id`、`requestId`、`actor` 和 `time`。请求指定 `channel`（`data`、`tool` 或 `program`）、`baseline`、`trigger` 和 `acceptance`。变更登记 `version`、`artifact` 和 `validation`。观测登记同一 `version`、`report`（可用基准的 `reportDigest`）和 `result`。回退登记 `restoredVersion` 和 `reason`，拒绝登记 `reason`。事件校验通过后写出新台账版本。复验、审批、程序发布和实际恢复由对应流程执行，台账记录这些操作的依据和结果。
+
+### JT-11 防护补证复验
+
+```bash
+node cli/dist/cli.js engineering-update window-guard \
+  research/benchmarks/jt11-window-study.json \
+  research/benchmarks/jt11-window-guard-supplement.json \
+  -o /tmp/jt11-guard-update.json
+```
+
+[补证输入](../../../research/benchmarks/jt11-window-guard-supplement.json) 指定缺证阶段、受影响窗的 `scope/table/id`、已复核的防护状态与来源，以及用于验收的参考结论和净高。前后快照共用同一参考，因此补证前的目标缺证会体现为尚未达到验收参考。数据更新验收要求该窗变为预期的通过或不通过、其余配对项保持一致、两个快照均可复算。通过复验返回 0，拒绝返回 1 并保留配对诊断。
+
+报告包含 `baseline`、`candidate`、`comparison`、`ledger` 和 `rollbackTarget`。前后快照可各自保存后交给 `engineering-study replay` 或 `compare`。回退目标对应冻结基线的证据和报告摘要。命令在快照中试算，项目数据发布与实际回退由工程流程执行。
+
+### JT-11 执行后核验
+
+外窗执行报告的 `executionValidations` 按规则版本记录实际工具输出和校验结果。C3-07 从已采用的原始量测、单位及防护证据重核净高、触发条件和防护判定。工具故障记为 `execution-failed`，输出核对失败记为 `verification-failed`。两者影响的外窗保留无法判断。C3-08 核对证据图的模型版本、依赖引用和结果节点。七窗基准复算的 `validation` 另记录报告摘要核验结果，历史快照仍按原报告字段核验。
+
+共用输出验证器支持在依赖顺序下检查各节点的结果，并在上游输出失效时阻止采用下游结果。JT-11 的执行后核验记录含 `compound.plan` 和 `compound.intermediate`。计划先运行 `window-sill-threshold@1`，输出米制净高与触发条件。通过输出核验后，防护工具才读取该中间结果和已复核的防护证据。原 `executionPlans` 字段保留单步视图供历史报告读取。
+
+### JT-11 规则 v1
+
+```bash
+node cli/dist/cli.js engineering-window-rule research/benchmarks/jt11-window-rule-source.json -o /tmp/jt11-candidate.json
+node cli/dist/cli.js engineering-window-rule research/benchmarks/jt11-window-rule-source.json --reviewer '合成算例审核' -o /tmp/jt11-reviewed.json
+node cli/dist/cli.js engineering-window-sill <BIMDown目录或ZIP> /tmp/jt11-reviewed.json --diagnose
+```
+
+输入包含条款编号、适用说明及原文的文件、版次和位置。编译器接受完整的外窗窗台净高严格低于限值时须设防护的句式。遗漏防护要求、触发条件含等号或另有未表达的例外时要求澄清。输出规则包可供网页导入，省略 `--reviewer` 时生成候选。工程使用时，审核人确认原文来源和项目适用说明。规则版本绑定完整规则内容，变更后按新版本复核逐窗适用性。旧版规则和已冻结的复算快照仍可读取。
+
+### 批量冻结规则 v1
+
+```bash
+node cli/dist/cli.js engineering-rules compile research/benchmarks/engineering-rule-package-source.json -o /tmp/engineering-rules-v1.json
+node cli/dist/cli.js engineering-rules verify /tmp/engineering-rules-v1.json
+```
+
+[合成来源清单](../../../research/benchmarks/engineering-rule-package-source.json) 含六种类型。每项填写 `profile`、内嵌的 `source` 或相对清单文件的 `sourceFile`。逐项填写 `reviewer` 才生成审核版。待审核条款仍随包保留。编译遇到重复编号、类型不匹配或原文冲突时，报告对应条款并停止输出。
+
+验证命令先核对整包摘要，再校验逐条原文、版本和审核状态，列出审核条数及待审核条数。网页可直接导入冻结包，保留候选供查看。已审核条款按现有流程绑定项目证据，门净宽和楼板仍需匹配已启用的工具。
+
+### GG-02 规则 v1
+
+```bash
+node cli/dist/cli.js engineering-stretcher-elevator-rule research/benchmarks/gg02-stretcher-elevator-rule-source.json --reviewer '合成算例审核' -o /tmp/gg02-reviewed.json
+```
+
+规则包要求明确每个设电梯的住宅单元及最低台数，保留条文、位置、版次和分组范围。省略 `--reviewer` 生成待审核候选。网页导入审核包后，同时保存当前版本的项目适用性、全项目住宅单元清单和各组电梯清单。采用的清单在 `countInventories.stretcher-elevators.ruleBinding` 记录对应规则。报告保留独立总数来源及轿厢、井道、开门净宽的逐台复核依据。
+
+### GG-07 规则 v1
+
+```bash
+node cli/dist/cli.js engineering-stair-headroom-rule research/benchmarks/gg07-stair-headroom-rule-source.json --reviewer '合成算例审核' -o /tmp/gg07-reviewed.json
+```
+
+规则包要求分别给出梯段和平台净高下限，支持 m 和 mm，保留原文位置、版次及分档限值。省略 `--reviewer` 生成待审核候选。审核包可导入网页。逐部件确认当前规则版本的适用性，并登记同一测点下的最低垂直净高、结构和管线障碍覆盖。换版后重新确认逐部件适用性。
+
+### JT-12 规则 v1
+
+```bash
+node cli/dist/cli.js engineering-door-width-rule research/benchmarks/jt12-door-width-rule-source.json --reviewer '合成算例审核' -o /tmp/jt12-reviewed.json
+```
+
+输入须完整列出户门、居室门、厨房门和卫生间门的有效通行净宽下限。编译冻结条文位置、版次及每档限值，支持 m 和 mm。省略 `--reviewer` 生成待审核候选。网页导入审核包及已启用的净宽工具后，按规则版本确认逐门适用性、用途、开启角、测线及量测来源。报告可回查当前门采用的原文分档限值。
+
+### JT-02 规则 v1
+
+```bash
+node cli/dist/cli.js engineering-clear-height-rule research/benchmarks/jt02-clear-height-rule-source.json --reviewer '合成算例审核' -o /tmp/jt02-reviewed.json
+```
+
+规则包接受完整的合成条文句式，覆盖普通卧室与起居室的常规完成面净高、局部下限、严格低于常规限值的面积比例及坡屋顶另查。面积比例以该房间使用面积为分母。省略 `--reviewer` 可生成候选。将审核包导入网页后，按当前规则版本保存逐房间复核，填写共同使用面积边界。规则来源变化后，逐房间重新复核。[合成条文](../../../research/benchmarks/jt02-clear-height-rule-source.json)
+
+### JG-03 结构层厚度执行计划
+
+```bash
+node cli/dist/cli.js engineering-slab-thickness research/benchmarks/jg03-slab-thickness.json -o /tmp/jg03-report.json
+```
+
+在同一命令上加 `--diagnose` 可单独重诊输入所指的楼板。输出含对象、规则版本、依赖图，以及到每个阻塞节点的最短路径、字段和动作。退出 0 表示可派生，退出 1 表示受阻。补齐对应输入后重新诊断，去掉选项可运行厚度计算。
+
+输入提供已复核规则、模型版本、分作用域的楼板编号、对应规则版本的适用性确认，以及同一测点和高程基准的已复核顶、底结构层高程。高程各自支持 m 或 mm。报告保留原始输入、米制厚度、限值判定及 C3-07/C3-08 核验记录。通过时退出码为 0，不通过或无法判断时为 1。随仓库提供的算例使用合成规则和量测。
+
+### JG-03 规则 v1
+
+```bash
+node cli/dist/cli.js engineering-slab-thickness-rule research/benchmarks/jg03-slab-thickness-rule-source.json --reviewer '合成算例审核' -o /tmp/jg03-reviewed.json
+```
+
+编译器接受完整的非悬挑现浇实心楼板有效结构层厚度下限原文，记录来源版次、限值和已注册的顶底高程差工具版本。省略 `--reviewer` 生成待审核候选。将规则包的 `rules[0]` 放入 `engineering-slab-thickness` 执行输入的 `rule`，在适用性证据中记录相同规则版本和范围。网页可导入同一个规则包，并要求该工具已启用。规则换版后需重新确认逐板适用性。

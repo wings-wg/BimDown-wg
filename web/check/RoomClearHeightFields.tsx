@@ -77,7 +77,8 @@ export function RoomClearHeightFields({ inventory, levelData, currentLevel, rule
       <ProjectClearHeightFields key={JSON.stringify([room.scope, room.id, rule.id, rule.version])} id={room.id} floor={floor}
         levelData={levelData} revision={revision} modelRevision={modelRevision} rule={rule} busy={busy} onSaved={onSaved} />
     </>}
-    {room && !canSave && <>
+    {room && !canSave && rules.some(item => item.semantics) && <p>净高规则 v1 需要工程版本标识，补齐后可保存本版复核。</p>}
+    {room && !canSave && rules.some(item => !item.semantics) && <>
         <p>项目缺少工程版本标识，本次录入用于临时核查。</p>
         <label>净高条款适用性<select aria-label="净高条款适用性" value={entry.applicability}
           onChange={event => update({ applicability: event.target.value as RoomClearHeightEntry['applicability'] })}>
@@ -88,7 +89,7 @@ export function RoomClearHeightFields({ inventory, levelData, currentLevel, rule
             onChange={event => update({ minimumHeight: event.target.value })} /></label>
           <label>房间使用面积（m²）<input type="number" step="any" min="0" value={entry.usableArea}
             onChange={event => update({ usableArea: event.target.value })} /></label>
-          {[...new Set(rules.map(item => item.nominalHeight))].map(threshold => <label key={threshold}>净高低于 {threshold} m 的面积（m²）
+          {[...new Set(rules.filter(item => !item.semantics).map(item => item.nominalHeight))].map(threshold => <label key={threshold}>净高低于 {threshold} m 的面积（m²）
             <input type="number" step="any" min="0" value={entry.lowAreas[threshold] ?? ''}
               onChange={event => update({ lowAreas: { ...entry.lowAreas, [threshold]: event.target.value } })} />
           </label>)}

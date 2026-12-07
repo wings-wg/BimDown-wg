@@ -55,9 +55,11 @@ export function indexCheckEvidence(evidence: ReturnType<typeof parseEvidence> | 
       storeys.duplicates.has(key) ? 'duplicate' : record);
     const heightReviews = indexClearHeightReviews(evidence.roomClearHeightReviews);
     if (heightReviews.invalid) add('invalid-room-clear-height-review', 'invalid', evidence.roomClearHeightReviews);
-    else for (const [key, review] of heightReviews.entries)
+    else for (const [key, review] of heightReviews.entries) {
       add(heightReviewSection(review.ruleId, review.ruleVersion, review.applicability, review.belowHeightMetres),
         key, heightReviews.duplicates.has(key) ? 'duplicate' : review);
+      add(`room-clear-height-versions:${review.ruleId}`, key, review.ruleVersion);
+    }
     for (const field of ['spaceRelations', 'stairHeadroomCoverage', 'dwellingInventory', 'windowGuards', 'structuralDesignLife'] as const) {
       if (evidence[field] !== undefined) add(field, field, evidence[field]);
     }
@@ -88,9 +90,11 @@ export function indexCheckEvidence(evidence: ReturnType<typeof parseEvidence> | 
     const id = item.id;
     let selected: string[];
     if (item.clearHeightRule) {
-      const { version, applicability: scope, nominalHeight } = item.clearHeightRule;
-      selected = [applicability('space', id), measurements('space', minimumHeight), 'clear-height-areas', 'clear-height-boundaries',
-        observations('space'), 'invalid-room-clear-height-review', heightReviewSection(id, version, scope, nominalHeight)];
+      const { version, applicability: scope, nominalHeight, semantics } = item.clearHeightRule;
+      const reviews = ['invalid-room-clear-height-review', heightReviewSection(id, version, scope, nominalHeight)];
+      selected = semantics ? [...reviews, `room-clear-height-versions:${id}`]
+        : [applicability('space', id), measurements('space', minimumHeight), 'clear-height-areas', 'clear-height-boundaries',
+          observations('space'), ...reviews];
     }
     else if (item.rule?.concept === HEIGHT) selected = [observations('level'),
       ...(sections.has(`storey-reviews:${id}`) ? [`storey-reviews:${id}`] : []),

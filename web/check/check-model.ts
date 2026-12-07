@@ -1,22 +1,26 @@
+import { runSlabThicknessPlan, STRUCTURAL_THICKNESS } from './core/slab-thickness-plan.js';
+import { hasSlabThicknessSource, slabThicknessToolId, validateSlabThicknessRuleVersion } from './core/slab-thickness-rule.js';
 import type { DataSource } from 'bimdown-editor';
 import { runScalarRuleSet, type ScalarEvidenceSet } from './core/rule-set.js';
 import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
-import { checkClearHeight } from './core/clear-height.js';
+import { checkClearHeight, validateClearHeightRuleVersion } from './core/clear-height.js';
 import { HEIGHT, ROOM_NET_AREA, type CheckItem } from './check-import.js';
 import { isStoreyPair, manualHeightMetres, storeyHeightMetres, type StoreyChoice } from './storey-height.js';
 import { buildExportFeedback } from './export-feedback.js';
 import { objectId, parseEvidence, readScopedObjectRows, readToolEvidence, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import { indexStoreyHeightReviews, resolveStoreyHeightReview } from './storey-height-review.js';
 import { toolObjectFingerprint } from './tool-review-binding.js';
-import { DOOR_WIDTH } from './door-width.js';
+import { DOOR_WIDTH, DOOR_WIDTH_TOOL, validateDoorWidthRuleVersion } from './door-width.js';
 import { checkSpaceOverlap } from './space-overlap.js';
 import { TOOL_PROFILES, executeToolRecipe, textPresent } from './core/tool-recipes.js';
 import { buildPalFeasibility, diagnosePalResults } from './pal-readiness.js';
 import { CLEAR_HEIGHT_EXECUTOR, checkRule, fingerprint, runFingerprint } from './check-run-fingerprint.js';
 import { indexCheckEvidence } from './check-evidence-fingerprint.js';
 import { checkStairHeadroom, readStairHeadroomInventory } from './stair-headroom.js';
+import { validateStairHeadroomRuleVersion } from './component-minimum.js';
 import { checkDwellingMinimum, inspectDwellingInventory } from './dwelling-minimum.js';
 import { checkGroupedCount, inspectGroupedInventory } from './grouped-count.js';
+import { validateGroupedCountRuleVersion } from './grouped-count-rule.js';
 import { checkWindowSillProtection, readWindowReviewEvidence } from './window-sill-protection.js';
 import { checkRoomPlacement, indexRoomPlacement } from './room-placement.js';
 import { clearHeightReviewKey, clearHeightRoomFingerprint, indexClearHeightReviews, resolveClearHeightReview } from './clear-height-review.js';
@@ -39,17 +43,43 @@ export async function runModelCheck(
   ds: Reader, items: CheckItem[], choices: ReadonlyMap<string, StoreyChoice>, reviewedLevels: Awaited<ReturnType<typeof readCheckLevels>>['raw'],
   clearHeightInput?: { snapshot: string; entries: ReadonlyMap<string, RoomClearHeightEntry> },
 ) {
+  await Promise.all(items.map(async ({ rule, doorWidthRule, libraryTool }) => {
+    if (doorWidthRule) {
+      await validateDoorWidthRuleVersion(doorWidthRule);
+      if (doorWidthRule.semantics && (!doorWidthRule.reviewed || libraryTool?.id !== DOOR_WIDTH_TOOL || libraryTool.version !== 1))
+        throw new Error('门净宽规则 v1 须使用审核规则和已启用的通行净宽工具。');
+    }
+    if (!rule || !hasSlabThicknessSource(rule)) return;
+    await validateSlabThicknessRuleVersion(rule);
+    if (!rule.reviewed || libraryTool?.id !== slabThicknessToolId || libraryTool.version !== 1)
+      throw new Error('楼板规则 v1 须使用审核规则和已启用的顶底高程差工具。');
+  }));
   const scalarRules = items.flatMap(item => item.rule && !item.libraryTool ? [{ ...item.rule, reviewed: true }] : []);
   const structuralLifeRules = scalarRules.filter(rule => rule.concept === STRUCTURAL_DESIGN_LIFE);
   const rules = scalarRules.filter(rule => rule.concept !== STRUCTURAL_DESIGN_LIFE);
   const toolItems = items.filter(item => (item.rule || item.doorWidthRule) && item.libraryTool);
   const heightRules = rules.filter(rule => rule.concept === HEIGHT);
   const roomRules = rules.filter(rule => rule.concept === ROOM_NET_AREA);
-  const clearHeightRules = items.flatMap(item => item.clearHeightRule ? [{ ...item.clearHeightRule, reviewed: true }] : []);
+  const clearHeightRules = items.flatMap(({ clearHeightRule }) => clearHeightRule
+    ? [clearHeightRule.semantics ? clearHeightRule : { ...clearHeightRule, reviewed: true }] : []);
+  await Promise.all(clearHeightRules.map(async rule => {
+    await validateClearHeightRuleVersion(rule);
+    if (!rule.reviewed) throw new Error('净高规则须先审核。');
+  }));
   const overlapRules = items.flatMap(item => item.overlapRule ? [{ ...item.overlapRule, reviewed: true }] : []);
-  const componentRules = items.flatMap(item => item.componentMinimumRule ? [{ ...item.componentMinimumRule, reviewed: true }] : []);
+  const componentRules = items.flatMap(({ componentMinimumRule }) => componentMinimumRule
+    ? [componentMinimumRule.semantics ? componentMinimumRule : { ...componentMinimumRule, reviewed: true }] : []);
+  await Promise.all(componentRules.map(async rule => {
+    await validateStairHeadroomRuleVersion(rule);
+    if (!rule.reviewed) throw new Error('楼梯净空规则须先审核。');
+  }));
   const dwellingRules = items.flatMap(item => item.dwellingMinimumRule ? [{ ...item.dwellingMinimumRule, reviewed: true }] : []);
-  const groupedRules = items.flatMap(item => item.groupedCountRule ? [{ ...item.groupedCountRule, reviewed: true }] : []);
+  const groupedRules = items.flatMap(({ groupedCountRule }) => groupedCountRule
+    ? [groupedCountRule.semantics ? groupedCountRule : { ...groupedCountRule, reviewed: true }] : []);
+  await Promise.all(groupedRules.map(async rule => {
+    await validateGroupedCountRuleVersion(rule);
+    if (!rule.reviewed) throw new Error('分组计数规则须先审核。');
+  }));
   const conditionalRules = items.flatMap(item => item.conditionalRequirementRule ? [{ ...item.conditionalRequirementRule, reviewed: true }] : []);
   const placementRules = items.flatMap(item => item.roomPlacementRule ? [{ ...item.roomPlacementRule, reviewed: true }] : []);
   const { levels, unit, scale, raw } = await readCheckLevels(ds);
@@ -62,7 +92,7 @@ export async function runModelCheck(
   const stairs = componentRules.length ? await readStairHeadroomInventory(ds, levels) : undefined;
   const windows = conditionalRules.length ? await readScopedObjectRows(ds, levels, ['window']) : undefined;
   const placementRooms = placementRules.length ? await readScopedObjectRows(ds, levels, ['space']) : undefined;
-  if (clearHeightRules.length && clearHeightInput && clearHeightInput.snapshot !== inventory?.snapshot)
+  if (clearHeightRules.some(rule => !rule.semantics) && clearHeightInput && clearHeightInput.snapshot !== inventory?.snapshot)
     throw new Error('模型的房间清单或轮廓已变化，请重新核对净高证据。');
   if (heightRules.length * levels.length + (roomRules.length + clearHeightRules.length + overlapRules.length) *
       (inventory?.rooms.length ?? 0) + componentRules.length * (stairs?.objects.size ?? 0) +
@@ -130,6 +160,15 @@ export async function runModelCheck(
     }
   }
   const projectHeightReviews = indexClearHeightReviews(sidecar?.roomClearHeightReviews);
+  const previousClearHeightReviews = new Map<string, Set<string>>();
+  const anchoredVersions = new Map(clearHeightRules.filter(rule => rule.semantics).map(rule => [rule.id, rule.version]));
+  for (const review of projectHeightReviews.entries.values()) {
+    const version = anchoredVersions.get(review.ruleId);
+    if (!version || version === review.ruleVersion) continue;
+    const scopes = previousClearHeightReviews.get(review.ruleId) ?? new Set<string>();
+    scopes.add(objectId(review.object));
+    previousClearHeightReviews.set(review.ruleId, scopes);
+  }
   const roomSources = new Map(inventory?.data.map(floor => [floor.level.id, floor]));
   const roomFingerprints = new Map<string, Promise<string>>();
   const clearHeightResults = (await Promise.all(clearHeightRules.map(async rule => {
@@ -160,6 +199,14 @@ export async function runModelCheck(
         return { ...reviewed, status: checked.status, reason: checked.reason,
           clearHeightEvidence: 'evidence' in checked ? { ...checked.evidence, binding: { boundaryRef: data.boundaryRef,
             areaSource: data.source, minimum: { value: data.minimumHeightM, unit: 'm' as const, source: data.source } } } : undefined };
+      }
+      if (rule.semantics) {
+        const priorVersion = previousClearHeightReviews.get(rule.id)?.has(objectId(row.object));
+        return { ...row, status: 'indeterminate' as const,
+          reason: sidecarError ?? (priorVersion
+          ? '已有净高复核属于旧规则版本，请按本版重新确认适用性及使用面积边界。'
+          : '请保存按本规则版本复核的适用性及共同使用面积边界。'),
+          blocker: sidecarError ? 'invalid-evidence' as const : priorVersion ? 'stale-clear-height-rule' as const : 'confirm-height-boundary' as const };
       }
       const entry = clearHeightInput?.entries.get(roomCheckKey(scope, id));
       if (!entry && sidecar) {
@@ -237,7 +284,9 @@ export async function runModelCheck(
     }] }).results;
     return { ...checked, name };
   }));
-  const toolResults = toolEvidence?.cases.map(({ item, tool, targets, getDetail, evidenceError, missingIds }) => {
+  const slabExecutions: { ruleId: string; ruleVersion: string; object: Target['object'];
+    execution: NonNullable<Awaited<ReturnType<typeof runSlabThicknessPlan>>['execution']> }[] = [];
+  const toolResults = (await Promise.all((toolEvidence?.cases ?? []).map(async ({ item, tool, targets, getDetail, evidenceError, missingIds }) => {
     const activeRule = item.rule ?? item.doorWidthRule!;
     const missingResults = missingIds.length ? [{ ruleId: activeRule.id, ruleVersion: activeRule.version, source: activeRule.source,
       object: null, name: undefined, status: 'indeterminate' as const, libraryToolId: tool.id,
@@ -255,20 +304,43 @@ export async function runModelCheck(
         if (decision?.decision === 'does-not-apply')
           return { ...row, status: 'not-applicable' as const, applicabilitySource: decision.source };
         const doorUse = detail?.doorUse;
-        if (!doorUse) return { ...row, status: 'indeterminate' as const, reason: detail?.detail ?? '缺少门用途证据。' };
+        if (!doorUse) return { ...row, status: 'indeterminate' as const, reason: detail?.detail ?? '缺少门用途证据。',
+          ...(rule.semantics && { blocker: detail?.blocker }) };
         const branch = { ...rule, reviewed: true, targetTable: 'door', concept: DOOR_WIDTH, operator: '>=' as const,
           unit: 'm' as const, threshold: rule.thresholds[doorUse.use] };
         const [result] = runScalarRuleSet({ rules: [branch] }, { modelVersion, targets: [target] }).results;
         return { ...result, ...row, doorUse, libraryInputs: detail.inputs,
+          ...(rule.semantics && { doorThresholdQuote: rule.semantics.quotes[doorUse.use] }),
           ...(result.status === 'indeterminate' && { reason: detail.detail }) };
       }), ...missingResults];
     }
-    return [...runScalarRuleSet({ rules: [{ ...item.rule!, reviewed: true }] }, { modelVersion, targets }).results.map(row => {
+    const rule = { ...item.rule!, reviewed: true };
+    const isSlabDifference = rule.concept === STRUCTURAL_THICKNESS && tool.recipe.operation === 'difference';
+    const checked = await Promise.all(targets.map(async target => {
+      const review = target.applicability[0];
+      const inputs = getDetail(target.object)?.inputs;
+      if (!isSlabDifference || review?.decision !== 'applies' || !inputs || inputs.length !== 2) return undefined;
+      return runSlabThicknessPlan({ rule, modelVersion, object: target.object, upper: inputs[0], lower: inputs[1],
+        applicability: { ...review, applicability: rule.applicability, confirmed: true } });
+    }));
+    const failures = new Map<string, string>();
+    const verifiedTargets = targets.map((target, index) => {
+      const run = checked[index];
+      if (!run) return target;
+      if (run.execution) slabExecutions.push({ ruleId: rule.id, ruleVersion: rule.version, object: target.object, execution: run.execution });
+      if (run.status === 'indeterminate') {
+        failures.set(objectId(target.object), run.reason);
+        return { ...target, measurements: [] };
+      }
+      return { ...target, measurements: [{ concept: STRUCTURAL_THICKNESS, value: run.value, unit: run.unit, confirmed: true,
+        source: getDetail(target.object)!.inputs!.map(input => input.source).join('；') }] };
+    });
+    return [...runScalarRuleSet({ rules: [rule] }, { modelVersion, targets: verifiedTargets }).results.map(row => {
       const detail = row.object ? getDetail(row.object) : undefined;
-      return { ...row, name: detail?.name, libraryToolId: tool.id, libraryInputs: detail?.inputs, doorUse: undefined,
-        ...(row.status === 'indeterminate' && { reason: detail?.detail ?? evidenceError ?? '没有相符的构件记录。', blocker: detail?.blocker }) };
+      return { ...row, name: detail?.name, libraryToolId: tool.id, libraryInputs: row.object && failures.has(objectId(row.object)) ? undefined : detail?.inputs, doorUse: undefined,
+        ...(row.status === 'indeterminate' && { reason: (row.object && failures.get(objectId(row.object))) || detail?.detail || evidenceError || '没有相符的构件记录。', blocker: detail?.blocker }) };
     }), ...missingResults];
-  }).flat() ?? [];
+  }))).flat();
   const overlapResults = (await Promise.all(overlapRules.map(rule =>
     checkSpaceOverlap(rule, inventory!, evidenceText, projectRevision, modelVersion, unit)))).flat();
   const componentResults = stairs ? componentRules.flatMap(rule => checkStairHeadroom(rule, stairs, modelVersion, sidecar, sidecarError)) : [];
@@ -337,7 +409,7 @@ export async function runModelCheck(
       : item.libraryTool ? item.rule?.targetTable ?? 'door'
       : item.clearHeightRule || item.overlapRule || item.rule?.concept === ROOM_NET_AREA ? 'space/geometry'
       : item.dwellingMinimumRule || item.groupedCountRule || item.rule?.concept === STRUCTURAL_DESIGN_LIFE ? 'project' : 'level';
-    const localReview = item.clearHeightRule ? roomReviewFor(item.clearHeightRule.nominalHeight)
+    const localReview = item.clearHeightRule && !item.clearHeightRule.semantics ? roomReviewFor(item.clearHeightRule.nominalHeight)
       : item.rule?.concept === HEIGHT && levelReview ? levelReview : noReview;
     return {
       id: item.id, title: item.title, source: item.source, clause: item.clause, plan: item.plan,
@@ -350,6 +422,12 @@ export async function runModelCheck(
   const executionPlans = windowChecks.flatMap(check => check.executionPlan ? [check.executionPlan] : []);
   return { ...result, unit, results, clauseTrace, feasibility,
     ...(executionPlans.length ? { executionPlans } : {}),
+    ...(slabExecutions.length && { slabExecutions: slabExecutions.sort((a, b) => {
+      const left = JSON.stringify([a.ruleId, objectId(a.object)]);
+      const right = JSON.stringify([b.ruleId, objectId(b.object)]);
+      return left < right ? -1 : left > right ? 1 : 0;
+    }) }),
+    ...(windowChecks.length && { executionValidations: windowChecks.map(check => check.executionValidation) }),
     ...(windowChecks.length ? { evidenceGraphs: windowChecks.map(check => check.evidenceGraph) } : {}), evidenceInventory: {
     revision: typeof projectRevision === 'string' ? projectRevision : undefined,
     status: sidecarError ? 'invalid' as const : sidecar ? 'loaded' as const : 'missing' as const,

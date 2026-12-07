@@ -1,3 +1,5 @@
+import { slabElevationIssue, STRUCTURAL_THICKNESS } from './core/slab-thickness-plan.js';
+import { hasSlabThicknessSource } from './core/slab-thickness-rule.js';
 import { parseCsv, type DataSource } from 'bimdown-editor';
 import type { EngineeringDatum } from './core/index.js';
 import type { ScalarEvidenceSet } from './core/rule-set.js';
@@ -184,7 +186,20 @@ export async function readToolEvidence(ds: Reader, levels: ModelLevel[], items: 
     throw new Error('工具核查对象超过 20,000 项，请拆分规则文件。');
 
   const stampedKeys = new Set<string>();
-  for (const entry of parsed.applicability.values()) if (entry.toolReviewFingerprint !== undefined) stampedKeys.add(objectId(entry.object));
+  const sourceVersions = new Map(items.flatMap(({ rule, doorWidthRule }) =>
+    doorWidthRule?.semantics ? [[doorWidthRule.id, doorWidthRule.version] as const]
+      : rule && hasSlabThicknessSource(rule) ? [[rule.id, rule.version] as const] : []));
+  const priorRuleReviews = new Map<string, Set<string>>();
+  for (const entry of parsed.applicability.values()) {
+    const key = objectId(entry.object);
+    if (entry.toolReviewFingerprint !== undefined) stampedKeys.add(key);
+    const version = sourceVersions.get(entry.ruleId);
+    if (version !== undefined && version !== entry.ruleVersion) {
+      const previous = priorRuleReviews.get(entry.ruleId) ?? new Set<string>();
+      previous.add(key);
+      priorRuleReviews.set(entry.ruleId, previous);
+    }
+  }
   for (const [key, facts] of parsed.facts) if ([...facts.values()].some(fact => fact.toolReviewFingerprint !== undefined)) stampedKeys.add(key);
   const stampedObjects = [...objects].filter(([key]) => stampedKeys.has(key)).map(([, value]) => value);
   const bindings = stampedObjects.length ? await readToolObjectBindings(ds, levels, metadata ? JSON.parse(metadata)?.units : undefined, stampedObjects) : undefined;
@@ -200,7 +215,7 @@ export async function readToolEvidence(ds: Reader, levels: ModelLevel[], items: 
       if (!recipe || tool.status !== 'active' || tool.id !== toolId(recipe) || recipe.concept !== concept ||
           TOOL_PROFILES[recipe.concept].table !== targetTable || (item.rule && item.rule.unit !== 'm'))
         throw new Error('规则和启用的工具版本不匹配。');
-      const details = new Map<string, { name: string; detail?: string; blocker?: 'confirm-applicability' | 'confirm-measurement'; inputs?: ToolMeasurement[]; doorUse?: DoorUseEvidence }>();
+      const details = new Map<string, { name: string; detail?: string; blocker?: 'confirm-applicability' | 'confirm-measurement' | 'stale-slab-rule' | 'stale-door-rule'; inputs?: ToolMeasurement[]; doorUse?: DoorUseEvidence }>();
       const targets: Target[] = [];
       for (const [key, { object, name, row }] of objects) {
         if (object.table !== targetTable) continue;
@@ -221,7 +236,12 @@ export async function readToolEvidence(ds: Reader, levels: ModelLevel[], items: 
         if (genericScopeStale) detail = '构件、轮廓、楼层或单位已变化，请重新复核适用性。';
         else if (staleScope) detail = '门或楼层记录已变化，请重新复核适用性。';
         else if (repeated) detail = '对象短 ID、适用性或量测记录重复，无法唯一绑定。';
-        else if (!scope && !detail) detail = `缺少本规则版本、适用范围及对象的确认记录（${TOOL_EVIDENCE_PATH}）。`;
+        else if (!scope && !detail && priorRuleReviews.get(rule.id)?.has(key)) {
+          details.set(key, { name, detail: `${item.doorWidthRule ? '门' : '楼板'}适用性复核属于旧规则版本，请按本版重新确认。`,
+            blocker: item.doorWidthRule ? 'stale-door-rule' : 'stale-slab-rule' });
+          targets.push(record);
+          continue;
+        } else if (!scope && !detail) detail = `缺少本规则版本、适用范围及对象的确认记录（${TOOL_EVIDENCE_PATH}）。`;
         else if (scope?.decision === 'applies') {
           if (recipe.inputs.some(input => {
             const stamp = parsed.facts.get(key)?.get(input)?.toolReviewFingerprint;
@@ -243,14 +263,21 @@ export async function readToolEvidence(ds: Reader, levels: ModelLevel[], items: 
               targets.push(record);
               continue;
             }
-            if (stale(classification.doorReviewFingerprint) ||
-                ((classification.doorReviewFingerprint !== undefined || width?.doorReviewFingerprint !== undefined) &&
-                  width?.measurementGroup !== classification.measurementLine)) {
+            const checkLine = !!(item.doorWidthRule.semantics && width) || classification.doorReviewFingerprint !== undefined ||
+              width?.doorReviewFingerprint !== undefined;
+            if (stale(classification.doorReviewFingerprint) || checkLine && width?.measurementGroup !== classification.measurementLine) {
               details.set(key, { name, detail: '门或楼层记录已变化，或净宽与用途测线不一致，请重新复核。' });
               targets.push(record);
               continue;
             }
             doorUse = classification;
+          }
+          if (recipe.concept === STRUCTURAL_THICKNESS && recipe.operation === 'difference') {
+            const [upper, lower] = recipe.inputs.map(input => parsed.facts.get(key)?.get(input));
+            detail = slabElevationIssue(upper, lower);
+            details.set(key, { name, detail, inputs: !detail && upper && lower ? [upper, lower] : undefined });
+            targets.push(record);
+            continue;
           }
           const result = executeToolRecipe(recipe, parsed.facts.get(key) ?? new Map());
           if (result.value === undefined) detail = result.reason;

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { offlineModel, offlineRules } from './pal-offline-fixture.js';
 import { readCheckLevels, runModelCheck } from './check-model.js';
+import { importJsonRules } from './check-import.js';
+import { replayModelCheck, runModelCheckWithReplay } from './check-replay.js';
 import { blankDoorWidthReview, doorReviewFingerprint, getDoorWidthReview, readDoorWidthReviewEvidence, saveDoorWidthReview,
   type DoorWidthReview } from './door-width-review.js';
-import { DOOR_WIDTH } from './door-width.js';
+import { compileDoorWidthRuleV1, DOOR_WIDTH, type DoorUse } from './door-width.js';
 import { objectId, readScopedObjectRows, readScopedToolMeasurements, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import { compareModelCheckReports } from './report-comparison.js';
 
@@ -32,6 +34,44 @@ async function fixture(empty = false) {
 }
 
 describe('project door clear-width review', () => {
+  it('applies four frozen branches only to version-matched reviews and replays their evidence', async () => {
+    const f = await fixture();
+    const input = { id: f.rule.id, applicability: f.rule.applicability,
+      source: { document: '合成规则', edition: '001', locator: 'JT-12',
+        text: '户门有效通行净宽不应小于900mm；居室门有效通行净宽至少0.8m；厨房门有效通行净宽不少于800毫米；卫生间门有效通行净宽至少0.7m。' } };
+    const candidate = await compileDoorWidthRuleV1(input);
+    const approved = await compileDoorWidthRuleV1(input, '合成审核');
+    const checkItems = (rule: typeof approved, tools = [f.item.libraryTool!]) => importJsonRules(JSON.stringify({ rules: [rule] }), tools);
+    expect(checkItems(candidate)[0].doorWidthRule).toBeUndefined();
+    expect(checkItems(approved, [])[0].doorWidthRule).toBeUndefined();
+    const items = checkItems(approved);
+    const run = () => runModelCheck(f.ds, items, new Map(), f.data.raw);
+    expect((await run()).feasibility.results[0]).toMatchObject({ state: 'stale-version' });
+    const save = async (draft: DoorWidthReview) => saveDoorWidthReview(f.ds, f.target, f.level, approved, await f.read(), f.modelFiles, draft);
+    for (const use of Object.keys(approved.thresholds) as DoorUse[]) {
+      const limit = approved.thresholds[use];
+      const exact = { ...f.draft, use, width: String(limit * 1000), unit: 'mm' as const };
+      await save(exact);
+      expect((await run()).results[0]).toMatchObject({ status: 'pass', threshold: limit,
+        doorUse: { use, measurementLine: f.draft.measurementLine }, doorThresholdQuote: approved.semantics.quotes[use] });
+      await save({ ...exact, width: String(limit * 1000 - 1) });
+      expect((await run()).results[0]).toMatchObject({ status: 'fail', threshold: limit });
+    }
+    await save(f.draft);
+    const captured = await runModelCheckWithReplay(f.ds, items, new Map(), f.data.raw);
+    expect(await replayModelCheck(captured.replay)).toMatchObject({ status: 'match' });
+    const otherFloor = captured.report.results.find(row => row.object?.scope === 'lv-2' && row.object.id === 'd-1');
+    expect(otherFloor).toMatchObject({ status: 'indeterminate' });
+    const evidence = JSON.parse(f.files.get(TOOL_EVIDENCE_PATH)!);
+    const width = evidence.measurements.find((fact: { concept: string; object: { scope: string; id: string } }) =>
+      fact.concept === DOOR_WIDTH && fact.object.scope === 'lv-1' && fact.object.id === 'd-1');
+    const use = evidence.doorUses.find((record: { object: { scope: string; id: string } }) => record.object.scope === 'lv-1' && record.object.id === 'd-1');
+    delete width.doorReviewFingerprint;
+    delete use.doorReviewFingerprint;
+    width.measurementGroup = '错测线';
+    f.files.set(TOOL_EVIDENCE_PATH, JSON.stringify(evidence));
+    expect((await run()).results[0]).toMatchObject({ status: 'indeterminate', reason: expect.stringContaining('测线不一致') });
+  });
   it('round trips reviewed width and setup without changing other evidence or another floor', async () => {
     const f = await fixture();
     const original = JSON.parse(f.files.get(TOOL_EVIDENCE_PATH)!);

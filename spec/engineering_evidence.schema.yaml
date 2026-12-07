@@ -226,6 +226,11 @@ fields:
       expectedGroupCount: "independently confirmed positive number of distinct groups"
       scopeSource: "reviewed project scope reference"
       groupCountSource: "independent evidence for the group count"
+      ruleBinding:
+        description: "Required when adopting the stretcher-elevators inventory for a source-bound rule v1; all three fields match the reviewed project applicability."
+        ruleId: "adopted engineering rule identifier"
+        ruleVersion: "frozen version of the adopted engineering rule"
+        applicability: "exact applicability text of the adopted rule"
       groups:
         description: "Each group is unique by scope and id. Members cannot appear in multiple groups within the same profile."
         items:

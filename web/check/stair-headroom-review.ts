@@ -1,5 +1,5 @@
 import type { DataSource } from 'bimdown-editor';
-import { stairHeadroomBranches, stairHeadroomTables, validateComponentMinimum, type ComponentMinimumRule } from './component-minimum.js';
+import { stairHeadroomBranches, stairHeadroomTables, validateStairHeadroomRuleVersion, type ComponentMinimumRule } from './component-minimum.js';
 import { readStairHeadroomCoverage, type readStairHeadroomInventory, type StairHeadroomCoverage } from './stair-headroom.js';
 import { objectId, parseEvidence, readEngineeringEvidenceText, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 
@@ -60,7 +60,6 @@ export function getStairHeadroomReview(evidence: ReviewEvidence, target: StairRe
 }
 
 function storeReview(evidence: ReviewEvidence, target: StairReviewObject, rule: ComponentMinimumRule, draft: StairHeadroomReview) {
-  validateComponentMinimum(rule);
   getStairHeadroomReview(evidence, target, rule);
   if (!['applies', 'does-not-apply'].includes(draft.decision) || !draft.applicabilitySource.trim())
     throw new Error('请选择适用性并填写复核依据。');
@@ -97,6 +96,8 @@ function storeReview(evidence: ReviewEvidence, target: StairReviewObject, rule: 
 
 export async function saveStairHeadroomReview(ds: ProjectFiles, inventory: Inventory, key: string, rule: ComponentMinimumRule,
   evidence: ReviewEvidence, modelFiles: ReadonlyMap<string, string | null>, draft: StairHeadroomReview) {
+  await validateStairHeadroomRuleVersion(rule);
+  if (rule.semantics && !rule.reviewed) throw new Error('楼梯净空规则须先审核。');
   const write = async () => {
     const target = inventory.objects.get(key);
     if (!target || inventory.duplicates.has(key)) throw new Error('请选择唯一的楼梯构件。');

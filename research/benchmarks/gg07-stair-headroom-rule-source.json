@@ -1,0 +1,10 @@
+{
+  "id": "GG-07",
+  "source": {
+    "document": "楼梯部位净空合成算例",
+    "edition": "synthetic-1",
+    "locator": "GG-07 合成下限",
+    "text": "楼梯梯段净高不应低于 2200 mm；楼梯平台净高不得低于 2.00 m。"
+  },
+  "applicability": "合成模型中已复核的实际楼梯梯段和平台步行区域"
+}

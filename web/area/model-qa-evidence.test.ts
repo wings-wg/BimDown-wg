@@ -5,7 +5,8 @@ import { collectModelEvidence, collectRoomClearHeightReviewEvidence, collectTool
 import { clearHeightRoomFingerprint, saveClearHeightReview } from '../check/clear-height-review.js';
 import { readCheckLevels, readCheckRoomFloor } from '../check/check-room-model.js';
 import { runModelCheck } from '../check/check-model.js';
-import { inspectRoomAreas, readRoomAreaFiles } from './room-area-evidence.js';
+import { replayModelCheck, runModelCheckWithReplay } from '../check/check-replay.js';
+import { inspectRoomAreas, readRoomAreaFiles, readRoomAreaClearHeightEvidence } from './room-area-evidence.js';
 import { toolId, type ToolEntry, type ToolRecipe } from '../check/core/tool-recipes.js';
 import { areaSample } from './sample.ts';
 
@@ -85,7 +86,7 @@ describe('model question evidence', () => {
       模型记载净面积m2: 68, 模型既有轮廓面积m2: 69.56, 既有轮廓口径: 'revit-room-finish' });
   });
 
-  it('reads only revision-bound and current scoped reviews, matching the model check on saved and changed inputs', async () => {
+  it('shares a current scoped review between the area panel, questions, checks and replay', async () => {
     const { state, dataSource } = await sample([
       ['project_metadata.json', '{"format_version":"2","units":"m","engineering_revision":"qa-fixture"}'],
       ['global/level.csv', 'id,number,name,elevation\nlv-1,1,F1,0\nlv-2,2,F2,3\n'],
@@ -102,8 +103,10 @@ describe('model question evidence', () => {
       source: '合成分析图 Q-01',
     }, { modelRevision: 'qa-fixture', evidence: null, modelFiles: new Map([['project_metadata.json', raw[0]],
       ['global/level.csv', raw[1]], ['lv-1/space.csv', floor.raw[0]], ['lv-1/space.geojson', floor.raw[1]]]) });
-    const run = () => runModelCheck(dataSource, [{ id: rule.id, title: '合成', source: rule.source, clearHeightRule: rule }], new Map(), raw);
+    const items = [{ id: rule.id, title: '合成', source: rule.source, clearHeightRule: rule }];
+    const run = () => runModelCheck(dataSource, items, new Map(), raw);
     const read = (question: string, selected = new Set<string>()) => collectRoomClearHeightReviewEvidence(state, selected, dataSource, question);
+    const area = (level = 'lv-1') => readRoomAreaClearHeightEvidence(dataSource, level, 'sp-101');
     expect(isRoomClearHeightReviewQuestion('查看 F1 sp-101 的 JT-02 复核记录')).toBe(true);
     expect(isRoomClearHeightReviewQuestion('运行 JT-02')).toBe(false);
     expect(isRoomClearHeightReviewQuestion('查询 JT-02 条文')).toBe(false);
@@ -111,14 +114,29 @@ describe('model question evidence', () => {
     expect(await read(query)).toMatchObject([{ target: { level: 'lv-1', elementId: 'sp-101' }, roomEvidence: true,
       facts: { 工程版本: 'qa-fixture', 项目净高复核记录: [{ 条款: 'JT-02', 最低完成面净高m: 2.2,
         使用面积m2: 12, 低净高面积m2: 4, 使用面积边界: 'NET-101' }] } }]);
-    expect((await run()).results[0]).toMatchObject({ status: 'pass', clearHeightEvidence: { usableArea: 12, lowArea: 4 } });
+    const [centreLine] = inspectRoomAreas(state, 'lv-1', await readRoomAreaFiles(dataSource, 'lv-1'), ['sp-101']);
+    expect(centreLine).toMatchObject({ areaM2: 80 });
+    expect(await area()).toMatchObject({ records: [{ ruleVersion: 'test', resolution: { status: 'verified', review: {
+      object: { scope: 'lv-1', table: 'space', id: 'sp-101' }, measurement: { usableAreaM2: 12, lowAreaM2: 4,
+        minimumHeightM: 2.2, boundaryRef: 'NET-101', source: '合成分析图 Q-01' },
+    } } }] });
+    const captured = await runModelCheckWithReplay(dataSource, items, new Map(), raw);
+    expect(captured.report.results[0]).toMatchObject({ status: 'pass', clearHeightEvidence: {
+      usableArea: 12, lowArea: 4, minimumHeight: 2.2, binding: { boundaryRef: 'NET-101' },
+    } });
+    expect(await replayModelCheck(captured.replay)).toMatchObject({ status: 'match' });
     expect(await read('查看所选房间的 JT-02 净高复核', new Set(['lv-2:sp-101']))).toMatchObject([
       { target: { level: 'lv-2', elementId: 'sp-101' }, facts: { 诊断: expect.stringContaining('未保存') } },
     ]);
-    await dataSource.saveFile('lv-1/space.csv', floor.raw[0]!.replace('客厅', '改名'));
+    expect(await area('lv-2')).toMatchObject({ diagnostic: expect.stringContaining('未保存') });
+    const changed = JSON.parse(floor.raw[1]!);
+    changed.features.find((feature: { properties: { id: string } }) => feature.properties.id === 'sp-101').properties.boundary_basis = 'new-boundary';
+    await dataSource.saveFile('lv-1/space.geojson', JSON.stringify(changed));
     const [stale] = await read(query);
     expect(stale.facts).toMatchObject({ 项目净高复核记录: [{ 诊断: expect.stringContaining('重新复核') }] });
     expect(JSON.stringify(stale.facts)).not.toContain('最低完成面净高m');
+    expect(await area()).toMatchObject({ records: [{ resolution: { status: 'stale' } }] });
+    expect(JSON.stringify(await area())).not.toContain('NET-101');
     expect((await run()).results[0]).toMatchObject({ status: 'indeterminate', diagnosis: { blockers: ['confirm-height-boundary'] } });
   });
 

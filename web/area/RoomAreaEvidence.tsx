@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useDataSource, useEditorState } from 'bimdown-editor';
-import { inspectRoomAreas, readRoomAreaFiles, type RoomArea } from './room-area-evidence.js';
+import { inspectRoomAreas, readRoomAreaFiles, readRoomAreaClearHeightEvidence, type RoomArea } from './room-area-evidence.js';
 
 const format = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 });
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -28,8 +28,41 @@ function useRoomAreaEvidence(level: string, revision: number, roomId?: string) {
       return { rooms: inspectRoomAreas(state, level, files, roomId ? [roomId] : undefined), path: files.path };
     } catch (reason) { return { error: message(reason) }; }
   }, [files, ds, level, roomId, state.project, state.document]);
-  return { rooms: evidence?.rooms, path: evidence?.path, error: error || evidence?.error,
+  return { rooms: evidence?.rooms, path: evidence?.path, error: error || evidence?.error, reload,
     refresh: () => setReload(value => value + 1) };
+}
+
+function RoomClearHeightEvidence({ level, roomId }: { level: string; roomId: string }) {
+  const ds = useDataSource();
+  const [result, setResult] = useState<{ source: typeof ds; evidence: Awaited<ReturnType<typeof readRoomAreaClearHeightEvidence>> }>();
+  useEffect(() => {
+    let active = true;
+    void readRoomAreaClearHeightEvidence(ds, level, roomId).then(evidence => {
+      if (active) setResult({ source: ds, evidence });
+    }, error => { if (active) setResult({ source: ds, evidence: { diagnostic: message(error) } }); });
+    return () => { active = false; };
+  }, [ds, level, roomId]);
+
+  const evidence = result?.source === ds ? result.evidence : undefined;
+  return <details>
+    <summary>JT-02 已保存净高复核</summary>
+    {!evidence && <p role="status">正在读取净高复核…</p>}
+    {evidence?.diagnostic && <p>{evidence.diagnostic}</p>}
+    {evidence?.records?.map(({ ruleVersion, belowHeightMetres, resolution }, index) => {
+      const review = resolution.status === 'verified' ? resolution.review : undefined;
+      return <dl className="area-room-evidence-values" key={index}>
+        <dt>规则版本与常规限值</dt><dd>{ruleVersion} · {belowHeightMetres} m</dd>
+        {review?.decision === 'applies' ? <>
+          <dt>复核使用面积边界</dt><dd>{review.measurement.boundaryRef}</dd>
+          <dt>使用面积与低净高面积</dt><dd>{review.measurement.usableAreaM2} m² / {review.measurement.lowAreaM2} m²</dd>
+          <dt>最低完成面净高</dt><dd>{review.measurement.minimumHeightM} m</dd>
+          <dt>量测来源</dt><dd>{review.measurement.source}</dd>
+        </> : <><dt>复核状态</dt><dd>{review ? `${review.decision === 'sloped' ? '坡屋顶，另行核查' : '不适用'} · ${review.applicabilitySource}`
+          : resolution.reason ?? '复核记录缺失。'}</dd></>}
+      </dl>;
+    })}
+    {evidence?.records && evidence.total > evidence.records.length && <p>共 {evidence.total} 条，显示前 {evidence.records.length} 条。</p>}
+  </details>;
 }
 
 function RoomAreaValues({ room, path }: { room: RoomArea; path?: string }) {
@@ -48,7 +81,7 @@ export function FloorRoomAreaEvidence({ level, revision, locate, openCheck }: {
   level: string; revision: number; locate: (roomId: string) => void; openCheck: (roomId: string) => void;
 }) {
   const [selected, setSelected] = useState('');
-  const { rooms, path, error, refresh } = useRoomAreaEvidence(level, revision);
+  const { rooms, path, error, refresh, reload } = useRoomAreaEvidence(level, revision);
   const room = rooms?.find(entry => entry.elementId === selected);
   const saved = rooms?.filter(entry => entry.status === 'saved').length ?? 0;
   const derived = rooms?.filter(entry => entry.status === 'derived').length ?? 0;
@@ -66,6 +99,7 @@ export function FloorRoomAreaEvidence({ level, revision, locate, openCheck }: {
         </option>)}
       </select></label>
       {room && <><RoomAreaValues room={room} path={path} />
+        <RoomClearHeightEvidence key={JSON.stringify([level, room.elementId, revision, reload])} level={level} roomId={room.elementId} />
         <div className="area-actions">
           <button type="button" onClick={() => locate(room.elementId)}>定位测算房间</button>
           <button type="button" onClick={() => openCheck(room.elementId)}>打开净高复核</button>

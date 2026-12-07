@@ -1,6 +1,7 @@
 import { inspectRoomMeasurementEvidence, type DataSource, type EditorState, type RoomMeasurementEvidence } from 'bimdown-editor';
 import { polygonArea } from './core/index.js';
 import { projectGeometryPath } from './core/project-input.js';
+import { readScopedClearHeightReviews } from '../check/clear-height-review.js';
 
 const scales = new Map([['m', 1], ['mm', 0.001], ['ft', 0.3048], ['in', 0.0254]]);
 export type RoomArea = Pick<RoomMeasurementEvidence, 'elementId' | 'name'> & {
@@ -43,4 +44,9 @@ export async function readRoomAreaFiles(ds: Pick<DataSource, 'fetchText' | 'list
   if (!scale) throw new Error('项目缺少有效的坐标单位，请检查 project_metadata.json。');
   if (geometry === null && (await ds.listFiles?.())?.includes(path)) throw new Error(`无法读取 ${path}。`);
   return { path, geometry, scale };
+}
+
+export async function readRoomAreaClearHeightEvidence(ds: Pick<DataSource, 'fetchText' | 'listFiles'>, level: string, roomId: string) {
+  const { rooms } = await readScopedClearHeightReviews(ds, [{ scope: level, table: 'space', id: roomId }], 'JT-02');
+  return rooms[0];
 }

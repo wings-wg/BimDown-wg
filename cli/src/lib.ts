@@ -94,19 +94,34 @@ export { inspectPropertySpecialUseLedger, type PropertySpecialUseLedger } from '
 export { inspectPropertyModelEvidence, type PropertyModelEvidence } from './area/property-model-evidence.js';
 export { runWindowProject } from './engineering/window-project.js';
 export { validateEvidenceGraph, type DependencyNode, type EvidenceGraph } from './engineering/evidence-graph.js';
-export { validateExecutionPlan, type Plan, type PlanNode, type ToolContract, type ValidationResult } from './engineering/execution-plan.js';
+export { validateBoundPlan, validateExecutionPlan, type BoundPlan, type Plan, type PlanNode, type ToolContract, type ValidationResult } from './engineering/execution-plan.js';
+export { validateExecutionOutputs, validateReportGraph, validateReplayDigest,
+  type ExecutionRecord, type ExecutionPostValidation } from './engineering/execution-validation.js';
 export type { WindowEvidenceGraph } from './engineering/window-sill-protection.js';
-export type { ConditionalRequirementRule } from './engineering/conditional-requirement.js';
+export { compileWindowRuleV1, validateWindowRuleVersion,
+  type ConditionalRequirementRule, type WindowRuleSourceV1 } from './engineering/conditional-requirement.js';
+export { compileClearHeightRuleV1, validateClearHeightRuleVersion, type ClearHeightRule } from './engineering/clear-height.js';
+export { compileDoorWidthRuleV1, validateDoorWidthRuleVersion, type DoorWidthRule } from './engineering/door-width-rule.js';
+export { compileStairHeadroomRuleV1, validateStairHeadroomRuleVersion, type ComponentMinimumRule } from './engineering/stair-headroom-rule.js';
+export { compileStretcherElevatorRuleV1, validateGroupedCountRuleVersion, type GroupedCountRule } from './engineering/grouped-count-rule.js';
+export type { RuleSourceInputV1 } from './engineering/rule-source.js';
+export { compileRulePackageV1, verifyRulePackageV1, type RulePackageEntryV1, type RulePackageV1 } from './engineering/rule-package.js';
 
 export { validateRule, diagnose, executeRule, STRUCTURAL_DESIGN_LIFE, type EngineeringRule, type EngineeringDatum, type Diagnostic } from './engineering/index.js';
 export { executeAreaAllocation, type AreaAllocationCase } from './engineering/allocation.js';
 export { executeSpaceOverlap, type SpaceOverlapCase } from './engineering/overlap.js';
 export { diagnoseScalarRuleSet, runScalarRuleSet, type FeasibilityState, type ScalarRuleSet, type ScalarEvidenceSet } from './engineering/rule-set.js';
-export { permitsPlan, type FeasibilityBlocker, type FeasibilityFinding, type FeasibilityReport } from './engineering/feasibility.js';
+export { buildFeasibilityWorklist, permitsPlan, type FeasibilityAction, type FeasibilityBlocker, type FeasibilityFinding,
+  type FeasibilityReport } from './engineering/feasibility.js';
 export { readModelCatalog, type ObjectRef, type ScopedObjectRow } from './engineering/model-catalog.js';
 export { inspectEngineeringProject, verifyScalarProjectInventory } from './engineering/project-catalog.js';
 export { diagnoseEngineeringBatch, runEngineeringBatch, type EngineeringBatch, type EngineeringToolContract } from './engineering/batch.js';
 export { runEngineeringStudy, replayEngineeringStudy, compareEngineeringStudies, type EngineeringStudy, type EngineeringStudyRun } from './engineering/study.js';
 export { runWindowStudy, replayWindowStudy, compareWindowStudies, type WindowStudy, type WindowStudyRun } from './engineering/window-study.js';
 export { appendEngineeringUpdate, readEngineeringUpdates, type EngineeringUpdateEvent, type EngineeringUpdateLedger } from './engineering/updates.js';
+export { verifyWindowGuardUpdate, type WindowGuardSupplement } from './engineering/window-guard-update.js';
 export { checkInventoryCount, countClassifiedMembers } from './engineering/inventory-count.js';
+
+export { diagnoseDependencies, type FeasibilityNode, type DependencyIssue } from './engineering/feasibility-graph.js';
+export { diagnoseSlabThickness, runSlabThicknessPlan, type SlabThicknessInput } from './engineering/slab-thickness-plan.js';
+export { compileSlabThicknessRuleV1, validateSlabThicknessRuleVersion, type SlabThicknessRuleV1 } from './engineering/slab-thickness-rule.js';

@@ -1,3 +1,4 @@
+import { validateReplayDigest } from './core/execution-validation.js';
 import type { DataSource } from 'bimdown-editor';
 import { importJsonRules, type CheckItem } from './check-import.js';
 import { runModelCheck, type RoomClearHeightEntry } from './check-model.js';
@@ -22,7 +23,7 @@ export type CheckReplay = {
   inputs: { items: CheckItem[]; choices: [string, StoreyChoice][]; reviewedLevels: (string | null)[];
     clearHeight?: { snapshot: string; entries: [string, RoomClearHeightEntry][] } };
   files: { path: string; text: string | null; digest: string }[];
-  expected: { modelVersion: string; reportDigest: string; reportSchema?: 'feasibility-v1' | 'evidence-graph-v1' | 'execution-plan-v1' };
+  expected: { modelVersion: string; reportDigest: string; reportSchema?: 'feasibility-v1' | 'evidence-graph-v1' | 'execution-plan-v1' | 'execution-validation-v1' | 'execution-validation-v2' | 'slab-plan-v1' };
   digest: string;
 };
 
@@ -33,10 +34,12 @@ function checkedItems(items: CheckItem[]) {
   return items.map(item => {
     if (!item || !present(item.id) || !present(item.title) || !item.source ||
         ![item.source.document, item.source.locator, item.source.text].every(present) ||
-        (item.reason !== undefined && typeof item.reason !== 'string')) throw new Error('复算包条款来源无效。');
+        (item.reason !== undefined && typeof item.reason !== 'string') ||
+        (item.pendingRuleVersion !== undefined && !present(item.pendingRuleVersion))) throw new Error('复算包条款来源无效。');
     const fields = ruleFields.filter(field => item[field] !== undefined);
     if (fields.length > 1) throw new Error('同一条款不能含多个执行绑定。');
-    const base = { id: item.id, title: item.title, source: item.source, clause: item.clause, plan: item.plan, reason: item.reason };
+    const base = { id: item.id, title: item.title, source: item.source, clause: item.clause, plan: item.plan, reason: item.reason,
+      ...(item.pendingRuleVersion !== undefined && { pendingRuleVersion: item.pendingRuleVersion }) };
     if (!fields.length) return base;
     const rule = checkRule(item)!;
     if (rule.id !== item.id || !rule.source || rule.source.document !== item.source.document || rule.source.locator !== item.source.locator ||
@@ -120,7 +123,7 @@ async function captureModelCheck(ds: Pick<DataSource, 'fetchText'>, items: Argum
   }));
   const base: Omit<CheckReplay, 'digest'> = { kind: 'bimdown-model-check-replay', version: 1, inputs, files,
     expected: { modelVersion: report.modelVersion, reportDigest: await fingerprint(report),
-      reportSchema: report.executionPlans ? 'execution-plan-v1' : report.evidenceGraphs ? 'evidence-graph-v1' : 'feasibility-v1' } };
+      reportSchema: report.slabExecutions ? 'slab-plan-v1' : report.executionValidations ? 'execution-validation-v2' : report.executionPlans ? 'execution-plan-v1' : report.evidenceGraphs ? 'evidence-graph-v1' : 'feasibility-v1' } };
   const replay: CheckReplay = { ...base, digest: await replayDigest(base) };
   if (bytes(JSON.stringify(replay)) > REPLAY_MAX_BYTES) throw new ReplayCaptureLimitError('复算包超过 50 MiB，请缩小模型范围。');
   return { report, replay };
@@ -145,7 +148,7 @@ export async function readCheckReplay(value: unknown): Promise<CheckReplay> {
   const packet = JSON.parse(json) as CheckReplay;
   if (packet?.kind !== 'bimdown-model-check-replay' || packet.version !== 1 || !hash(packet.digest) ||
       !hash(packet.expected?.modelVersion) || !hash(packet.expected.reportDigest) || !Array.isArray(packet.files) ||
-      (packet.expected.reportSchema !== undefined && !['feasibility-v1', 'evidence-graph-v1', 'execution-plan-v1'].includes(packet.expected.reportSchema)) ||
+      (packet.expected.reportSchema !== undefined && !['feasibility-v1', 'evidence-graph-v1', 'execution-plan-v1', 'execution-validation-v1', 'execution-validation-v2', 'slab-plan-v1'].includes(packet.expected.reportSchema)) ||
       !packet.files.length || packet.files.length > MAX_FILES) throw new Error('复算包版本或清单格式无效。');
   const paths = new Set<string>();
   for (const file of packet.files) {
@@ -163,11 +166,17 @@ export async function readCheckReplay(value: unknown): Promise<CheckReplay> {
 export async function replayModelCheck(value: unknown) {
   const packet = await readCheckReplay(value);
   const report = await execute(packet.inputs, new Map(packet.files.map(file => [file.path, file.text])));
-  const { feasibility, evidenceGraphs, executionPlans: _executionPlans, ...legacyReport } = report;
+  const { feasibility, evidenceGraphs, executionPlans, executionValidations, slabExecutions: _slabExecutions, ...legacyReport } = report;
   const schema = packet.expected.reportSchema;
-  const actualDigest = await fingerprint(schema === 'execution-plan-v1' ? report
+  const actualDigest = await fingerprint(schema === 'slab-plan-v1' ? report
+    : schema === 'execution-validation-v2' ? { ...legacyReport, feasibility, evidenceGraphs, executionPlans, executionValidations }
+    : schema === 'execution-validation-v1' ? { ...legacyReport, feasibility, evidenceGraphs, executionPlans,
+      executionValidations: executionValidations?.map(({ compound: _compound, ...entry }) => entry) }
+    : schema === 'execution-plan-v1' ? { ...legacyReport, feasibility, evidenceGraphs, executionPlans }
     : schema === 'evidence-graph-v1' ? { ...legacyReport, feasibility, evidenceGraphs }
       : schema === 'feasibility-v1' ? { ...legacyReport, feasibility } : legacyReport);
-  return { status: actualDigest === packet.expected.reportDigest && report.modelVersion === packet.expected.modelVersion ? 'match' as const : 'different' as const,
+  const validation = validateReplayDigest({ modelVersion: packet.expected.modelVersion, digest: packet.expected.reportDigest },
+    { modelVersion: report.modelVersion, digest: actualDigest });
+  return { status: validation.status === 'validated' ? 'match' as const : 'different' as const, validation,
     expectedDigest: packet.expected.reportDigest, actualDigest, report };
 }

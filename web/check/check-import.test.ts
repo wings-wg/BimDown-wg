@@ -1,5 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { bindLocalStoreyHeight, bindPalPlan, importSheetRules, importTextRule, type SheetRow } from './check-import.js';
+import { bindLocalStoreyHeight, bindPalPlan, importJsonRules, importVerifiedJsonRules, importSheetRules, importTextRule, type SheetRow } from './check-import.js';
+import { compileRulePackageV1, type RulePackageEntryV1 } from './core/rule-package.js';
+import { toolId, type ToolEntry, type ToolRecipe } from './core/tool-recipes.js';
+import { readCheckLevels, runModelCheck } from './check-model.js';
+import { replayModelCheck, runModelCheckWithReplay } from './check-replay.js';
+import { buildModelCheckWorklist } from './export-feedback.js';
 import { HEIGHT, validatePalResponse } from './pal-plan.js';
 
 function row(number: number, values: string[], formulaColumns: number[] = []): SheetRow {
@@ -15,6 +21,53 @@ const proposal = {
 };
 const validate = (candidate: unknown, item = source()) =>
   validatePalResponse(JSON.stringify({ rules: [candidate] }), [item.clause!])[0].plan;
+
+it('verifies a mixed frozen package before admitting reviewed rules and replaying the checks', async () => {
+  const fixture = new URL('../../../../research/benchmarks/', import.meta.url);
+  const read = (name: string) => JSON.parse(readFileSync(new URL(name, fixture), 'utf8'));
+  const entries: RulePackageEntryV1[] = read('engineering-rule-package-source.json').entries
+    .map(({ profile, sourceFile, reviewer }: { profile: RulePackageEntryV1['profile']; sourceFile: string; reviewer?: string }) =>
+      ({ profile, source: read(sourceFile), reviewer }));
+  const packet = await compileRulePackageV1(entries);
+  const text = JSON.stringify(packet);
+  expect(() => importJsonRules(text)).toThrow('核验');
+  await expect(importVerifiedJsonRules(JSON.stringify({ ...packet, rules: packet.rules.slice(1) }))).rejects.toThrow('摘要不一致');
+  await expect(importVerifiedJsonRules(JSON.stringify({ ...packet, kind: 'changed' }))).rejects.toThrow('版本或摘要格式');
+  const door = 'door.effective-clear-width';
+  const recipes: ToolRecipe[] = [
+    { concept: door, operation: 'read', inputs: [door] },
+    { concept: 'slab.cast-in-place-solid-structural-thickness', operation: 'difference', inputs: ['slab.structural-top-elevation', 'slab.structural-bottom-elevation'] },
+  ];
+  const tools: ToolEntry[] = recipes.map(recipe => ({ id: toolId(recipe), recipe, version: 1, status: 'active',
+    createdAt: 'synthetic', origin: { model: 'synthetic', clauseId: 'fixture' } }));
+  const items = await importVerifiedJsonRules(text, tools);
+  expect(items).toMatchObject([
+    { conditionalRequirementRule: { id: 'JT-11' } }, { clearHeightRule: { id: 'JT-02' } }, { rule: { id: 'JG-03' } },
+    { doorWidthRule: { id: 'JT-12' } }, { componentMinimumRule: { id: 'GG-07' } }, { id: 'GG-02', reason: expect.stringContaining('尚未审核') },
+  ]);
+  expect(items[5].groupedCountRule).toBeUndefined();
+  const windowStudy = read('jt11-window-study.json');
+  const evidence = windowStudy.evidence.reviewed;
+  for (const entry of evidence.applicability) entry.ruleVersion = packet.rules[0].version;
+  const ds = { fetchText: async (path: string): Promise<string | null> =>
+    path === 'engineering_evidence.json' ? JSON.stringify(evidence) : windowStudy.model[path] ?? null };
+  const captured = await runModelCheckWithReplay(ds, items, new Map(), (await readCheckLevels(ds)).raw);
+  expect(captured.report.results).toContainEqual(expect.objectContaining({ ruleId: 'JT-11', status: 'pass' }));
+  expect(captured.report.results.some(row => row.ruleId === 'GG-02')).toBe(false);
+  expect(await replayModelCheck(captured.replay)).toMatchObject({ status: 'match' });
+  const unavailableTools = await runModelCheck(ds, await importVerifiedJsonRules(text), new Map(), (await readCheckLevels(ds)).raw);
+  const worklist = buildModelCheckWorklist(unavailableTools.feasibility, unavailableTools.exportFeedback);
+  expect(worklist.tasks).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ruleId: 'JG-03', ruleVersion: packet.rules[2].version, object: null, action: 'supply-tool',
+      reason: expect.stringContaining('difference@1'), files: [] }),
+    expect.objectContaining({ ruleId: 'JT-12', object: null, action: 'supply-tool', reason: expect.stringContaining('read@1'), files: [] }),
+    expect.objectContaining({ ruleId: 'GG-02', ruleVersion: packet.rules[5].version, object: null, action: 'review-rule', files: [] }),
+    expect.objectContaining({ ruleId: 'JT-11', object: { scope: 'lv-1', table: 'window', id: 'w-2' },
+      action: 'supplement-evidence', files: ['engineering_evidence.json'], fields: expect.arrayContaining(['windowGuards']) }),
+  ]));
+  const pendingCapture = await runModelCheckWithReplay(ds, await importVerifiedJsonRules(text), new Map(), (await readCheckLevels(ds)).raw);
+  expect(await replayModelCheck(pendingCapture.replay)).toMatchObject({ status: 'match' });
+});
 
 describe('Excel to PAL rule import', () => {
   it('prepares an explicit residential storey rule locally, independent of its spreadsheet ID', () => {

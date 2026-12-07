@@ -1,3 +1,4 @@
+import { validateReplayDigest } from './execution-validation.js';
 import { WINDOW_PROTECTION_TOOL, type ConditionalRequirementRule } from './conditional-requirement.js';
 import type { FeasibilityState } from './feasibility.js';
 import { objectId, type ObjectRef } from './model-catalog.js';
@@ -103,7 +104,16 @@ function validateSnapshot(run: WindowStudyRun) {
 export async function replayWindowStudy(run: WindowStudyRun) {
   validateSnapshot(run);
   const current = await runWindowStudy(run.study);
-  return { status: current.reportDigest === run.reportDigest ? 'match' as const : 'different' as const, current };
+  const actual = current.report.stages.map((stage, index) => {
+    const historical = run.report.stages[index]?.execution.executionValidations;
+    if (historical?.some(entry => entry.compound)) return stage;
+    if (historical) return { ...stage, execution: { ...stage.execution,
+      executionValidations: stage.execution.executionValidations?.map(({ compound: _compound, ...entry }) => entry) } };
+    const { executionValidations: _checks, ...execution } = stage.execution;
+    return { ...stage, execution };
+  });
+  const validation = validateReplayDigest({ digest: run.reportDigest }, { digest: studyDigest({ ...current.report, stages: actual }) });
+  return { status: validation.status === 'validated' ? 'match' as const : 'different' as const, validation, current };
 }
 
 export function compareWindowStudies(before: WindowStudyRun, after: WindowStudyRun) {

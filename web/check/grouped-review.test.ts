@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { importJsonRules } from './check-import.js';
 import { readCheckLevels, runModelCheck } from './check-model.js';
+import { replayModelCheck, runModelCheckWithReplay } from './check-replay.js';
+import { compileStretcherElevatorRuleV1 } from './grouped-count-rule.js';
 import { blankGroupedReview, blankGroupMember, blankReviewGroup, editGroupMember, editReviewGroup, getGroupedReview, groupedPasteHeader,
   parseGroupedMemberPaste, readGroupedReviewEvidence, saveGroupedReview, type GroupedReview } from './grouped-review.js';
 import { TOOL_EVIDENCE_PATH } from './tool-evidence.js';
@@ -40,6 +42,42 @@ async function fixture() {
 }
 
 describe('project grouped inventory review', () => {
+  it('requires a complete inventory bound to the frozen per-unit rule and replays group counts', async () => {
+    const f = await fixture();
+    const source = { id: elevatorRule.id, applicability: elevatorRule.applicability, source: { ...elevatorRule.source,
+      edition: '合成-1', text: '每个设电梯的住宅单元至少 1 台可容纳担架的电梯。' } };
+    const approved = await compileStretcherElevatorRuleV1(source, '合成复核');
+    const packet = (rule: typeof approved) => importJsonRules(JSON.stringify({ rules: [rule] }));
+    expect(packet(await compileStretcherElevatorRuleV1(source))[0].groupedCountRule).toBeUndefined();
+    const raw = (await readCheckLevels(f.ds)).raw;
+    const run = (rule = approved) => runModelCheck(f.ds, packet(rule), new Map(), raw);
+    await f.save();
+    expect((await run()).feasibility.results[0]).toMatchObject({ state: 'stale-version' });
+    await f.save(elevatorDraft(), approved);
+    const captured = await runModelCheckWithReplay(f.ds, packet(approved), new Map(), raw);
+    expect(captured.report.results[0]).toMatchObject({ status: 'fail', groupedCount: {
+      minimumQuote: '1', ruleBinding: { ruleVersion: approved.version }, groups: [
+        { scope: 'A', id: 'U1', status: 'pass', required: 1, qualifying: 1 },
+        { scope: 'B', id: 'U1', status: 'fail', required: 1, qualifying: 0 },
+        { scope: 'C', id: 'U1', status: 'not-applicable', required: 0, total: 0 },
+      ],
+    } });
+    expect(await replayModelCheck(captured.replay)).toMatchObject({ status: 'match' });
+    const saved = f.files.get(TOOL_EVIDENCE_PATH)!;
+    const incomplete = JSON.parse(saved);
+    incomplete.countInventories['stretcher-elevators'].groups[0].expectedCount = 2;
+    f.files.set(TOOL_EVIDENCE_PATH, JSON.stringify(incomplete));
+    expect((await run()).results[0]).toMatchObject({ status: 'indeterminate', reason: expect.stringContaining('独立核定总数') });
+    f.files.set(TOOL_EVIDENCE_PATH, saved);
+    const updated = await compileStretcherElevatorRuleV1({ ...source, source: { ...source.source, edition: '合成-2' } }, '合成复核');
+    const oldInventory = JSON.parse(saved);
+    oldInventory.applicability.find((entry: { ruleVersion: string }) => entry.ruleVersion === approved.version).ruleVersion = updated.version;
+    f.files.set(TOOL_EVIDENCE_PATH, JSON.stringify(oldInventory));
+    expect((await run(updated)).results[0]).toMatchObject({ status: 'indeterminate', reason: expect.stringContaining('清单未绑定') });
+    const corrected = elevatorDraft(); corrected.groups[1].members[0].checks.clearDoorWidth = true;
+    await f.save(corrected, updated);
+    expect((await run(updated)).results[0].status).toBe('pass');
+  });
   it('saves independent totals and scoped units, including explicit zero, then reruns a corrected elevator', async () => {
     const f = await fixture();
     const saved = await f.save();

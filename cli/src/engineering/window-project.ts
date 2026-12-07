@@ -4,7 +4,7 @@ import type { ConditionalRequirementRule } from './conditional-requirement.js';
 import { fingerprintText } from './fingerprint.js';
 import { readModelCatalog, safeScopeSegment, type ObjectRef } from './model-catalog.js';
 import { TOOL_EVIDENCE_PATH } from './reviewed-evidence.js';
-import { checkWindowSillProtection, diagnoseWindowSillProtection, readWindowReviewEvidence, traceWindowAdmissions } from './window-sill-protection.js';
+import { checkWindowSillProtection, diagnoseWindowSillProtection, readWindowReviewEvidence, traceWindowAdmissions, windowDependencyDiagnosis } from './window-sill-protection.js';
 
 // Match the editor's trimming before parsing, so old saved window fingerprints remain valid.
 const reviewRows = (text: string) => parseCsvText(text.trim().split(/\r?\n/).map((line, index) =>
@@ -43,9 +43,10 @@ export async function runWindowProjectText(readText: (path: string) => string | 
   if (preflight) {
     const admissions = await diagnoseWindowSillProtection(rule, inventory, guards, levelIndex, evidence, issue, targets);
     const { feasibility, evidenceGraph } = traceWindowAdmissions(rule, modelVersion, admissions);
-    return { mode: 'preflight' as const, ...base, ...(targets && { targets }), results: feasibility, evidenceGraphs: [evidenceGraph] };
+    return { mode: 'preflight' as const, ...base, ...(targets && { targets }), results: feasibility, evidenceGraphs: [evidenceGraph],
+      dependencyDiagnoses: admissions.map(admission => windowDependencyDiagnosis(rule, modelVersion, admission)) };
   }
-  const { results, feasibility, evidenceGraph, executionPlan } = await checkWindowSillProtection(rule, inventory, guards, modelVersion, levelIndex, evidence, issue);
-  return { mode: 'execution' as const, ...base, results, feasibility: { ...base, results: feasibility }, evidenceGraphs: [evidenceGraph],
+  const { results, feasibility, evidenceGraph, executionPlan, executionValidation } = await checkWindowSillProtection(rule, inventory, guards, modelVersion, levelIndex, evidence, issue);
+  return { mode: 'execution' as const, ...base, results, feasibility: { ...base, results: feasibility }, evidenceGraphs: [evidenceGraph], executionValidations: [executionValidation],
     ...(executionPlan && { executionPlans: [executionPlan] }) };
 }

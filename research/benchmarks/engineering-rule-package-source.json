@@ -1,0 +1,10 @@
+{
+  "entries": [
+    { "profile": "window-sill-protection", "sourceFile": "jt11-window-rule-source.json", "reviewer": "合成算例审核" },
+    { "profile": "clear-height-with-local-exception", "sourceFile": "jt02-clear-height-rule-source.json", "reviewer": "合成算例审核" },
+    { "profile": "slab.cast-in-place-solid-structural-thickness", "sourceFile": "jg03-slab-thickness-rule-source.json", "reviewer": "合成算例审核" },
+    { "profile": "door-clear-width-by-use", "sourceFile": "jt12-door-width-rule-source.json", "reviewer": "合成算例审核" },
+    { "profile": "stair-headroom", "sourceFile": "gg07-stair-headroom-rule-source.json", "reviewer": "合成算例审核" },
+    { "profile": "stretcher-elevators", "sourceFile": "gg02-stretcher-elevator-rule-source.json" }
+  ]
+}

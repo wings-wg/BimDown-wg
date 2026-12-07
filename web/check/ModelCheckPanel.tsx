@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { unitRoomView, useDataSource, useEditorDispatch, useEditorState, ZOOM_TO_EVENT } from 'bimdown-editor';
-import { HEIGHT, MAX_CLAUSE_TEXT_LENGTH, ROOM_NET_AREA, bindLocalStoreyHeight, bindPalPlan, importJsonRules,
+import { HEIGHT, MAX_CLAUSE_TEXT_LENGTH, ROOM_NET_AREA, bindLocalStoreyHeight, bindPalPlan, importVerifiedJsonRules,
   importSheetRules, importTextRule, type CheckItem } from './check-import.js';
 import { PAL_BATCH_SIZE } from './pal-plan.js';
 import { MODEL_PAL_LIBRARY_PATH, type ModelQaConnection, type RoomEvidenceTarget } from '../area/model-qa-types.js';
@@ -35,6 +35,8 @@ import { sillBases, windowKinds } from './window-sill-protection.js';
 import { roomPositions, roomUses } from './room-placement.js';
 import type { WorkspaceCommandRequest } from '../area/editor-commands.js';
 import { groupedCountProfiles } from './grouped-count-rule.js';
+import { buildModelCheckWorklist } from './export-feedback.js';
+import type { FeasibilityAction } from './core/feasibility.js';
 import './model-check.css';
 
 const labels = { fail: '不通过', pass: '通过', indeterminate: '无法判断', 'not-applicable': '不适用' } as const;
@@ -48,6 +50,10 @@ const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFracti
 const EXCLUDED = ':excluded';
 const MANUAL = ':manual';
 const gapLabels = { 'missing-tool': '缺少核查工具', 'external-evidence': '缺少外部证据', clarification: '条款待澄清' };
+const actionLabels: Record<FeasibilityAction, string> = {
+  'supplement-evidence': '补充证据', 'review-applicability': '复核适用性', 'review-rule': '审核或澄清条款',
+  'supply-tool': '补齐核查工具', 'refresh-binding': '按当前版本重新绑定', 'review-input': '复核输入冲突或口径',
+};
 const inputLabels = { plan: '规则与工具', evidence: '读取的模型证据', review: '本地人工确认' } as const;
 const executionLabel = (entry?: CheckRunFingerprint) => entry
   ? [entry.ruleVersion, entry.executor, entry.tool && `${entry.tool.id} · v${entry.tool.version}`].filter(Boolean).join(' · ')
@@ -300,7 +306,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
         items = importSheetRules(file.name, sheet, rows).map(bindLocalStoreyHeight);
       } else if (/\.json$/i.test(file.name)) {
         const [text, tools] = await Promise.all([file.text(), fetchLibrary().catch(() => [])]);
-        items = importJsonRules(text, tools);
+        items = await importVerifiedJsonRules(text, tools);
       } else {
         throw new Error('请选择 .xlsx 或 .json 条款文件。');
       }
@@ -547,6 +553,8 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
   const feasibilityByObject = useMemo(() => new Map(report?.feasibility?.results
     .filter(row => row.phase !== 'rule-binding')
     .map(row => [JSON.stringify([row.ruleId, row.object?.scope, row.object?.table, row.object?.id]), row])), [report]);
+  const worklist = useMemo(() => report?.feasibility ? buildModelCheckWorklist(report.feasibility, report.exportFeedback) : undefined, [report]);
+  const displayedTasks = worklist?.tasks.filter(task => !ruleFilter || task.ruleId === ruleFilter) ?? [];
   const compiled = input?.items.filter(item => item.plan ? item.plan.kind !== 'blocked' : checkRule(item)).length ?? 0;
   const evidenceGapRules = [...new Set(baseline?.exportFeedback.map(item => item.ruleId))]
     .filter(id => activeReady.some(item => item.id === id));
@@ -835,6 +843,32 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
     </>}
     {report && <section className="model-check-results" aria-label="核查结果">
       <h3 ref={resultsHeading} tabIndex={-1}>核查结果</h3>
+      {!!report.executionValidations?.length && <details>
+        <summary>执行后核验（{report.executionValidations.length} 条规则）</summary>
+        <ul className="model-check-list">{report.executionValidations.map(entry => <li key={entry.ruleId}>
+          <strong>{entry.ruleId} · {entry.ruleVersion}</strong>
+          <small>执行记录 {entry.records.length} 项{entry.compound && ` · 中间输出 ${entry.compound.intermediate.length} 项`}</small>
+          {entry.checks.map((check, index) => <small key={index}>
+            {check.gate} · {check.status === 'validated' ? '核验通过' : check.status === 'execution-failed' ? '执行失败' : '核验失败'}
+            {check.status !== 'validated' && ` · ${check.code}${check.object ? ` · ${check.object.scope}/${check.object.table}/${check.object.id}` : ''}`}
+          </small>)}
+        </li>)}</ul>
+      </details>}
+      {!!report.slabExecutions?.length && <details>
+        <summary>结构层厚度执行核验（{report.slabExecutions.length} 项）</summary>
+        <ul className="model-check-list">{report.slabExecutions.map(({ ruleId, ruleVersion, object, execution }) => {
+          const measured = execution.intermediate[0];
+          return <li key={JSON.stringify([ruleId, ruleVersion, object])}>
+            <strong>{ruleId} · {object.scope}/{object.id}</strong>
+            {measured?.status === 'completed' && <small>工具计算厚度 {measured.value.value} m</small>}
+            {execution.checks.map((check, index) => <small key={index}>
+              {check.gate} · {check.status === 'validated' ? '核验通过' : check.status === 'execution-failed' ? '执行失败' : '核验失败'}
+              {check.status !== 'validated' && ` · ${check.reason ?? check.code}`}
+            </small>)}
+          </li>;
+        })}</ul>
+      </details>}
+
       <p>已评估 {new Set(report.results.map(row => row.ruleId)).size} 条条款，
         产生 {report.results.filter(row => row.object && row.object.table !== 'project').length} 个对象结果。
         {projectResultCount > 0 && `另有 ${projectResultCount} 条项目级结果。`}
@@ -854,6 +888,19 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
           链接实例 {report.evidenceInventory.roomExport.linkInstances}。
         </p>}
       </details>
+      {worklist && displayedTasks.length > 0 && <details>
+        <summary>诊断任务（{displayedTasks.length} 项）</summary>
+        <ul className="model-check-list">{displayedTasks.slice(0, 20).map(task => <li key={JSON.stringify([task.ruleId, task.ruleVersion, task.object, task.phase])}>
+          <strong>{task.ruleId} · {actionLabels[task.action]}</strong>
+          <small>{task.object ? `${task.object.scope}/${task.object.table}/${task.object.id}` : '条款级'}{task.ruleVersion && ` · ${task.ruleVersion}`}</small>
+          <small>{task.reason}</small>
+          {task.files.length > 0 && <small>文件 {task.files.join('、')}</small>}
+          {task.fields.length > 0 && <small>字段 {task.fields.join('、')}</small>}
+          {task.object && task.object.table !== 'project' && <button type="button" onClick={() => locate(task.object!)}>定位对象</button>}
+        </li>)}</ul>
+        {displayedTasks.length > 20 && <small>当前显示前 20 项，下载可查看全部诊断任务。</small>}
+        <button type="button" onClick={() => saveJson(worklist, 'model-check-diagnostic-worklist.json')}>下载完整诊断任务</button>
+      </details>}
       <div className="model-check-summary" aria-label="按结果筛选">
         <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>全部</button>
         {ordering.map(status => <button key={status} type="button" aria-pressed={filter === status}
@@ -927,6 +974,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
                 <small>配建依据 {dwellingCount.basisSource} · 总户数来源 {dwellingCount.countSource}</small>
               </>}
               {groupedCount && <details><summary>{groupedCountProfiles[groupedCount.profile].group}计数明细（{groupedCount.groups.length} 组）</summary>
+                {groupedCount.minimumQuote && <small>原文下限 · 每个设电梯的住宅单元 {groupedCount.minimumQuote} 台</small>}
                 {ordering.flatMap(status => groupedCount.groups.filter(group => group.status === status)).slice(0, 30)
                   .map(group => <small key={JSON.stringify([group.scope, group.id])}>
                   {group.scope}/{group.id} · {labels[group.status]} · 满足 {group.qualifying}/{group.total}
@@ -963,8 +1011,10 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
               {'libraryToolId' in row && typeof row.libraryToolId === 'string' && <small>工具 {row.libraryToolId}</small>}
               {doorUse && <small>{doorUses[doorUse.use]} · 开启角 {doorUse.openingAngleDeg}° ·
                 {doorUse.measurementLine} · {doorUse.source}</small>}
+              {'doorThresholdQuote' in row && typeof row.doorThresholdQuote === 'string' && <small>本档原文限值 {row.doorThresholdQuote}</small>}
               {'componentMinimum' in row && <small>{stairHeadroomBranches[row.componentMinimum.branch].label} ·
-                净高下限 {row.componentMinimum.threshold} m</small>}
+                净高下限 {row.componentMinimum.threshold} m
+                {row.componentMinimum.thresholdQuote && ` · 本档原文 ${row.componentMinimum.thresholdQuote}`}</small>}
               {'headroomCoverage' in row && row.headroomCoverage &&
                 <small>测点 {row.headroomCoverage.location} · 障碍覆盖 {row.headroomCoverage.source}</small>}
               {'overlap' in row && row.overlap?.violations.map(({ lowerObject, evidence }) => <span

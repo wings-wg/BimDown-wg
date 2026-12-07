@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runScalarRuleSet, type ScalarEvidenceSet, type ScalarRuleSet } from './rule-set.js';
+import { diagnoseScalarRuleSet, runScalarRuleSet, type ScalarEvidenceSet, type ScalarRuleSet } from './rule-set.js';
 
 const rule: ScalarRuleSet['rules'][number] = {
   id: 'synthetic-height', version: '1', reviewed: true, targetTable: 'level',
@@ -16,6 +16,25 @@ const run = (rules: ScalarRuleSet['rules'], targets: ScalarEvidenceSet['targets'
   runScalarRuleSet({ rules }, { modelVersion: 'fixture-v1', targets }).results;
 
 describe('scalar rule set', () => {
+  it('reports the first scalar prerequisite and distinguishes stale review from missing applicability', () => {
+    const targets = [
+      { ...target, object: { ...target.object, id: 'stale' }, applicability: [{ ...target.applicability[0], ruleVersion: 'old' }] },
+      { ...target, object: { ...target.object, id: 'unconfirmed-scope' }, applicability: [] },
+      { ...target, object: { ...target.object, id: 'missing-measurement' }, measurements: [] },
+      { ...target, object: { ...target.object, id: 'unconfirmed-measurement' }, measurements: [{ ...target.measurements[0], confirmed: false }] },
+      { ...target, object: { ...target.object, id: 'wrong-unit' }, measurements: [{ ...target.measurements[0], unit: 'm2' as const }] },
+      target,
+    ];
+    const report = diagnoseScalarRuleSet({ rules: [rule] }, { modelVersion: 'fixture', targets });
+    expect(report.results.map(row => [row.state, row.blockers[0]?.reasonCode])).toEqual([
+      ['stale-version', 'scalar-applicability-stale'], ['applicability-unconfirmed', 'scalar-applicability-missing'],
+      ['missing-data', 'scalar-measurement-missing'], ['missing-data', 'scalar-measurement-unconfirmed'],
+      ['semantic-mismatch', 'scalar-measurement-unit-mismatch'], ['ready', undefined],
+    ]);
+    expect(report.results[0].blockers[0]).toMatchObject({ action: 'refresh-binding', fields: expect.arrayContaining(['targets[].applicability[].ruleVersion']) });
+    const draft = diagnoseScalarRuleSet({ rules: [{ ...rule, reviewed: false }] }, { modelVersion: 'fixture', targets: [] });
+    expect(draft.results[0]).toMatchObject({ state: 'clarification-required', blockers: [{ action: 'review-rule' }] });
+  });
   it('evaluates different configured thresholds using the same measurement', () => {
     const variant = { ...rule, id: 'stricter-height', threshold: 3.1 };
     const applicability = [...target.applicability, { ...target.applicability[0], ruleId: variant.id }];

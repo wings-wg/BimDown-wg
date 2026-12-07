@@ -77,7 +77,8 @@ function bindScalarRuleSet(ruleSet: ScalarRuleSet, evidenceSet: ScalarEvidenceSe
         reason: 'Candidate rule requires review', diagnostic: diagnose(rule) };
       const decision = decisions.get(JSON.stringify([rule.id, rule.version]));
       if (!decision) return { base: target, rule, state: 'applicability-unconfirmed',
-        reason: 'Applicability for this rule revision requires confirmation' };
+        reason: 'Applicability for this rule revision requires confirmation',
+        priorApplicability: [...decisions.values()].some(entry => entry.ruleId === rule.id) };
       const withDecision = { ...target, applicabilitySource: decision.source };
       if (decision.decision === 'does-not-apply')
         return { base: withDecision, rule, state: 'not-applicable', reason: decision.source };
@@ -100,15 +101,34 @@ type Binding = {
   reason: string;
   diagnostic?: Diagnostic;
   datum?: EngineeringDatum;
+  priorApplicability?: boolean;
 };
+
+function scalarPrerequisite({ base, rule, state, reason, datum, priorApplicability }: Binding) {
+  if (!rule.reviewed) return { state: 'clarification-required' as const, reason: 'Candidate rule requires review',
+    code: 'scalar-rule-unreviewed', fields: ['rules[].reviewed', 'rules[].source'] };
+  if (!base.object) return { state, reason, code: 'scalar-target-missing', fields: ['targets[].object'] };
+  if (state === 'applicability-unconfirmed') {
+    const fields = ['targets[].applicability[].ruleVersion', 'targets[].applicability[].decision', 'targets[].applicability[].source'];
+    return priorApplicability
+      ? { state: 'stale-version' as const, reason: 'Applicability review is for a previous rule revision', code: 'scalar-applicability-stale', fields }
+      : { state, reason, code: 'scalar-applicability-missing', fields };
+  }
+  if (state === 'clarification-required') return { state: 'missing-data' as const, reason,
+    code: 'scalar-measurement-unconfirmed', fields: ['targets[].measurements[].confirmed', 'targets[].measurements[].source'] };
+  if (state === 'semantic-mismatch') return { state, reason, code: 'scalar-measurement-unit-mismatch', fields: ['targets[].measurements[].unit'] };
+  return { state, reason, code: datum ? 'scalar-measurement-invalid' : 'scalar-measurement-missing',
+    fields: datum ? ['targets[].measurements[].value'] : ['targets[].measurements[].concept'] };
+}
 
 /** C2 reports admission and its evidence requirements without evaluating a threshold. */
 export function diagnoseScalarRuleSet(ruleSet: ScalarRuleSet, evidenceSet: ScalarEvidenceSet):
   FeasibilityReport<FeasibilityFinding & Binding['base'] & { measurementSource: string | null }> {
-  const results = bindScalarRuleSet(ruleSet, evidenceSet).map(({ base, reason, state, datum }) => ({
-    ...base, state, phase: 'preflight' as const, reason, measurementSource: datum?.source ?? null,
-    blockers: permitsPlan(state) || state === 'not-applicable' ? [] : [feasibilityBlocker(state, state)],
-  }));
+  const results = bindScalarRuleSet(ruleSet, evidenceSet).map(binding => {
+    const { state, reason, code, fields } = scalarPrerequisite(binding);
+    return { ...binding.base, state, phase: 'preflight' as const, reason, measurementSource: binding.datum?.source ?? null,
+      blockers: permitsPlan(state) || state === 'not-applicable' ? [] : [{ ...feasibilityBlocker(state, state), reasonCode: code, fields }] };
+  });
   return { version: 1, modelVersion: evidenceSet.modelVersion, results };
 }
 

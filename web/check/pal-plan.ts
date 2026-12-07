@@ -1,10 +1,10 @@
-import { DOOR_WIDTH, doorUses, type DoorThresholds, type DoorUse } from './door-width.js';
-import type { ComponentMinimumRule, StairHeadroomBranch } from './component-minimum.js';
+import { DOOR_WIDTH, doorUses, parseDoorWidthBranches, type DoorThresholds, type DoorUse } from './door-width.js';
+import { parseStairHeadroomFragment, type ComponentMinimumRule, type StairHeadroomBranch } from './component-minimum.js';
 import { sameDwellingMinimum, validDwellingMinimum } from './core/dwelling-count.js';
 import type { DwellingMinimumRule } from './dwelling-minimum-rule.js';
-import type { ConditionalRequirementRule } from './conditional-requirement.js';
+import { parseWindowProtectionText, type ConditionalRequirementRule } from './conditional-requirement.js';
 import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
-import type { GroupedCountRule } from './grouped-count-rule.js';
+import { parseStretcherMinimum, type GroupedCountRule } from './grouped-count-rule.js';
 import { hasRoomPlacementConflict, roomPlacementConflict } from './room-placement-rule.js';
 
 export const HEIGHT = 'storey.architectural-height';
@@ -125,18 +125,14 @@ function windowSillProtectionPlan(candidate: Record<string, unknown>, clause: Pa
     return unclear('外窗适用范围、起算面或防护例外待澄清。');
   const fields = [clause.condition, clause.limit].map(text => normalized(text).replace(/[。.]$/, '')).filter(Boolean);
   const sillThreshold = readQuantity(normalized(quote), 'm');
-  const prefix = '^(?:住宅)?(外窗)?窗台(净高)?(?:低于|小于)';
-  const amount = '(\\d+(?:\\.\\d+)?(?:毫米|mm|米|m))';
-  const failure = new RegExp(`${prefix}${amount}且(?:无防护(?:措施)?|未设置?防护(?:措施)?)判fail$`);
-  const requirement = new RegExp(`${prefix}${amount}(?:的部位|时|[，,])?(?:应|须|必须)(?:设置?|有)防护(?:措施)?$`);
   let foundQuote = false;
   let exteriorScope = !!(target || applies);
   for (const field of fields) {
-    const match = failure.exec(field) ?? requirement.exec(field);
-    if (!match || (!match[2] && !attribute) || sillThreshold === undefined || readQuantity(match[3], 'm') !== sillThreshold)
+    const match = parseWindowProtectionText(field);
+    if (!match || (!match.clearHeight && !attribute) || sillThreshold === undefined || readQuantity(match.quote, 'm') !== sillThreshold)
       return unclear('窗台净高、严格低于条件或须设防护的要求与原文不符。');
-    foundQuote ||= match[3] === normalized(quote);
-    exteriorScope ||= !!match[1];
+    foundQuote ||= match.quote === normalized(quote);
+    exteriorScope ||= match.exterior;
   }
   return foundQuote && exteriorScope && sillThreshold !== undefined
     ? { kind: 'conditional-requirement', profile: 'window-sill-protection', sillThreshold, quote }
@@ -192,14 +188,12 @@ function groupedCountPlan(candidate: Record<string, unknown>, clause: PalClause)
     [clause.target, clause.attribute, clause.condition, clause.limit, clause.applicability, clause.note]
       .map(text => normalized(text).replace(/[。.]$/, ''));
   if (profile === 'stretcher-elevators') {
-    const required = /^(?:每单元|每个设电梯的住宅单元)(?:至少|不少于)(\d+)台可容纳担架的电梯$/.exec(limit)?.[1];
+    const required = parseStretcherMinimum(limit);
     const failed = /^设电梯(?:的住宅)?单元中担架电梯数少于(\d+)判fail$/.exec(condition)?.[1];
-    const minimum = Number(required);
     if (target === '担架电梯' && /^(?:电梯属性(?:stretchercapable)?|担架适用性)$/.test(attribute) &&
         /^(?:所有)?设电梯的住宅单元$/.test(scope) && (!note || /^轿厢与井道尺寸[、,]开门净宽须同时核查$/.test(note)) &&
-        required === normalized(quote) && Number.isSafeInteger(minimum) && minimum > 0 &&
-        (!condition || (failed !== undefined && Number(failed) === minimum)))
-      return { kind: 'grouped-count-minimum', profile, minimum, quote };
+        required?.quote === normalized(quote) && (!condition || (failed !== undefined && Number(failed) === required.minimum)))
+      return { kind: 'grouped-count-minimum', profile, minimum: required.minimum, quote };
     return unclear('须确认设电梯的住宅单元范围、最低台数、轿厢、井道及开门净宽要求。');
   }
   if (profile === 'ev-ready-fixed-parking' && target === '固定车位充电设施' &&
@@ -224,23 +218,22 @@ function stairHeadroomPlan(candidate: Record<string, unknown>, clause: PalClause
       (note && !/^模型须含结构与风管,否则漏判[。.]?$/.test(note)))
     return unclear('楼梯净空的适用条件、障碍范围或例外待澄清。');
   const fields = [clause.condition, clause.limit].map(normalized).filter(Boolean);
-  const numeric = /^((?:楼梯)?梯段|(?:楼梯)?平台)(?:处)?(净高|净空)?(低于|小于|不低于|不应低于|不得低于|不少于|不小于|不应小于|不得小于|至少|≥)(\d+(?:\.\d+)?(?:毫米|mm|米|m))(判fail)?$/;
   const quotes: Partial<Record<StairHeadroomBranch, string>> = {};
   for (const field of fields) {
     const failureList = /判fail[。.]?$/.test(field);
     const fragments = field.replace(/[。.]$/, '').replace(/判fail$/, '').split(failureList ? /或/ : /[;,。]/);
     const seen = new Set<StairHeadroomBranch>();
     for (const fragment of fragments) {
-      const match = numeric.exec(fragment);
-      if (!match || (!match[2] && !/净空|净高/.test(target + attribute)) ||
-          (['低于', '小于'].includes(match[3]) !== (failureList || !!match[5])))
+      const match = parseStairHeadroomFragment(fragment);
+      if (!match || (!match.explicitMetric && !/净空|净高/.test(target + attribute)) ||
+          match.below !== (failureList || match.failed))
         return unclear('楼梯净空分支的比较方向、部位或附加条件待澄清。');
-      const branch = match[1].endsWith('梯段') ? 'flight' : 'landing';
-      if (seen.has(branch) || (quotes[branch] && readQuantity(quotes[branch], 'm') !== readQuantity(match[4], 'm')))
+      const { branch, quote } = match;
+      if (seen.has(branch) || (quotes[branch] && readQuantity(quotes[branch], 'm') !== readQuantity(quote, 'm')))
         return unclear(`楼梯${branch === 'flight' ? '梯段' : '平台'}净高的限值重复或在原文中冲突。`);
       seen.add(branch);
-      if (typeof proposal[branch] === 'string' && normalized(proposal[branch]) === match[4]) quotes[branch] = match[4];
-      else if (!quotes[branch]) quotes[branch] = match[4];
+      if (typeof proposal[branch] === 'string' && normalized(proposal[branch]) === quote) quotes[branch] = quote;
+      else if (!quotes[branch]) quotes[branch] = quote;
     }
     if (seen.size !== 2) return unclear('楼梯净空原文须同时给出梯段和平台的下限及对应部位。');
   }
@@ -295,29 +288,18 @@ function doorWidthPlan(candidate: Record<string, unknown>, clause: PalClause): D
   // Validate the amount in its own branch rather than matching any amount in the row.
   const fields = [clause.limit, clause.condition].map(normalized).filter(Boolean);
   const keys = Object.keys(doorUses) as DoorUse[];
-  const labels = new Map<string, DoorUse>(keys.map(use => [doorUses[use], use]));
-  for (const use of keys.filter(use => use !== 'entrance')) labels.set(doorUses[use].slice(0, -1), use);
-  const comparator = '(?:不(?:少|小)于|不得小于|至少|低于)';
-  const value = '([0-9]+(?:\\.[0-9]+)?(?:毫米|mm|米|m))';
   if (!fields.length) return undefined;
-  let named: Partial<DoorThresholds>;
   for (const field of fields) {
-    named = {};
-    const fragments = field.replace(/[。.]$/, '').split(/[、,;]/);
-    const failureColumn = fragments.at(-1)?.endsWith('判fail') === true;
-    for (const fragment of fragments) {
-      const match = new RegExp(`^(${[...labels.keys()].join('|')})(?:通行净宽|有效通行净宽|净宽)?(${comparator})${value}(判fail)?$`).exec(fragment);
-      const use = match && labels.get(match[1]);
-      if (!match || !use || named[use] !== undefined || (match[2] === '低于') !== failureColumn) return undefined;
-      const amount = readQuantity(match[3], 'm');
+    const branches = parseDoorWidthBranches(field);
+    if (!branches) return undefined;
+    for (const use of keys) {
+      const { threshold, quote: original } = branches[use];
       const quote = (raw as Record<string, unknown>)[use];
-      if (typeof quote !== 'string' || !amount || readQuantity(normalized(quote), 'm') !== amount ||
-          (thresholds[use] !== undefined && thresholds[use] !== amount)) return undefined;
-      named[use] = amount;
-      thresholds[use] = amount;
-      if (normalized(quote) === match[3]) quotes[use] = quote;
+      if (typeof quote !== 'string' || readQuantity(normalized(quote), 'm') !== threshold ||
+          (thresholds[use] !== undefined && thresholds[use] !== threshold)) return undefined;
+      thresholds[use] = threshold;
+      if (normalized(quote) === original) quotes[use] = quote;
     }
-    if (Object.keys(named).length !== keys.length) return undefined;
   }
   if (Object.keys(quotes).length !== keys.length) return undefined;
   const recipe: ToolRecipe = { concept: DOOR_WIDTH, operation: 'read', inputs: [DOOR_WIDTH] };

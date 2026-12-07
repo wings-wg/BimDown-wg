@@ -1,14 +1,16 @@
 import { STRUCTURAL_DESIGN_LIFE, validateRule, type EngineeringRule } from './core/index.js';
-import { validateClearHeightRule, type ClearHeightRule } from './core/clear-height.js';
+import { hasSlabThicknessSource, validateSlabThicknessSource, validateSlabThicknessRuleVersion } from './core/slab-thickness-rule.js';
+import { validateClearHeightRule, validateClearHeightRuleVersion, type ClearHeightRule } from './core/clear-height.js';
+import { RULE_PACKAGE_KIND, verifyRulePackageV1 } from './core/rule-package.js';
 import type { ScalarRuleSet } from './core/rule-set.js';
 import { HEIGHT, ROOM_NET_AREA, localStoreyHeightPlan, parsePalClause, scalarBindings, type PalClause, type PalPlan } from './pal-plan.js';
 import { INDOOR_OUTDOOR_ELEVATION_DIFFERENCE, parseToolRecipe, TOOL_PROFILES, toolId, type ToolEntry } from './core/tool-recipes.js';
-import { DOOR_WIDTH, validateDoorWidthRule, type DoorWidthRule } from './door-width.js';
+import { DOOR_WIDTH, validateDoorWidthRule, validateDoorWidthRuleVersion, type DoorWidthRule } from './door-width.js';
 import { validateSpaceOverlapRule, type SpaceOverlapRule } from './space-overlap.js';
-import { validateComponentMinimum, type ComponentMinimumRule } from './component-minimum.js';
+import { validateComponentMinimum, validateStairHeadroomRuleVersion, type ComponentMinimumRule } from './component-minimum.js';
 import { validateDwellingMinimumRule, type DwellingMinimumRule } from './dwelling-minimum-rule.js';
-import { validateConditionalRequirement, type ConditionalRequirementRule } from './conditional-requirement.js';
-import { groupedCountProfiles, validateGroupedCountRule, type GroupedCountRule } from './grouped-count-rule.js';
+import { validateConditionalRequirement, validateWindowRuleVersion, type ConditionalRequirementRule } from './conditional-requirement.js';
+import { groupedCountProfiles, validateGroupedCountRule, validateGroupedCountRuleVersion, type GroupedCountRule } from './grouped-count-rule.js';
 import { hasRoomPlacementConflict, roomPlacementConflict, validateRoomPlacementRule, type RoomPlacementRule } from './room-placement-rule.js';
 
 export { HEIGHT, ROOM_NET_AREA } from './pal-plan.js';
@@ -27,6 +29,7 @@ export interface CheckItem {
   groupedCountRule?: GroupedCountRule;
   roomPlacementRule?: RoomPlacementRule;
   reason?: string;
+  pendingRuleVersion?: string;
   clause?: PalClause;
   plan?: PalPlan;
   libraryTool?: ToolEntry;
@@ -52,70 +55,107 @@ function ensureItems(items: CheckItem[]) {
   return items;
 }
 
+function missingRuleTool(base: Pick<CheckItem, 'id' | 'source' | 'title'>, pendingRuleVersion: string, reason: string): CheckItem {
+  return { ...base, pendingRuleVersion, reason, plan: { kind: 'blocked', gap: 'missing-tool', reason } };
+}
+
+function isFrozenRulePackageDocument(value: { kind?: unknown; digest?: unknown; version?: unknown } | null) {
+  return value?.kind === RULE_PACKAGE_KIND || value?.digest !== undefined && value?.version !== undefined;
+}
+
 export function importJsonRules(text: string, tools: readonly ToolEntry[] = []): CheckItem[] {
   const parsed = JSON.parse(text);
+  if (isFrozenRulePackageDocument(parsed)) throw new Error('冻结规则包须先通过摘要和规则版本核验。');
+  return bindJsonRules(parsed, tools);
+}
+
+export async function importVerifiedJsonRules(text: string, tools: readonly ToolEntry[] = []): Promise<CheckItem[]> {
+  const parsed = JSON.parse(text);
+  if (isFrozenRulePackageDocument(parsed)) {
+    await verifyRulePackageV1(parsed);
+    return bindJsonRules(parsed, tools);
+  }
+  const items = bindJsonRules(parsed, tools);
+  await Promise.all(items.flatMap(({ conditionalRequirementRule, clearHeightRule, doorWidthRule, componentMinimumRule, groupedCountRule, rule }) => [
+    ...(conditionalRequirementRule?.semantics ? [validateWindowRuleVersion(conditionalRequirementRule)] : []),
+    ...(clearHeightRule?.semantics ? [validateClearHeightRuleVersion(clearHeightRule)] : []),
+    ...(doorWidthRule?.semantics ? [validateDoorWidthRuleVersion(doorWidthRule)] : []),
+    ...(componentMinimumRule?.semantics ? [validateStairHeadroomRuleVersion(componentMinimumRule)] : []),
+    ...(groupedCountRule?.semantics ? [validateGroupedCountRuleVersion(groupedCountRule)] : []),
+    ...(rule && hasSlabThicknessSource(rule) ? [validateSlabThicknessRuleVersion(rule)] : []),
+  ]));
+  return items;
+}
+
+function bindJsonRules(parsed: { rules?: unknown[] } | null, tools: readonly ToolEntry[]): CheckItem[] {
   if (!Array.isArray(parsed?.rules)) throw new Error('JSON 文件须包含 rules 数组。');
-  return ensureItems(parsed.rules.map((rule: (Rule & { registeredToolId?: string }) | ClearHeightRule | DoorWidthRule |
-    SpaceOverlapRule | ComponentMinimumRule | DwellingMinimumRule | ConditionalRequirementRule | GroupedCountRule | RoomPlacementRule): CheckItem => {
+  return ensureItems(parsed.rules.map((value): CheckItem => {
+    const rule = value as (Rule & { registeredToolId?: string }) | ClearHeightRule | DoorWidthRule |
+      SpaceOverlapRule | ComponentMinimumRule | DwellingMinimumRule | ConditionalRequirementRule | GroupedCountRule | RoomPlacementRule;
     if (rule && 'kind' in rule && rule.kind === 'residential-room-placement') {
       validateRoomPlacementRule(rule);
       const base = { id: rule.id, source: rule.source, title: '地下室与半地下室房间布置' };
-      return rule.reviewed ? { ...base, roomPlacementRule: rule } : { ...base, reason: '规则包中的条款尚未审核。' };
+      return rule.reviewed ? { ...base, roomPlacementRule: rule } : { ...base, pendingRuleVersion: rule.version, reason: '规则包中的条款尚未审核。' };
     }
     if (rule && 'kind' in rule && rule.kind === 'grouped-count-minimum') {
       validateGroupedCountRule(rule);
       const base = { id: rule.id, source: rule.source, title: groupedCountProfiles[rule.profile].title };
-      return rule.reviewed ? { ...base, groupedCountRule: rule } : { ...base, reason: '规则包中的条款尚未审核。' };
+      return rule.reviewed ? { ...base, groupedCountRule: rule } : { ...base, pendingRuleVersion: rule.version, reason: '规则包中的条款尚未审核。' };
     }
     if (rule && 'kind' in rule && rule.kind === 'conditional-requirement') {
       validateConditionalRequirement(rule);
       const base = { id: rule.id, source: rule.source, title: '外窗窗台与防护' };
-      return rule.reviewed ? { ...base, conditionalRequirementRule: rule } : { ...base, reason: '规则包中的条款尚未审核。' };
+      return rule.reviewed ? { ...base, conditionalRequirementRule: rule } : { ...base, pendingRuleVersion: rule.version, reason: '规则包中的条款尚未审核。' };
     }
     if (rule && 'kind' in rule && rule.kind === 'dwelling-count-minimum') {
       validateDwellingMinimumRule(rule);
       const base = { id: rule.id, source: rule.source, title: '无障碍住房配建数量' };
-      return rule.reviewed ? { ...base, dwellingMinimumRule: rule } : { ...base, reason: '规则包中的条款尚未审核。' };
+      return rule.reviewed ? { ...base, dwellingMinimumRule: rule } : { ...base, pendingRuleVersion: rule.version, reason: '规则包中的条款尚未审核。' };
     }
     if (rule && 'kind' in rule && rule.kind === 'component-minimum') {
       validateComponentMinimum(rule);
       const base = { id: rule.id, source: rule.source, title: '楼梯梯段与平台净空' };
-      return rule.reviewed ? { ...base, componentMinimumRule: rule } : { ...base, reason: '规则包中的条款尚未审核。' };
+      return rule.reviewed ? { ...base, componentMinimumRule: rule } : { ...base, pendingRuleVersion: rule.version, reason: '规则包中的条款尚未审核。' };
     }
     if (rule && 'kind' in rule && rule.kind === 'space-projection-exclusion') {
       validateSpaceOverlapRule(rule);
       const base = { id: rule.id, source: rule.source, title: '跨层空间投影叠合' };
-      return rule.reviewed ? { ...base, overlapRule: rule } : { ...base, reason: '规则包中的条款尚未审核。' };
+      return rule.reviewed ? { ...base, overlapRule: rule } : { ...base, pendingRuleVersion: rule.version, reason: '规则包中的条款尚未审核。' };
     }
     if (rule && 'kind' in rule && rule.kind === 'door-clear-width-by-use') {
       validateDoorWidthRule(rule);
       const base = { id: rule.id, source: rule.source, title: '按用途核查门有效通行净宽' };
-      const libraryTool = tools.find(tool => tool.id === rule.registeredToolId && tool.status === 'active');
-      return rule.reviewed && libraryTool ? { ...base, doorWidthRule: rule, libraryTool }
-        : { ...base, reason: '规则或指定的门净宽工具尚未审核启用。' };
+      const libraryTool = tools.find(tool => tool.id === rule.registeredToolId && tool.status === 'active' &&
+        (!rule.semantics || tool.version === 1 && !!parseToolRecipe(tool.recipe) && toolId(tool.recipe) === tool.id));
+      if (!rule.reviewed) return { ...base, pendingRuleVersion: rule.version, reason: '规则包中的条款尚未审核。' };
+      return libraryTool ? { ...base, doorWidthRule: rule, libraryTool }
+        : missingRuleTool(base, rule.version, `规则指定的门净宽工具尚未审核启用（${rule.registeredToolId}）。`);
     }
     if (rule && 'kind' in rule && rule.kind === 'clear-height-with-local-exception') {
       validateClearHeightRule(rule);
       const base = { id: rule.id, source: rule.source, title: '房间完成面净高及局部例外' };
       return rule.reviewed ? { ...base, clearHeightRule: rule }
-        : { ...base, reason: '规则包中的条款尚未审核。' };
+        : { ...base, pendingRuleVersion: rule.version, reason: '规则包中的条款尚未审核。' };
     }
     validateRule(rule);
+    const sourceBoundSlab = hasSlabThicknessSource(rule);
+    if (sourceBoundSlab) validateSlabThicknessSource(rule);
     const { id, source, targetTable, concept, unit } = rule;
     const base = { id, source, title: concept === HEIGHT ? '建筑层高' : concept === ROOM_NET_AREA ? '模型记载房间净面积'
       : concept === STRUCTURAL_DESIGN_LIFE ? '结构设计工作年限' : concept };
-    if (!rule.reviewed) return { ...base, reason: '规则包中的条款尚未审核。' };
+    if (!rule.reviewed) return { ...base, pendingRuleVersion: rule.version, reason: '规则包中的条款尚未审核。' };
     if (rule.registeredToolId) {
-      const libraryTool = tools.find(tool => tool.status === 'active' && tool.id === rule.registeredToolId);
+      const libraryTool = tools.find(tool => tool.status === 'active' && tool.id === rule.registeredToolId &&
+        (!sourceBoundSlab || tool.version === 1 && !!parseToolRecipe(tool.recipe) && toolId(tool.recipe) === tool.id));
       if (libraryTool && libraryTool.recipe.concept === concept && TOOL_PROFILES[libraryTool.recipe.concept].table === targetTable && unit === 'm')
         return { ...base, rule, libraryTool };
-      return { ...base, reason: '规则指定的工具版本未启用或口径不匹配。' };
+      return missingRuleTool(base, rule.version, `规则指定的工具版本未启用或口径不匹配（${rule.registeredToolId}）。`);
     }
     if ((targetTable === 'level' && concept === HEIGHT && unit === 'm') ||
         (targetTable === 'space' && concept === ROOM_NET_AREA && unit === 'm2') ||
         (targetTable === 'project' && concept === STRUCTURAL_DESIGN_LIFE && unit === 'year'))
       return { ...base, rule };
-    return { ...base, reason: '网页尚未支持该对象、工程概念和单位的组合。' };
+    return missingRuleTool(base, rule.version, '网页尚未支持该对象、工程概念和单位的组合。');
   }));
 }
 

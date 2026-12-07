@@ -1,10 +1,11 @@
 import { Command } from 'commander';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { build, validateOnly } from './build/index.js';
 import { buildRegistry, getSpecDir } from './schema/registry.js';
 import { schemaIndexLines, schemaTableLines } from './schema/schema-text.js';
 import { discoverLayout, listFiles } from './utils/fs.js';
 import { readCsv } from './utils/csv.js';
+import type { RulePackageEntryV1 } from './engineering/rule-package.js';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -489,6 +490,34 @@ program.command('engineering-check <input>')
     }
   });
 
+program.command('engineering-slab-thickness-rule <source>')
+  .description('Compile a structural slab minimum thickness excerpt into a versioned rule package')
+  .option('--reviewer <name>', 'Record the reviewer of the source and applicability')
+  .option('-o, --output <file>', 'Write the rule package as JSON')
+  .action((source, options) => engineeringAction(async () => {
+    const { compileSlabThicknessRuleV1 } = await import('./engineering/slab-thickness-rule.js');
+    const rule = await compileSlabThicknessRuleV1(JSON.parse(readFileSync(source, 'utf8')), options.reviewer);
+    writeEngineeringJson({ rules: [rule] }, options.output, true);
+  }));
+
+program.command('engineering-slab-thickness <input>')
+  .description('Run the reviewed structural slab thickness plan from two elevations')
+  .option('--diagnose', 'Inspect object dependencies without running the thickness plan')
+  .option('-o, --output <file>', 'Write the execution and evidence report')
+  .action((file, options) => engineeringAction(async () => {
+    const { diagnoseSlabThickness, runSlabThicknessPlan } = await import('./engineering/slab-thickness-plan.js');
+    const input = JSON.parse(readFileSync(file, 'utf8'));
+    if (options.diagnose) {
+      const report = await diagnoseSlabThickness(input);
+      writeEngineeringJson(report, options.output, true);
+      if (report.blockers.length) process.exitCode = 1;
+      return;
+    }
+    const report = await runSlabThicknessPlan(input);
+    writeEngineeringJson(report, options.output, true);
+    if (report.status !== 'pass') process.exitCode = 1;
+  }));
+
 program.command('engineering-rule-set <rules> <evidence>')
   .description('Run reviewed scalar rules against an independently supplied target inventory')
   .option('--diagnose', 'Report per-object applicability and evidence requirements before evaluation')
@@ -497,7 +526,10 @@ program.command('engineering-rule-set <rules> <evidence>')
   .action(async (rules, evidence, opts) => {
     try {
       const { diagnoseScalarRuleSet, runScalarRuleSet } = await import('./engineering/rule-set.js');
+      const { hasSlabThicknessSource } = await import('./engineering/slab-thickness-rule.js');
       const ruleSet = JSON.parse(readFileSync(rules, 'utf8'));
+      if (Array.isArray(ruleSet?.rules) && ruleSet.rules.some(hasSlabThicknessSource))
+        throw new Error('楼板规则 v1 须通过 engineering-slab-thickness 执行顶底高程差计划。');
       const evidenceSet = JSON.parse(readFileSync(evidence, 'utf8'));
       let projectBinding;
       if (opts.project) {
@@ -506,8 +538,10 @@ program.command('engineering-rule-set <rules> <evidence>')
       }
       if (opts.diagnose) {
         const report = diagnoseScalarRuleSet(ruleSet, evidenceSet);
-        writeEngineeringJson({ ...report, projectBinding }, opts.output);
-        if (report.results.some(result => !['ready', 'not-applicable'].includes(result.state))) process.exitCode = 1;
+        const { buildFeasibilityWorklist, permitsPlan } = await import('./engineering/feasibility.js');
+        const worklist = buildFeasibilityWorklist(report, () => ({ files: [evidence] }));
+        writeEngineeringJson({ ...report, projectBinding, worklist }, opts.output);
+        if (report.results.some(result => !permitsPlan(result.state) && result.state !== 'not-applicable')) process.exitCode = 1;
       } else {
         const report = runScalarRuleSet(ruleSet, evidenceSet);
         writeEngineeringJson({ ...report, projectBinding }, opts.output);
@@ -543,6 +577,85 @@ program.command('engineering-catalog <project>')
     writeEngineeringJson(await inspectEngineeringProject(project, options.scope, options.table), options.output);
   }));
 
+const rules = program.command('engineering-rules').description('Compile and verify mixed-profile engineering rule packages');
+rules.command('compile <manifest>')
+  .option('-o, --output <file>', 'Write the frozen rule package as JSON')
+  .action((file, options) => engineeringAction(async () => {
+    const { compileRulePackageV1 } = await import('./engineering/rule-package.js');
+    const { named, onlyFields } = await import('./engineering/rule-source.js');
+    const manifest = JSON.parse(readFileSync(file, 'utf8'));
+    if (!Array.isArray(manifest?.entries) || !onlyFields(manifest, ['entries']) || !manifest.entries.length || manifest.entries.length > 500)
+      throw new Error('规则来源清单须包含 1 至 500 条 entries。');
+    const entries = (manifest.entries as unknown[]).map((value, index): RulePackageEntryV1 => {
+      const entry = value as { profile?: unknown; source?: unknown; sourceFile?: unknown; reviewer?: unknown } | null;
+      if (!entry || !named(entry.profile) || !onlyFields(entry, ['profile', 'sourceFile', 'source', 'reviewer']) ||
+          (entry.source === undefined ? !named(entry.sourceFile) : entry.sourceFile !== undefined) ||
+          (entry.reviewer !== undefined && !named(entry.reviewer)))
+        throw new Error(`来源清单第 ${index + 1} 项须指定规则类型以及 source 或 sourceFile。`);
+      try {
+        const source = typeof entry.sourceFile === 'string'
+          ? JSON.parse(readFileSync(resolve(dirname(file), entry.sourceFile), 'utf8')) : entry.source;
+        return { profile: entry.profile as RulePackageEntryV1['profile'], source: source as RulePackageEntryV1['source'], reviewer: entry.reviewer };
+      } catch (error) { throw new Error(`来源清单第 ${index + 1} 项：${error instanceof Error ? error.message : String(error)}`); }
+    });
+    writeEngineeringJson(await compileRulePackageV1(entries), options.output, true);
+  }));
+rules.command('verify <package>')
+  .action(file => engineeringAction(async () => {
+    const { verifyRulePackageV1 } = await import('./engineering/rule-package.js');
+    writeEngineeringJson(await verifyRulePackageV1(JSON.parse(readFileSync(file, 'utf8'))));
+  }));
+
+program.command('engineering-stretcher-elevator-rule <source>')
+  .description('Compile a per-unit stretcher elevator minimum into a versioned rule package')
+  .option('--reviewer <name>', 'Record the reviewer of the source and applicability')
+  .option('-o, --output <file>', 'Write the rule package as JSON')
+  .action((source, options) => engineeringAction(async () => {
+    const { compileStretcherElevatorRuleV1 } = await import('./engineering/grouped-count-rule.js');
+    const rule = await compileStretcherElevatorRuleV1(JSON.parse(readFileSync(source, 'utf8')), options.reviewer);
+    writeEngineeringJson({ rules: [rule] }, options.output, true);
+  }));
+
+program.command('engineering-stair-headroom-rule <source>')
+  .description('Compile stair flight and landing headroom minimums into a versioned rule package')
+  .option('--reviewer <name>', 'Record the reviewer of the source and applicability')
+  .option('-o, --output <file>', 'Write the rule package as JSON')
+  .action((source, options) => engineeringAction(async () => {
+    const { compileStairHeadroomRuleV1 } = await import('./engineering/stair-headroom-rule.js');
+    const rule = await compileStairHeadroomRuleV1(JSON.parse(readFileSync(source, 'utf8')), options.reviewer);
+    writeEngineeringJson({ rules: [rule] }, options.output, true);
+  }));
+
+program.command('engineering-door-width-rule <source>')
+  .description('Compile four effective door clear-width minimums into a versioned rule package')
+  .option('--reviewer <name>', 'Record the reviewer of the source and applicability')
+  .option('-o, --output <file>', 'Write the rule package as JSON')
+  .action((source, options) => engineeringAction(async () => {
+    const { compileDoorWidthRuleV1 } = await import('./engineering/door-width-rule.js');
+    const rule = await compileDoorWidthRuleV1(JSON.parse(readFileSync(source, 'utf8')), options.reviewer);
+    writeEngineeringJson({ rules: [rule] }, options.output, true);
+  }));
+
+program.command('engineering-clear-height-rule <source>')
+  .description('Compile a complete room clearance excerpt into a versioned rule package')
+  .option('--reviewer <name>', 'Record the reviewer of the source and applicability')
+  .option('-o, --output <file>', 'Write the rule package as JSON')
+  .action((source, options) => engineeringAction(async () => {
+    const { compileClearHeightRuleV1 } = await import('./engineering/clear-height.js');
+    const rule = await compileClearHeightRuleV1(JSON.parse(readFileSync(source, 'utf8')), options.reviewer);
+    writeEngineeringJson({ rules: [rule] }, options.output, true);
+  }));
+
+program.command('engineering-window-rule <source>')
+  .description('Compile a complete window protection excerpt into a versioned rule package')
+  .option('--reviewer <name>', 'Record the reviewer of the source and applicability')
+  .option('-o, --output <file>', 'Write the rule package as JSON')
+  .action((source, options) => engineeringAction(async () => {
+    const { compileWindowRuleV1 } = await import('./engineering/conditional-requirement.js');
+    const rule = await compileWindowRuleV1(JSON.parse(readFileSync(source, 'utf8')), options.reviewer);
+    writeEngineeringJson({ rules: [rule] }, options.output, true);
+  }));
+
 program.command('engineering-window-sill <project> <rule>')
   .description('Check a reviewed window sill and guard rule against BIMDown directory or ZIP evidence')
   .option('--diagnose', 'Report the reviewed evidence gates without issuing engineering conclusions')
@@ -556,7 +669,9 @@ program.command('engineering-window-sill <project> <rule>')
       if (slash < 1 || slash === target.length - 1) throw new Error('外窗参数请使用「楼层 ID/窗 ID」。');
       return { scope: target.slice(0, slash), table: 'window', id: target.slice(slash + 1) };
     });
-    const report = await runWindowProject(project, JSON.parse(readFileSync(rule, 'utf8')), options.diagnose,
+    const input = JSON.parse(readFileSync(rule, 'utf8'));
+    const reviewedRule = Array.isArray(input?.rules) && input.rules.length === 1 ? input.rules[0] : input;
+    const report = await runWindowProject(project, reviewedRule, options.diagnose,
       targets.length ? targets : undefined);
     writeEngineeringJson(report, options.output);
     if (report.mode === 'preflight'
@@ -612,6 +727,16 @@ study.command('compare <baseline> <candidate>')
   }));
 
 const update = program.command('engineering-update').description('Validate versioned data, tool and program update records');
+update.command('window-guard <study> <supplement>')
+  .description('Reverify one reviewed window guard record against a frozen study')
+  .option('-o, --output <file>', 'Write snapshots, paired results, ledger and rollback target')
+  .action((studyFile, supplementFile, options) => engineeringAction(async () => {
+    const { verifyWindowGuardUpdate } = await import('./engineering/window-guard-update.js');
+    const report = await verifyWindowGuardUpdate(JSON.parse(readFileSync(studyFile, 'utf8')),
+      JSON.parse(readFileSync(supplementFile, 'utf8')));
+    writeEngineeringJson(report, options.output, true);
+    if (!report.accepted) process.exitCode = 1;
+  }));
 update.command('append <event>')
   .option('--ledger <file>', 'Previous ledger version')
   .requiredOption('-o, --output <file>', 'Create a new ledger version')

@@ -36,6 +36,9 @@ export function CheckReplayPanel({ packet, unavailable, busy }: { packet?: Check
       <p>{(['pass', 'fail', 'not-applicable', 'indeterminate'] as const).map((status, index) =>
         `${['通过', '不通过', '不适用', '无法判断'][index]} ${result.report.results.filter(row => row.status === status).length}`).join(' · ')}
         {` · 待处理 ${result.report.pending.length} 条`}</p>
+      {result.validation.status !== 'validated' && <small>
+        {result.validation.gate} · {result.validation.code === 'replay-model-version-mismatch' ? '模型快照版本不同' : '报告摘要不同'}
+      </small>}
       <small>原结果指纹 {result.expectedDigest.slice(0, 12)} · 本次 {result.actualDigest.slice(0, 12)}</small>
       <button type="button" onClick={() => download(result, 'model-check-replay-result.json')}>下载快照复算结果</button>
     </>}

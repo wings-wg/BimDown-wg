@@ -1,3 +1,4 @@
+import { runModelCheckWithReplay, replayModelCheck } from './check-replay.js';
 import { describe, expect, it } from 'vitest';
 import { offlineModel, offlineRules } from './pal-offline-fixture.js';
 import { readCheckLevels, runModelCheck } from './check-model.js';
@@ -6,7 +7,8 @@ import { objectId, readScopedToolMeasurements, TOOL_EVIDENCE_PATH } from './tool
 import { INDOOR_OUTDOOR_ELEVATION_DIFFERENCE, TOOL_PROFILES, toolId, verifyToolRecipe, type ToolEntry, type ToolRecipe } from './core/tool-recipes.js';
 import { compareModelCheckReports } from './report-comparison.js';
 import { validatePalResponse, type PalClause } from './pal-plan.js';
-import { bindPalPlan } from './check-import.js';
+import { bindPalPlan, importJsonRules } from './check-import.js';
+import { compileSlabThicknessRuleV1 } from './core/slab-thickness-rule.js';
 
 const slab = 'slab.cast-in-place-solid-structural-thickness';
 const height = 'space.finished-minimum-clear-height';
@@ -32,6 +34,27 @@ async function fixture(item = slabItem, baseline = false) {
 }
 
 describe('registered scalar measurement review', () => {
+  it('binds a reviewed slab rule package to the registered difference tool, current scope and replay', async () => {
+    const source = { id: slabItem.id, applicability: '合成非悬挑现浇实心板', source: { edition: '合成-1', document: '合成规则',
+      locator: 'JG-03', text: '非悬挑现浇实心楼板的有效结构层厚度不应小于 100 mm。' } };
+    const rule = await compileSlabThicknessRuleV1(source, '审核人');
+    const candidate = await compileSlabThicknessRuleV1(source);
+    const packet = (value: typeof rule) => JSON.stringify({ rules: [value] });
+    expect(importJsonRules(packet(candidate), [differenceItem.libraryTool])[0].rule).toBeUndefined();
+    expect(importJsonRules(packet(rule), [slabItem.libraryTool!])[0].rule).toBeUndefined();
+    const [item] = importJsonRules(packet(rule), [differenceItem.libraryTool]);
+    const f = await fixture(item);
+    expect((await f.run()).feasibility.results[0]).toMatchObject({ state: 'stale-version' });
+    const [upper, lower] = differenceRecipe.inputs;
+    await f.save(slabKey, { ...draft(), group: '剖面 A/基准 A', measurements: {
+      [upper]: { value: '-100', unit: 'mm', source: '顶面' }, [lower]: { value: '-0.2', unit: 'm', source: '底面' },
+    } });
+    const captured = await runModelCheckWithReplay(f.ds, [item], new Map(), (await readCheckLevels(f.ds)).raw);
+    expect(captured.report.results[0]).toMatchObject({ status: 'pass', evidence: { normalizedValue: 0.1 } });
+    expect(captured.report.slabExecutions?.[0].execution.plan.rule.version).toBe(rule.version);
+    expect(await replayModelCheck(captured.replay)).toMatchObject({ status: 'match' });
+    await expect(f.run([{ ...item, rule: { ...rule, source: { ...rule.source, locator: '改动位置' } } }])).rejects.toThrow('冻结版本');
+  });
   it('compiles a scoped grade difference with the original minimum and executes reviewed negative and zero results', async () => {
     const clause: PalClause = { id: 'ZT-06', target: '首层室内地面', attribute: '相对标高 Elevation',
       condition: '首层室内地面 低于 室外设计地面 +0.15m 判FAIL',
@@ -102,6 +125,19 @@ describe('registered scalar measurement review', () => {
     await expect(f.save(slabKey, { ...next, measurements: { ...next.measurements, [lower]: { ...next.measurements[lower], value: '1' } } })).rejects.toThrow('正的有限长度');
     const query = await readScopedToolMeasurements(f.ds, differenceItem.libraryTool!, [{ scope: 'lv-1', table: 'structure_slab', id: 's-1' }]);
     expect(query[0].result).toMatchObject({ value: 0.1 });
+    const { raw } = await readCheckLevels(f.ds);
+    const captured = await runModelCheckWithReplay(f.ds, [differenceItem], new Map(), raw);
+    expect(captured.replay?.expected.reportSchema).toBe('slab-plan-v1');
+    expect(captured.report.slabExecutions).toMatchObject([{ object: { scope: 'lv-1', id: 's-1' },
+      execution: { intermediate: [{ value: { value: 0.1, unit: 'm' } }], records: [{ value: { status: 'pass' } }] } }]);
+    expect((await replayModelCheck(captured.replay)).status).toBe('match');
+    const content = JSON.parse(f.files.get(TOOL_EVIDENCE_PATH)!);
+    const top = content.measurements.find((row: { concept: string }) => row.concept === upper);
+    top.value = -1;
+    f.files.set(TOOL_EVIDENCE_PATH, JSON.stringify(content));
+    const invalid = await runModelCheckWithReplay(f.ds, [differenceItem], new Map(), raw);
+    expect(invalid.report.results.find(row => row.object?.scope === 'lv-1' && row.object.id === 's-1')?.status).toBe('indeterminate');
+    expect(invalid.report.slabExecutions?.[0].execution.records).toEqual([]);
   });
 
   it('binds reusable height to a boundary and withholds JT-02 when the same stamped measurement becomes stale', async () => {

@@ -1,5 +1,5 @@
 import type { DataSource } from 'bimdown-editor';
-import { DOOR_WIDTH, doorUses, doorReviewFingerprint, validateDoorWidthRule, type DoorUse, type DoorWidthRule } from './door-width.js';
+import { DOOR_WIDTH, doorUses, doorReviewFingerprint, validateDoorWidthRuleVersion, type DoorUse, type DoorWidthRule } from './door-width.js';
 import type { ModelLevel } from './storey-height.js';
 import { objectId, parseEvidence, readEngineeringEvidenceText, TOOL_EVIDENCE_PATH, type ScopedObjectRow } from './tool-evidence.js';
 
@@ -54,7 +54,6 @@ export function getDoorWidthReview(evidence: ReviewEvidence, door: ScopedObjectR
 }
 
 function storeDoorWidthReview(evidence: ReviewEvidence, door: ScopedObjectRow, rule: DoorWidthRule, digest: string, draft: DoorWidthReview) {
-  validateDoorWidthRule(rule);
   if (door.object.table !== 'door') throw new Error('请选择有效的门对象。');
   getDoorWidthReview(evidence, door, rule, digest);
   if (!['applies', 'does-not-apply'].includes(draft.decision) || !draft.applicabilitySource.trim())
@@ -91,6 +90,8 @@ function storeDoorWidthReview(evidence: ReviewEvidence, door: ScopedObjectRow, r
 
 export async function saveDoorWidthReview(ds: ProjectFiles, door: ScopedObjectRow, level: ModelLevel, rule: DoorWidthRule,
   evidence: ReviewEvidence, modelFiles: ReadonlyMap<string, string | null>, draft: DoorWidthReview) {
+  await validateDoorWidthRuleVersion(rule);
+  if (rule.semantics && !rule.reviewed) throw new Error('门净宽规则须先审核。');
   const write = async () => {
     if (door.object.scope !== level.id) throw new Error('门与复核楼层不匹配。');
     const [raw, files] = await Promise.all([readEngineeringEvidenceText(ds),

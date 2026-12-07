@@ -9,7 +9,13 @@ export type EvidenceGraph<Node extends DependencyNode = DependencyNode> = {
 /** Check references and cycles without assuming nodes arrive in dependency order. */
 export function validateEvidenceGraph(graph: EvidenceGraph): void {
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
-  if (nodes.size !== graph.nodes.length) throw new Error('证据依赖图包含重复节点。');
+  if (nodes.size !== graph.nodes.length) {
+    const seen = new Set<string>();
+    for (const { id } of graph.nodes) {
+      if (seen.has(id)) throw new Error(`证据依赖图包含重复节点：${id}。`);
+      seen.add(id);
+    }
+  }
   const remaining = new Map<string, number>();
   const downstream = new Map<string, string[]>();
   const ready: string[] = [];

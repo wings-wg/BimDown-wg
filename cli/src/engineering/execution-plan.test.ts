@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateExecutionPlan, type Plan, type ToolContract } from './execution-plan.js';
+import { validateBoundPlan, validateExecutionPlan, type Plan, type ToolContract } from './execution-plan.js';
 import { objectId } from './model-catalog.js';
 
 const rule = { id: 'JT-11', version: 'reviewed-1', digest: 'reviewed-rule-digest', reviewed: true };
@@ -33,4 +33,27 @@ describe('shared execution plan', () => {
     expect(validateExecutionPlan({ ...plan, nodes: [node, node] }, context)).toMatchObject({ gate: 'C3-06', code: 'duplicate-node' });
     expect(validateExecutionPlan({ ...plan, nodes: [] }, context)).toMatchObject({ gate: 'C3-06', code: 'missing-plan-node' });
   });
+});
+
+it('validates a two-tool plan and rejects cross-object outputs, wrong ports and cycles', () => {
+  const comparison: ToolContract = { id: 'comparison@1', targetTable: 'window',
+    inputs: { height: { kind: 'evidence' } }, output: 'height-m' };
+  const protection: ToolContract = { ...contract, inputs: { height: { kind: 'height-m' } } };
+  const upstream = { id: 'compare', object, tool: comparison.id, inputs: { height: 'height-f1' }, output: comparison.output };
+  const downstream = { ...node, inputs: { height: upstream.id } };
+  const contracts = new Map([comparison, protection].map(value => [value.id, value]));
+  const verify = (nodes: Plan['nodes'], admitted = nodes) => validateBoundPlan({ ...plan, nodes }, {
+    ...context, contracts, bindings: new Map(admitted.map(value => [value.id, value])),
+  });
+  expect(verify([downstream, upstream])).toEqual({ status: 'validated' });
+  expect(verify([downstream, { ...upstream, object: { ...object, scope: 'lv-2' } }]))
+    .toMatchObject({ gate: 'C3-05', code: 'cross-object-output' });
+  expect(verify([{ ...downstream, inputs: { height: 'height-f1' } }, upstream]))
+    .toMatchObject({ gate: 'C3-04' });
+  expect(verify([upstream, downstream], [upstream])).toMatchObject({ gate: 'C3-05' });
+  const relay = { ...protection, output: 'height-m' };
+  const self = { ...downstream, output: relay.output, inputs: { height: downstream.id } };
+  expect(validateBoundPlan({ ...plan, nodes: [self] }, { ...context,
+    contracts: new Map([[relay.id, relay]]), bindings: new Map([[self.id, self]]) }))
+    .toMatchObject({ gate: 'C3-06', code: 'invalid-plan-dependencies' });
 });

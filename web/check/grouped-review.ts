@@ -1,5 +1,5 @@
-import { inspectGroupedInventory } from './grouped-count.js';
-import { groupedCountProfiles, validateGroupedCountRule, type GroupedCountProfile, type GroupedCountRule } from './grouped-count-rule.js';
+import { groupedRuleBinding, inspectGroupedInventory, matchesGroupedRuleBinding } from './grouped-count.js';
+import { groupedCountProfiles, validateGroupedCountRule, validateGroupedCountRuleVersion, type GroupedCountProfile, type GroupedCountRule } from './grouped-count-rule.js';
 import { objectId, type parseEvidence } from './tool-evidence.js';
 import { writeProjectReviewEvidence, type ProjectReviewEvidence, type ProjectReviewFiles } from './project-review-evidence.js';
 export { readProjectReviewEvidence as readGroupedReviewEvidence } from './project-review-evidence.js';
@@ -89,7 +89,8 @@ export function getGroupedReview(evidence: ProjectReviewEvidence, rule: GroupedC
       return { ...group, scope: group.scope, id: group.id, complete: group.complete, expectedCount: String(group.expectedCount), countSource: group.countSource, members };
     });
   } else if (rule.profile === 'ev-ready-fixed-parking') groups = [blankReviewGroup(rule.profile, evidence.projectId)];
-  return { saved: !!decision, draft: { ...blankGroupedReview, decision: decision?.decision ?? '', applicabilitySource: decision?.source ?? '',
+  const saved = !!decision && (!rule.semantics || decision.decision === 'does-not-apply' || matchesGroupedRuleBinding(raw?.ruleBinding, rule));
+  return { saved, draft: { ...blankGroupedReview, decision: decision?.decision ?? '', applicabilitySource: decision?.source ?? '',
     complete: raw?.complete === true, expectedGroupCount: raw ? String(raw.expectedGroupCount) : '',
     scopeSource: (raw?.scopeSource as string | undefined) ?? '', groupCountSource: (raw?.groupCountSource as string | undefined) ?? '', groups } };
 }
@@ -105,6 +106,7 @@ function storeGroupedReview(evidence: ProjectReviewEvidence, rule: GroupedCountR
     if (!draft.expectedGroupCount.trim() || draft.groups.some(group => !group.expectedCount.trim()))
       throw new Error('请独立填写分组总数及每组成员总数；确认没有成员时显式填写 0。');
     const inventory = { projectId: evidence.projectId, complete: draft.complete, expectedGroupCount: Number(draft.expectedGroupCount),
+      ...(rule.semantics && { ruleBinding: groupedRuleBinding(rule) }),
       scopeSource: draft.scopeSource.trim(), groupCountSource: draft.groupCountSource.trim(), groups: draft.groups.map(group => ({
         ...group, scope: group.scope.trim(), id: group.id.trim(), expectedCount: Number(group.expectedCount), countSource: group.countSource.trim(),
         members: group.members.map(row => ({ ...row, scope: row.scope.trim(), id: row.id.trim(), source: row.source.trim() })),
@@ -127,5 +129,7 @@ function storeGroupedReview(evidence: ProjectReviewEvidence, rule: GroupedCountR
   return JSON.stringify(value, null, 2) + '\n';
 }
 export async function saveGroupedReview(ds: ProjectReviewFiles, evidence: ProjectReviewEvidence, rule: GroupedCountRule, draft: GroupedReview) {
+  await validateGroupedCountRuleVersion(rule);
+  if (rule.semantics && !rule.reviewed) throw new Error('担架电梯规则须先审核。');
   return writeProjectReviewEvidence(ds, evidence, () => storeGroupedReview(evidence, rule, draft));
 }

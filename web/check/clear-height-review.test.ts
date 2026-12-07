@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { CheckItem } from './check-import.js';
+import { importJsonRules, type CheckItem } from './check-import.js';
 import { readCheckLevels, readCheckRooms, runModelCheck } from './check-model.js';
+import { replayModelCheck, runModelCheckWithReplay } from './check-replay.js';
 import { blankClearHeightDraft, clearHeightReviewDraft, clearHeightReviewKey, clearHeightRoomFingerprint,
   readClearHeightReviews, saveClearHeightReview } from './clear-height-review.js';
-import type { ClearHeightRule } from './core/clear-height.js';
+import { compileClearHeightRuleV1, type ClearHeightRule } from './core/clear-height.js';
 import { TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 
 const rule: ClearHeightRule = { id: 'JT-02', version: 'fixture-v1', kind: 'clear-height-with-local-exception', reviewed: true,
@@ -46,6 +47,39 @@ async function fixture() {
 }
 
 describe('project room clear-height review', () => {
+  it('imports a source-bound ruleset and requires a review bound to the exact rule version and usage boundary', async () => {
+    const { ds, load, save, run } = await fixture();
+    const source = { ...rule.source, edition: 'synthetic-v1', text: '普通卧室和起居室的完成面净高不应低于2.60m。局部净高不应低于2.20m，净高低于2.60m的面积不应超过该房间使用面积的1/3。坡屋顶房间另行核查。' };
+    const input = { id: rule.id, source, applicability: rule.applicability };
+    const packet = (value: ClearHeightRule) => JSON.stringify({ rules: [value] });
+    const candidate = await compileClearHeightRuleV1(input);
+    expect(importJsonRules(packet(candidate))[0].clearHeightRule).toBeUndefined();
+    const adopted = await compileClearHeightRuleV1(input, '合成审核');
+    const items = importJsonRules(packet(adopted));
+    const { raw, levels } = await readCheckLevels(ds);
+    const inventory = await readCheckRooms(ds, levels);
+    const temporary = { snapshot: inventory.snapshot, entries: new Map([[JSON.stringify(['lv-1', 'r-1']), {
+      applicability: 'applies' as const, minimumHeight: '2.2', usableArea: '12', lowAreas: { '2.6': '4' }, source: '临时输入',
+    }]]) };
+    expect((await runModelCheck(ds, items, new Map(), raw, temporary)).results[0].status).toBe('indeterminate');
+    await save();
+    expect((await run([adopted])).results[0]).toMatchObject({ status: 'indeterminate', reason: expect.stringContaining('旧规则版本') });
+    const { digest, snapshot } = await load();
+    await saveClearHeightReview(ds, object, adopted, digest, draft, snapshot);
+    const upper = await load('lv-2');
+    await saveClearHeightReview(ds, { ...object, scope: 'lv-2' }, adopted, upper.digest,
+      { ...blankClearHeightDraft, decision: 'sloped', applicabilitySource: '合成坡屋顶剖面' }, upper.snapshot);
+    const captured = await runModelCheckWithReplay(ds, items, new Map(), raw);
+    expect(captured.report.results[0]).toMatchObject({ status: 'pass', clearHeightEvidence: { binding: { boundaryRef: draft.boundaryRef } } });
+    expect(captured.report.results[1]).toMatchObject({ status: 'not-applicable', reason: expect.stringContaining('另行核查') });
+    expect(captured.report.clauseTrace[0]).toMatchObject({ rule: adopted, execution: { ruleVersion: adopted.version } });
+    expect(await replayModelCheck(captured.replay)).toMatchObject({ status: 'match' });
+    const changed = await compileClearHeightRuleV1({ ...input, source: { ...source, edition: 'synthetic-v2' } }, '合成审核');
+    const changedReport = await run([changed]);
+    expect(changedReport.results[0]).toMatchObject({ status: 'indeterminate', reason: expect.stringContaining('旧规则版本') });
+    expect(changedReport.feasibility.results[0]).toMatchObject({ state: 'stale-version', blockers: [{ action: 'refresh-binding' }] });
+    await expect(run([{ ...adopted, applicability: 'tampered' }])).rejects.toThrow('冻结版本');
+  });
   it('saves and reloads scoped evidence for execution with its boundary, source and rule-specific fingerprint', async () => {
     const { ds, sidecar, load, save, run, writes } = await fixture();
     const before = await run([rule, next]);

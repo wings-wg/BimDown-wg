@@ -1,0 +1,10 @@
+{
+  "id": "GG-02",
+  "source": {
+    "document": "担架电梯分组计数合成算例",
+    "edition": "synthetic-1",
+    "locator": "GG-02 合成下限",
+    "text": "每个设电梯的住宅单元至少 1 台可容纳担架的电梯。"
+  },
+  "applicability": "合成项目中已复核的全部设电梯住宅单元"
+}

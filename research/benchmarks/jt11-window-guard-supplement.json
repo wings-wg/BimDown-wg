@@ -1,0 +1,18 @@
+{
+  "id": "jt11-synthetic-guard-01",
+  "actor": "合成数据复核",
+  "time": "2026-12-07T00:00:00Z",
+  "stage": "reviewed",
+  "object": { "scope": "lv-1", "table": "window", "id": "w-2" },
+  "guard": {
+    "location": "窗台 A",
+    "provided": false,
+    "confirmed": true,
+    "source": "合成补证剖面确认同部位未设防护"
+  },
+  "reference": {
+    "outcome": "fail",
+    "heightM": 0.899,
+    "source": "合成参考判定：899 mm 低于 900 mm 且同部位未设防护"
+  }
+}

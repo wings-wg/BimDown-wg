@@ -1,9 +1,10 @@
 import type { DataSource } from 'bimdown-editor';
-import { checkClearHeight, type ClearHeightRule } from './core/clear-height.js';
+import { checkClearHeight, validateClearHeightRuleVersion, type ClearHeightRule } from './core/clear-height.js';
 import { textPresent } from './core/tool-recipes.js';
 import { fingerprint } from './check-run-fingerprint.js';
 import { objectId, parseEvidence, readEngineeringEvidenceText, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import type { ModelLevel } from './storey-height.js';
+import { readCheckLevels, readCheckRoomFloor } from './check-room-model.js';
 
 type RoomRef = { scope: string; table: 'space'; id: string };
 type ReviewedRule = Pick<ClearHeightRule, 'id' | 'version' | 'applicability' | 'nominalHeight'>;
@@ -110,9 +111,52 @@ export async function readClearHeightReviews(ds: Pick<DataSource, 'fetchText' | 
   return { raw, ...indexed };
 }
 
+/** Read saved reviews through the same scoped fingerprint and evidence gate used by model checking. */
+export async function readScopedClearHeightReviews(ds: Pick<DataSource, 'fetchText' | 'listFiles'>,
+  objects: readonly RoomRef[], ruleId?: string) {
+  const levelData = await readCheckLevels(ds);
+  const modelRevision: unknown = levelData.raw[0] && JSON.parse(levelData.raw[0])?.engineering_revision;
+  if (typeof modelRevision !== 'string' || !modelRevision.trim()) throw new Error('项目缺少工程版本标识。');
+  const index = await readClearHeightReviews(ds, modelRevision);
+  const buckets = new Map(objects.map(object => [objectId(object), { total: 0, rows: [] as [string, SavedClearHeightReview][] }]));
+  for (const [key, review] of index.entries) {
+    if (ruleId !== undefined && review.ruleId !== ruleId) continue;
+    const bucket = buckets.get(objectId(review.object));
+    if (!bucket) continue;
+    bucket.total++;
+    if (bucket.rows.length < 4) bucket.rows.push([key, review]);
+  }
+  const levels = new Map(levelData.levels.map(level => [level.id, level]));
+  const floors = new Map<string, ReturnType<typeof readCheckRoomFloor>>();
+  const rooms = await Promise.all(objects.map(async object => {
+    const { total, rows } = buckets.get(objectId(object))!;
+    const level = levels.get(object.scope);
+    if (!total) return { diagnostic: '当前项目未保存该房间的净高复核。' } as const;
+    if (!level) return { diagnostic: '当前楼层表无法定位该房间的楼层。' } as const;
+    try {
+      const readFingerprint = async () => {
+        if (!floors.has(level.id)) floors.set(level.id, readCheckRoomFloor(ds, level));
+        const room = (await floors.get(level.id))?.byId.get(object.id);
+        return room && clearHeightRoomFingerprint(level, levelData.unit, room);
+      };
+      let digest: ReturnType<typeof readFingerprint> | undefined;
+      const records = await Promise.all(rows.map(async ([key, review]) => ({
+        ruleId: review.ruleId, ruleVersion: review.ruleVersion, belowHeightMetres: review.belowHeightMetres,
+        resolution: await resolveClearHeightReview(index, key, () => digest ??= readFingerprint()),
+      })));
+      return { records, total };
+    } catch (error) {
+      return { diagnostic: error instanceof Error ? error.message : '无法核对当前房间。' };
+    }
+  }));
+  return { modelRevision, rooms };
+}
+
 export async function saveClearHeightReview(ds: Pick<DataSource, 'fetchText' | 'listFiles' | 'saveFile'>,
   object: RoomRef, rule: ClearHeightRule, roomFingerprint: string, draft: ClearHeightDraft,
   snapshot: { modelRevision: string; evidence: string | null; modelFiles: ReadonlyMap<string, string | null> }) {
+  await validateClearHeightRuleVersion(rule);
+  if (rule.semantics && !rule.reviewed) throw new Error('净高规则须先审核。');
   const review = makeReview(object, rule, roomFingerprint, draft);
   const write = async () => {
     const [current, modelFiles] = await Promise.all([readClearHeightReviews(ds, snapshot.modelRevision),

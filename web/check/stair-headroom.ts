@@ -91,11 +91,16 @@ export function checkStairHeadroom(rule: ComponentMinimumRule,
     try { return { value: readStairHeadroomCoverage(evidence?.stairHeadroomCoverage) }; }
     catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   })();
+  const previous = new Set<string>();
+  if (rule.semantics) for (const decision of evidence?.applicability.values() ?? []) {
+    if (decision.ruleId === rule.id && decision.ruleVersion !== rule.version) previous.add(objectId(decision.object));
+  }
   const results = [...inventory.objects].map(([key, { object, name, host, repeatedTo, reviewFingerprint }]) => {
     const branch = stairHeadroomTables[object.table];
     const { concept } = stairHeadroomBranches[branch];
     const threshold = rule.thresholds[branch];
-    const row = { ...base, object, name, componentMinimum: { branch, threshold } };
+    const row = { ...base, object, name, componentMinimum: { branch, threshold,
+      ...(rule.semantics && { thresholdQuote: rule.semantics.quotes[branch] }) } };
     const pending = (reason: string, blocker: Blocker) => ({ ...row, status: 'indeterminate' as const, reason, blocker });
     if (inventory.duplicates.has(key)) return pending('同一楼层构件表中的楼梯构件编号重复。', 'input-conflict');
     const parentKey = objectId({ scope: object.scope, table: 'stair', id: host });
@@ -113,6 +118,8 @@ export function checkStairHeadroom(rule: ComponentMinimumRule,
     const decision = evidence?.applicability.get(applicabilityKey);
     if (object.table === 'stair' && hostFacts?.stairRole === 'container' && decision?.decision !== 'does-not-apply')
       return pending('此记录为楼梯宿主，请在对应的实体梯段和平台上复核净空。', 'confirm-stair-component');
+    if (!decision && previous.has(key))
+      return pending('楼梯部位适用性复核属于旧规则版本，请按本版重新确认。', 'stale-stair-rule');
     if (!rule.reviewed || !decision)
       return pending('请确认楼梯构件的实际部位及本条规则适用性。', 'confirm-applicability');
     const stale = (stamp: unknown) => stamp !== undefined && stamp !== reviewFingerprint;

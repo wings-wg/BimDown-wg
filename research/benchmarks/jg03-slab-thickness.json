@@ -1,0 +1,24 @@
+{
+  "rule": {
+    "id": "JG-03",
+    "version": "synthetic-1",
+    "reviewed": true,
+    "source": { "document": "合成结构层高程算例", "locator": "算例 1", "text": "合成限值为 100 mm，供软件回归。" },
+    "applicability": "经复核的合成非悬挑现浇实心楼板",
+    "concept": "slab.cast-in-place-solid-structural-thickness",
+    "unit": "m",
+    "operator": ">=",
+    "threshold": 0.1
+  },
+  "modelVersion": "synthetic-slab-1",
+  "object": { "scope": "lv-1", "table": "structure_slab", "id": "s-1" },
+  "applicability": {
+    "ruleId": "JG-03",
+    "ruleVersion": "synthetic-1",
+    "applicability": "经复核的合成非悬挑现浇实心楼板",
+    "confirmed": true,
+    "source": "合成结构剖面 S-01"
+  },
+  "upper": { "value": -100, "unit": "mm", "measurementGroup": "S-01/A", "confirmed": true, "source": "合成结构层顶面" },
+  "lower": { "value": -0.2, "unit": "m", "measurementGroup": "S-01/A", "confirmed": true, "source": "合成结构层底面" }
+}

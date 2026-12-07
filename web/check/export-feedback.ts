@@ -2,7 +2,7 @@ import type { CheckItem } from './check-import.js';
 import { HEIGHT, ROOM_NET_AREA } from './pal-plan.js';
 import { toolDataContract } from './tool-evidence.js';
 import { blockerLabels, type Blocker } from './pal-readiness.js';
-import { permitsPlan, type FeasibilityReport } from './core/feasibility.js';
+import { buildFeasibilityWorklist, permitsPlan, type FeasibilityReport } from './core/feasibility.js';
 import { groupedCountProfiles } from './grouped-count-rule.js';
 import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
 
@@ -14,6 +14,11 @@ export interface ExportFeedback {
   fields: string[];
   advice: string;
   scope?: { ruleId: string; ruleVersion: string; applicability: string };
+}
+
+export function buildModelCheckWorklist(report: FeasibilityReport, feedback: readonly ExportFeedback[]) {
+  const hints = new Map(feedback.map(item => [item.ruleId, item]));
+  return buildFeasibilityWorklist(report, ({ ruleId }) => hints.get(ruleId));
 }
 
 /** Use engineering evidence contracts; don't infer export instructions from provider prose. */
@@ -57,9 +62,12 @@ export function buildExportFeedback(items: CheckItem[], report: FeasibilityRepor
     if (item.clearHeightRule) return [{ ...base, files: ['<楼层>/space.csv', '<楼层>/space.geojson',
       'engineering_evidence.json', 'project_metadata.json'],
       fields: ['房间用途与作用域', '使用面积 (m²)', '最低完成面净高 (m)',
-        `低于 ${item.clearHeightRule.nominalHeight} m 的面积 (m²)`, 'measurements.boundaryRef', 'clearHeightAreas.boundaryRef',
+        `低于 ${item.clearHeightRule.nominalHeight} m 的面积 (m²)`,
+        ...(item.clearHeightRule.semantics ? ['roomClearHeightReviews.ruleVersion', 'roomClearHeightReviews.measurement.boundaryRef']
+          : ['measurements.boundaryRef', 'clearHeightAreas.boundaryRef']),
         '净高分析来源', '逐对象适用性'],
-      advice: '最低完成面净高和面积分析须引用同一已复核使用面积边界。梁下、吊顶或包封限制留来源。也可在网页保存同一边界下的逐房间净高复核。',
+      advice: item.clearHeightRule.semantics ? '按当前规则版本在网页保存逐房间复核，确认适用性及共同使用面积边界。梁下、吊顶或包封限制留来源。'
+        : '最低完成面净高和面积分析须引用同一已复核使用面积边界。梁下、吊顶或包封限制留来源。也可在网页保存同一边界下的逐房间净高复核。',
       scope: { ruleId: item.clearHeightRule.id, ruleVersion: item.clearHeightRule.version, applicability: item.clearHeightRule.applicability } }];
     if (item.overlapRule) return [{ ...base, files: ['global/level.csv', '<楼层>/space.csv', '<楼层>/space.geojson',
       'project_metadata.json', 'engineering_evidence.json'],
@@ -83,7 +91,7 @@ export function buildExportFeedback(items: CheckItem[], report: FeasibilityRepor
       const profile = groupedCountProfiles[rule.profile];
       return [{ ...base, files: ['project_metadata.json', 'engineering_evidence.json'],
         fields: ['project_number', `countInventories.${rule.profile}`, 'expectedGroupCount', 'groups.expectedCount',
-          ...profile.checks.map(check => `members.checks.${check}`), 'applicability'],
+          ...profile.checks.map(check => `members.checks.${check}`), 'applicability', ...(rule.semantics ? ['ruleBinding'] : [])],
         advice: `确认整项目的${profile.group}范围及独立核定总数，逐组补齐${profile.member}清单和工程条件的复核来源。`,
         scope: { ruleId: rule.id, ruleVersion: rule.version, applicability: rule.applicability } }];
     }

@@ -1,6 +1,7 @@
 import { diagnose, executeRule, type Diagnostic, type EngineeringDatum, type EngineeringRule } from './index.js';
 import { diagnoseAreaAllocation, executeAreaAllocation, type AreaAllocationCase } from './allocation.js';
 import { diagnoseSpaceOverlap, executeSpaceOverlap, type SpaceOverlapCase } from './overlap.js';
+import { hasSlabThicknessSource } from './slab-thickness-rule.js';
 
 export type EngineeringCase = AreaAllocationCase | SpaceOverlapCase | {
   tool?: undefined;
@@ -37,6 +38,7 @@ function bindTool(item: EngineeringCase): BoundTool {
         execute: () => executeSpaceOverlap(item),
       };
     case undefined:
+      if (hasSlabThicknessSource(item.rule)) throw new Error('楼板规则 v1 须通过 engineering-slab-thickness 执行顶底高程差计划。');
       return {
         contract: { id: 'scalar-threshold', version: 1, requires: ['rule', 'datum'] },
         diagnose: () => diagnose(item.rule, item.datum),

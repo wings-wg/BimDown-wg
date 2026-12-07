@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { importJsonRules } from './check-import.js';
+import { compileStairHeadroomRuleV1 } from './component-minimum.js';
 import { readCheckLevels, runModelCheck } from './check-model.js';
+import { replayModelCheck, runModelCheckWithReplay } from './check-replay.js';
 import { readStairHeadroomInventory } from './stair-headroom.js';
 import { blankStairHeadroomReview, getStairHeadroomReview, readStairHeadroomReviewEvidence, saveStairHeadroomReview,
   type StairHeadroomReview } from './stair-headroom-review.js';
@@ -51,6 +53,39 @@ async function fixture() {
 }
 
 describe('project stair headroom review', () => {
+  it('runs a source-bound rule by component and replays quotes, evidence and current scope', async () => {
+    const f = await fixture();
+    const source = { id: rule.id, applicability: rule.applicability, source: { ...rule.source, edition: '合成-1',
+      text: '楼梯梯段净高不应低于 2200 mm；楼梯平台净高不得低于 2.00 m。' } };
+    const candidate = await compileStairHeadroomRuleV1(source);
+    const approved = await compileStairHeadroomRuleV1(source, '合成审核');
+    const itemsFor = (value: typeof approved) => importJsonRules(JSON.stringify({ rules: [value] }));
+    expect(itemsFor(candidate)[0].componentMinimumRule).toBeUndefined();
+    const items = itemsFor(approved);
+    const run = () => runModelCheck(f.ds, items, new Map(), f.levelData.raw);
+    const row = (report: Awaited<ReturnType<typeof run>>, key: string) => report.results.find(result => result.object && objectId(result.object) === key);
+    const save = async (key: string, value: StairHeadroomReview) =>
+      saveStairHeadroomReview(f.ds, f.inventory, key, approved, await f.read(), f.modelFiles, value);
+    await f.save();
+    expect((await run()).feasibility.results.find(entry => entry.object && objectId(entry.object) === flightKey))
+      .toMatchObject({ state: 'stale-version', blockers: [{ action: 'refresh-binding' }] });
+    await save(flightKey, draft);
+    await save(landingKey, { ...draft, height: '2', unit: 'm' });
+    const captured = await runModelCheckWithReplay(f.ds, items, new Map(), f.levelData.raw);
+    expect(row(captured.report, flightKey)).toMatchObject({ status: 'pass', componentMinimum: { threshold: 2.2, thresholdQuote: '2200mm' } });
+    expect(row(captured.report, landingKey)).toMatchObject({ status: 'pass', componentMinimum: { threshold: 2, thresholdQuote: '2.00m' } });
+    expect(row(captured.report, objectId(ref('stair_run', 'lv-2')))).toMatchObject({ status: 'indeterminate' });
+    expect(await replayModelCheck(captured.replay)).toMatchObject({ status: 'match' });
+    await save(flightKey, { ...draft, height: '2199' });
+    await save(landingKey, { ...draft, height: '1999' });
+    const below = await run();
+    expect(row(below, flightKey)).toMatchObject({ status: 'fail' });
+    expect(row(below, landingKey)).toMatchObject({ status: 'fail' });
+    await save(flightKey, { ...draft, coversServices: false });
+    expect(row(await run(), flightKey)).toMatchObject({ status: 'indeterminate', diagnosis: { blockers: ['confirm-stair-obstructions'] } });
+    const tampered = { ...items[0], componentMinimumRule: { ...approved, source: { ...approved.source, locator: '改动位置' } } };
+    await expect(runModelCheck(f.ds, [tampered], new Map(), f.levelData.raw)).rejects.toThrow('冻结版本');
+  });
   it('saves and restores branch-specific evidence, preserves other data and scopes IDs by table and level', async () => {
     const f = await fixture();
     f.files.set(TOOL_EVIDENCE_PATH, JSON.stringify({ version: 1, modelRevision: 'synthetic-stair-1', measurements: [], applicability: [],

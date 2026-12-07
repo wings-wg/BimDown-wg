@@ -5,8 +5,7 @@ import { MAX_EVIDENCE_ITEMS, type ModelEvidence } from './model-qa-types.js';
 import type { QueryScope } from './pal-intent.js';
 import { parseToolRecipe, TOOL_PROFILES, toolId, type ToolEntry } from '../check/core/tool-recipes.js';
 import { readScopedToolMeasurements, toolDataContract, TOOL_EVIDENCE_PATH } from '../check/tool-evidence.js';
-import { readCheckLevels, readCheckRoomFloor } from '../check/check-room-model.js';
-import { clearHeightRoomFingerprint, readClearHeightReviews, resolveClearHeightReview, type SavedClearHeightReview } from '../check/clear-height-review.js';
+import { readScopedClearHeightReviews } from '../check/clear-height-review.js';
 import { inspectRoomAreas, readRoomAreaFiles, type RoomArea } from './room-area-evidence.js';
 
 type AreaReport = Pick<ReturnType<typeof calculateProjectAreasFromText>, 'units' | 'ruleSource'>;
@@ -252,49 +251,24 @@ export async function collectRoomClearHeightReviewEvidence(state: EditorState, s
     target: { level: row.level, elementId: row.id }, roomEvidence: true, facts,
   });
   try {
-    const levelData = await readCheckLevels(ds);
-    const modelRevision: unknown = levelData.raw[0] && JSON.parse(levelData.raw[0])?.engineering_revision;
-    if (typeof modelRevision !== 'string' || !modelRevision.trim())
-      return targets.map(row => card(row, { 诊断: '项目缺少工程版本标识。' }));
-    const index = await readClearHeightReviews(ds, modelRevision);
     const requestedRule = /\bJT-02\b/i.test(query) ? 'JT-02' : undefined;
-    const requested = new Map<string, [string, SavedClearHeightReview][]>(targets.map(row => [keyOf(row), []]));
-    for (const [key, review] of index.entries) {
-      if (!requestedRule || review.ruleId === requestedRule)
-        requested.get(`${review.object.scope}/space/${review.object.id}`)?.push([key, review]);
-    }
-    const floorData = new Map(levelData.levels.filter(level => targets.some(row => row.level === level.id))
-      .map(level => [level.id, level]));
-    const floors = new Map<string, ReturnType<typeof readCheckRoomFloor>>();
-    return await Promise.all(targets.map(async row => {
-      const matches = requested.get(keyOf(row)) ?? [];
-      if (!matches.length) return card(row, { 诊断: '当前项目未保存该房间的净高复核。' });
-      const level = floorData.get(row.level);
-      if (!level) return card(row, { 诊断: '当前楼层表无法定位该房间的楼层。' });
-      try {
-        const compute = async () => {
-          if (!floors.has(row.level)) floors.set(row.level, readCheckRoomFloor(ds, level));
-          const floor = await floors.get(row.level);
-          const room = floor?.byId.get(row.id);
-          return room && clearHeightRoomFingerprint(level, levelData.unit, room);
-        };
-        let digest: ReturnType<typeof compute> | undefined;
-        const records = await Promise.all(matches.slice(0, 4).map(async ([key, review]) => {
-          const base = { 条款: review.ruleId, 条款版本: review.ruleVersion, 常规限值m: review.belowHeightMetres };
-          const resolved = await resolveClearHeightReview(index, key, () => digest ??= compute());
-          if (resolved.status !== 'verified') return { ...base, 诊断: resolved.reason ?? '复核记录缺失。' };
-          const saved = resolved.review;
-          const measured = saved.decision === 'applies' ? saved.measurement : undefined;
-          return { ...base, 适用性: labels[saved.decision], 适用性依据: text(saved.applicabilitySource),
-            ...(measured && { 最低完成面净高m: measured.minimumHeightM, 使用面积m2: measured.usableAreaM2,
-              低净高面积m2: measured.lowAreaM2, 使用面积边界: text(measured.boundaryRef), 来源: text(measured.source) }) };
-        }));
-        return card(row, { 工程版本: modelRevision, 项目净高复核记录: records,
-          ...(matches.length > records.length && { 诊断: `共匹配 ${matches.length} 条，显示前 ${records.length} 条。` }) });
-      } catch (error) {
-        return card(row, { 诊断: error instanceof Error ? error.message : '无法核对当前房间。' });
-      }
-    }));
+    const { modelRevision, rooms } = await readScopedClearHeightReviews(ds,
+      targets.map(row => ({ scope: row.level, table: 'space', id: row.id })), requestedRule);
+    return targets.map((row, index) => {
+      const result = rooms[index];
+      if (!result.records) return card(row, { 诊断: result.diagnostic });
+      const records = result.records.map(({ ruleId, ruleVersion, belowHeightMetres, resolution }) => {
+        const base = { 条款: ruleId, 条款版本: ruleVersion, 常规限值m: belowHeightMetres };
+        if (resolution.status !== 'verified') return { ...base, 诊断: resolution.reason ?? '复核记录缺失。' };
+        const saved = resolution.review;
+        const measured = saved.decision === 'applies' ? saved.measurement : undefined;
+        return { ...base, 适用性: labels[saved.decision], 适用性依据: text(saved.applicabilitySource),
+          ...(measured && { 最低完成面净高m: measured.minimumHeightM, 使用面积m2: measured.usableAreaM2,
+            低净高面积m2: measured.lowAreaM2, 使用面积边界: measured.boundaryRef, 来源: text(measured.source) }) };
+      });
+      return card(row, { 工程版本: modelRevision, 项目净高复核记录: records,
+        ...(result.total > records.length && { 诊断: `共匹配 ${result.total} 条，显示前 ${records.length} 条。` }) });
+    });
   } catch (error) {
     return targets.map(row => card(row, { 诊断: error instanceof Error ? error.message : '无法读取净高复核记录。' }));
   }

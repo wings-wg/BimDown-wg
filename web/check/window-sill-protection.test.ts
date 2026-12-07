@@ -9,7 +9,7 @@ import { readCheckLevels, runModelCheck } from './check-model.js';
 import { validatePalResponse, type PalClause } from './pal-plan.js';
 import { verifyCandidatePackage } from './pal-candidate-package.js';
 import { compareModelCheckReports } from './report-comparison.js';
-import { WINDOW_SILL_HEIGHT } from './conditional-requirement.js';
+import { compileWindowRuleV1, WINDOW_SILL_HEIGHT } from './conditional-requirement.js';
 import { objectId, readScopedObjectRows, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import { windowReviewFingerprint } from './window-sill-protection.js';
 import { replayModelCheck, runModelCheckWithReplay } from './check-replay.js';
@@ -88,6 +88,25 @@ async function reviewFixture() {
 }
 
 describe('conditional sill protection', () => {
+  it('imports the source-bound package, withholds old review evidence and replays the newly bound report', async () => {
+    const { evidence, files } = fixture();
+    const ds = { fetchText: async (path: string) => path === TOOL_EVIDENCE_PATH ? JSON.stringify(evidence) : files.get(path) ?? null };
+    const { raw } = await readCheckLevels(ds);
+    const input = { id: clause.id, applicability: clause.applicability,
+      source: { ...source, edition: 'synthetic-1', text: '外窗窗台净高低于 900 毫米时，同一部位须设置防护。' } };
+    const candidate = await compileWindowRuleV1(input);
+    expect(importJsonRules(JSON.stringify({ rules: [candidate] }))[0].conditionalRequirementRule).toBeUndefined();
+    const rule = await compileWindowRuleV1(input, '合成审核');
+    const items = importJsonRules(JSON.stringify({ rules: [rule] }));
+    const old = await runModelCheck(ds, items, new Map(), raw);
+    expect(old.results.every(row => row.status === 'indeterminate')).toBe(true);
+    expect(old.executionPlans?.[0].plan.nodes).toEqual([]);
+    evidence.applicability.forEach(entry => { entry.ruleVersion = rule.version; });
+    const capture = await runModelCheckWithReplay(ds, items, new Map(), raw);
+    expect(capture.report.results).toContainEqual(expect.objectContaining({ object: equal, status: 'pass' }));
+    expect(capture.report.evidenceGraphs?.[0].nodes[0]).toMatchObject({ kind: 'rule', rule });
+    expect(await replayModelCheck(capture.replay)).toMatchObject({ status: 'match' });
+  });
   it.skipIf(!process.env.BIMDOWN_WINDOW_CLI)('uses the same frozen research benchmark inputs for CLI and web', async () => {
     const cli = process.env.BIMDOWN_WINDOW_CLI!;
     const manifest = resolve(dirname(cli), '../../research/benchmarks/jt11-window-study.json');
@@ -108,6 +127,7 @@ describe('conditional sill protection', () => {
       expect(actual.feasibility).toEqual(JSON.parse(JSON.stringify(web.feasibility)));
       expect(actual.evidenceGraphs).toEqual(JSON.parse(JSON.stringify(web.evidenceGraphs)));
       expect(actual.executionPlans).toEqual(JSON.parse(JSON.stringify(web.executionPlans)));
+      expect(actual.executionValidations).toEqual(web.executionValidations);
       expect(actual.results).toEqual(JSON.parse(JSON.stringify(web.results.map(({ diagnosis: _presentation, ...row }) => row))));
     }
   });
@@ -222,15 +242,18 @@ describe('conditional sill protection', () => {
     const { raw } = await readCheckLevels(ds);
     const { report, replay } = await runModelCheckWithReplay(ds, [item], new Map(), raw);
     files.clear();
-    expect(replay?.expected.reportSchema).toBe('execution-plan-v1');
+    expect(replay?.expected.reportSchema).toBe('execution-validation-v2');
     const restored = await replayModelCheck(JSON.stringify(replay));
     expect(restored.status).toBe('match');
     expect(restored.report.evidenceGraphs).toEqual(report.evidenceGraphs);
     expect(restored.report.executionPlans).toEqual(report.executionPlans);
-    const { evidenceGraphs, executionPlans: _plans, ...legacyReport } = report;
+    const { evidenceGraphs, executionPlans, executionValidations, ...legacyReport } = report;
     const { digest: _digest, ...base } = replay!;
-    for (const reportSchema of ['feasibility-v1', 'evidence-graph-v1'] as const) {
-      const historicalReport = reportSchema === 'evidence-graph-v1' ? { ...legacyReport, evidenceGraphs } : legacyReport;
+    for (const reportSchema of ['feasibility-v1', 'evidence-graph-v1', 'execution-plan-v1', 'execution-validation-v1'] as const) {
+      const historicalReport = reportSchema === 'execution-validation-v1' ? { ...legacyReport, evidenceGraphs, executionPlans,
+        executionValidations: executionValidations?.map(({ compound: _compound, ...entry }) => entry) }
+        : reportSchema === 'execution-plan-v1' ? { ...legacyReport, evidenceGraphs, executionPlans }
+        : reportSchema === 'evidence-graph-v1' ? { ...legacyReport, evidenceGraphs } : legacyReport;
       base.expected = { ...base.expected, reportSchema, reportDigest: await fingerprint(historicalReport) };
       const historical = { ...base, digest: await fingerprint({ ...base, files: base.files.map(({ path, text, digest }) => [path, text === null, digest]) }) };
       expect((await replayModelCheck(historical)).status).toBe('match');

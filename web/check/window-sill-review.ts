@@ -1,5 +1,5 @@
 import type { DataSource } from 'bimdown-editor';
-import { WINDOW_SILL_HEIGHT, validateConditionalRequirement, type ConditionalRequirementRule } from './conditional-requirement.js';
+import { WINDOW_SILL_HEIGHT, validateWindowRuleVersion, type ConditionalRequirementRule } from './conditional-requirement.js';
 import type { ModelLevel } from './storey-height.js';
 import { objectId, parseEvidence, readEngineeringEvidenceText, TOOL_EVIDENCE_PATH, type ScopedObjectRow } from './tool-evidence.js';
 import { readWindowGuards, windowApplicabilityKey, windowKinds, windowReviewFingerprint, windowSillBasis, windowSillMetres,
@@ -67,7 +67,6 @@ export function triggersWindowGuard(draft: WindowSillReview, rule: ConditionalRe
 
 function storeWindowSillReview(evidence: ReviewEvidence, window: ScopedObjectRow, rule: ConditionalRequirementRule,
   digest: string, draft: WindowSillReview) {
-  validateConditionalRequirement(rule);
   getWindowSillReview(evidence, window, rule, digest);
   const applicabilitySource = draft.applicabilitySource.trim();
   if (!draft.decision || !applicabilitySource) throw new Error('请选择适用性并填写复核依据。');
@@ -113,6 +112,8 @@ function storeWindowSillReview(evidence: ReviewEvidence, window: ScopedObjectRow
 
 export async function saveWindowSillReview(ds: ProjectFiles, window: ScopedObjectRow, level: ModelLevel, rule: ConditionalRequirementRule,
   evidence: ReviewEvidence, modelFiles: ReadonlyMap<string, string | null>, draft: WindowSillReview) {
+  await validateWindowRuleVersion(rule);
+  if (rule.semantics && !rule.reviewed) throw new Error('外窗规则须先审核。');
   const write = async () => {
     const [raw, files] = await Promise.all([readEngineeringEvidenceText(ds),
       Promise.all([...modelFiles].map(async ([path, reviewed]) => [await ds.fetchText(path), reviewed]))]);

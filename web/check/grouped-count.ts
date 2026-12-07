@@ -7,15 +7,24 @@ import { objectId, type parseEvidence } from './tool-evidence.js';
 
 type Member = { scope: string; id: string; confirmed: boolean; source?: string; checks?: Record<string, unknown> };
 type Group = { scope: string; id: string; complete: boolean; expectedCount: number; countSource: string; members: Member[] };
+type RuleBinding = { ruleId: string; ruleVersion: string; applicability: string };
 type Inventory = { projectId: string; complete: boolean; expectedGroupCount: number;
-  scopeSource: string; groupCountSource: string; groups: Group[] };
+  scopeSource: string; groupCountSource: string; groups: Group[]; ruleBinding?: unknown };
 const scopedKey = ({ scope, id }: { scope: string; id: string }) => JSON.stringify([scope.trim(), id.trim()]);
+
+export const groupedRuleBinding = ({ id, version, applicability }: GroupedCountRule): RuleBinding =>
+  ({ ruleId: id, ruleVersion: version, applicability });
+
+export function matchesGroupedRuleBinding(value: unknown, rule: GroupedCountRule) {
+  const binding = value as RuleBinding | undefined;
+  return binding?.ruleId === rule.id && binding.ruleVersion === rule.version && binding.applicability === rule.applicability;
+}
 
 export function inspectGroupedInventory(value: unknown, projectId: string | undefined, profile: GroupedCountProfile) {
   const missing = (problem: string) => ({ problem, blocker: 'confirm-group-inventory' as const });
   const conflict = (problem: string) => ({ problem, blocker: 'input-conflict' as const });
   if (!projectId || !value) return missing('请补充项目编号和对应的经复核分组清单。');
-  const { complete, expectedGroupCount, groupCountSource, groups, scopeSource, projectId: inventoryId } = value as Partial<Inventory>;
+  const { complete, expectedGroupCount, groupCountSource, groups, scopeSource, projectId: inventoryId, ruleBinding } = value as Partial<Inventory>;
   if (inventoryId !== projectId) return conflict('清单项目编号与当前 BIMDown 模型不一致。');
   if (complete !== true || !textPresent(scopeSource) || !textPresent(groupCountSource) ||
       !Array.isArray(groups) || !groups.length || groups.length > 20_000 ||
@@ -40,7 +49,7 @@ export function inspectGroupedInventory(value: unknown, projectId: string | unde
     memberKeys.push(...keys);
   }
   if (checkInventoryCount(memberKeys, memberKeys.length)) return conflict('同一作用域成员归入多个分组。');
-  return { inventory: { groups, scopeSource, groupCountSource }, memberCount: memberKeys.length };
+  return { inventory: { groups, scopeSource, groupCountSource, ruleBinding }, memberCount: memberKeys.length };
 }
 
 function assessMember(member: Member, profile: GroupedCountProfile) {
@@ -72,11 +81,16 @@ export function checkGroupedCount(rule: GroupedCountRule, projectId: string | un
   const key = JSON.stringify([objectId(object), rule.id, rule.version, rule.applicability]);
   if (evidence?.duplicate.has(key)) return pending('项目适用性证据重复。', 'input-conflict');
   const decision = evidence?.applicability.get(key);
+  if (!decision && rule.semantics && [...evidence?.applicability.values() ?? []].some(entry =>
+    entry.ruleId === rule.id && entry.ruleVersion !== rule.version && objectId(entry.object) === objectId(object)))
+    return pending('项目适用性复核属于旧规则版本，请按本版重新确认。', 'stale-grouped-rule');
   if (!rule.reviewed || !decision) return pending('请确认本规则版本及适用范围。', 'confirm-applicability');
   if (decision.decision === 'does-not-apply') return { ...base, status: 'not-applicable' as const, reason: decision.source };
   if (!('inventory' in inspection)) return pending(inspection.problem, inspection.blocker);
 
-  const { groups, scopeSource, groupCountSource } = inspection.inventory;
+  const { groups, scopeSource, groupCountSource, ruleBinding } = inspection.inventory;
+  if (rule.semantics && !matchesGroupedRuleBinding(ruleBinding, rule))
+    return pending('住宅单元及电梯清单未绑定本规则版本，请按本版复核并保存清单。', 'stale-grouped-rule');
   const summaries = groups.map(group => {
     const members = group.members.map(member => assessMember(member, rule.profile));
     const count = countClassifiedMembers(members.map(member => member.qualifies));
@@ -85,7 +99,8 @@ export function checkGroupedCount(rule: GroupedCountRule, projectId: string | un
       : count.qualifying < required ? 'fail' : 'pass';
     return { scope: group.scope.trim(), id: group.id.trim(), countSource: group.countSource, ...count, required, status, members } as const;
   });
-  const details = { scopeSource, groupCountSource, applicabilitySource: decision.source, profile: rule.profile, groups: summaries };
+  const details = { scopeSource, groupCountSource, applicabilitySource: decision.source, profile: rule.profile, groups: summaries,
+    ...(rule.semantics && { ruleBinding: groupedRuleBinding(rule), minimumQuote: rule.semantics.quote }) };
   if (summaries.some(group => group.status === 'indeterminate'))
     return { ...pending('部分成员的工程条件或复核来源尚未确认。', 'confirm-group-classification'), groupedCount: details };
   const status = summaries.some(group => group.status === 'fail') ? 'fail' : summaries.some(group => group.status === 'pass') ? 'pass' : 'not-applicable';
