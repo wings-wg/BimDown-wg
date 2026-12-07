@@ -91,6 +91,13 @@ export { calculateProjectAreas, calculateShanghaiPropertyProject, inspectPropert
 export { executeShanghaiPropertyArea, inspectShanghaiPropertyArea, SHANGHAI_ENTRANCE_PROFILE, type ShanghaiPropertyPlan } from './area/shanghai-property.js';
 export { comparePublishedPropertyResults, type PublishedPropertyResults } from './area/property-published-results.js';
 export { inspectPropertySpecialUseLedger, type PropertySpecialUseLedger } from './area/property-special-use.js';
+export { reconcilePropertyProject, type PropertyProjectSummary } from './area/property-project-summary.js';
+export { inspectPropertyFloorCoverage, type PropertyFloorCoverage } from './area/property-floor-coverage.js';
+export { comparePropertyBalances } from './area/property-balance-comparison.js';
+export { renderPropertySurveyDraft } from './area/property-survey-draft.js';
+export { assembleParcelSurveys, packageParcelSurveys, type ParcelSurveyRoster } from './area/property-survey-bundle.js';
+export { compareSurveyVersions, inspectSurveyVersion, parseSurveyHistory, type SurveyHistory } from './area/property-survey-history.js';
+export { previewPropertyMeasurementImport, propertyMeasurementHeaders } from './area/property-measurement-import.js';
 export { inspectPropertyModelEvidence, type PropertyModelEvidence } from './area/property-model-evidence.js';
 export { runWindowProject } from './engineering/window-project.js';
 export { validateEvidenceGraph, type DependencyNode, type EvidenceGraph } from './engineering/evidence-graph.js';

@@ -12,7 +12,39 @@ export type PropertyTierGroup = {
   partIds: string[];
   entranceId?: string;
   serviceScopeRef?: string;
+  serviceScopeReview?: { buildingId: string; modelRevision: string; reference: string; source: string; beneficiaryUnitIds: string[] };
 };
+
+/** Compare a reviewed source roster with the recipients selected for allocation. */
+export function inspectPropertyServiceScopes(groups: PropertyTierGroup[] | undefined, buildingId: string,
+  modelRevision: string, unitIds: ReadonlySet<string>) {
+  if (!Array.isArray(groups)) return undefined;
+  const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
+  const rows = groups.flatMap(group => {
+    if (!group || group.serviceScopeReview === undefined) return [];
+    const review = group.serviceScopeReview;
+    const diagnostics: string[] = [];
+    const selected = Array.isArray(group.beneficiaryUnitIds) ? group.beneficiaryUnitIds : [];
+    const reviewed = review && Array.isArray(review.beneficiaryUnitIds) ? review.beneficiaryUnitIds : [];
+    const selectedSet = new Set(selected);
+    const reviewedSet = new Set(reviewed);
+    if (!review || !text(review.source) || !text(group.serviceScopeRef) || review.reference !== group.serviceScopeRef ||
+        review.buildingId !== buildingId || review.modelRevision !== modelRevision)
+      diagnostics.push('请按当前物理幢、模型版本和服务对象编码复核，并填写来源。');
+    if (!reviewed.length || reviewed.length !== reviewedSet.size || reviewed.some(id => !text(id) || !unitIds.has(id)))
+      diagnostics.push('复核名册须使用本幢唯一的权属单元 ID。');
+    if (!selected.length || selected.length !== selectedSet.size || selected.some(id => !text(id) || !unitIds.has(id)))
+      diagnostics.push('分摊名单须使用本幢唯一的权属单元 ID。');
+    const missingUnitIds = [...reviewedSet].filter(id => !selectedSet.has(id));
+    const unexpectedUnitIds = [...selectedSet].filter(id => !reviewedSet.has(id));
+    if (missingUnitIds.length || unexpectedUnitIds.length)
+      diagnostics.push('分摊名单与来源复核名册不一致。');
+    return [{ groupId: group.id, serviceScopeRef: group.serviceScopeRef, review,
+      missingUnitIds, unexpectedUnitIds, diagnostics }];
+  });
+  if (!rows.length) return undefined;
+  return { status: rows.some(row => row.diagnostics.length) ? 'pending' as const : 'matched' as const, rows };
+}
 
 export class PropertyTierError extends Error {
   constructor(readonly field: string, readonly kind: 'needs-review' | 'conflict', message: string) { super(message); }

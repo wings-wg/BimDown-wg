@@ -78,6 +78,41 @@ node cli/dist/cli.js area-shanghai-2022 sample_data/shanghai-property-example -o
 
 可在专项证据的 `surveyChecks` 附两份独立的房屋建筑面积成果、核验对象、基准面积 S 及同范围同口径复核依据。按照附件 1.2.3 计算限差，并用未取位的差值比较，等于限差计入限差内。复测超限或待核时，CLI 保留分摊报告和单独的 `surveyVerification` 并返回退出码 2。
 
+### 单幢调查报告草稿
+
+```bash
+node cli/dist/cli.js area-survey-draft sample_data/shanghai-property-entrance-example -o property-survey-draft.html
+```
+
+项目参数接受目录及压缩包，可用 `-c` 指定专项证据 JSON。输出为可用浏览器打印的 A4 HTML，汇总幢总量、套内、扣除项、共有分摊、逐套成果及待复核事项。证据不足时仍输出草稿，列出阻断原因并返回退出码 1。已复算但复测或公布成果对账待核时，输出结果及复核提示并返回退出码 2。`-o` 的目标需为新文件。省略时将 HTML 输出到标准输出。
+
+用 `--bundle property-survey-draft.zip` 可将报告与核对一致的原件一并导出。项目根目录的 `property_survey_attachments.json` 由网页登记时建立。目录 v1 记录 `buildingId`、`modelRevision` 和 `items`，每项含类别 `kind`、原文件名 `name`、来源 `source`、项目相对路径 `path`、字节数 `size` 和 `sha256`。原件保存在 `survey_attachments/`。跨幢、跨版本、缺文件及文件内容变化的记录会提示待核。
+
+### 验档与版本对比
+
+```bash
+node cli/dist/cli.js area-survey-history path/to/project -o history-check.json
+node cli/dist/cli.js area-survey-history path/to/project --compare BASELINE_ID CURRENT_ID -o version-diff.json
+```
+
+项目可以是目录或带版本档案的 BIMDown ZIP。网页将台账写入 `property_survey_history.json`，归档包保存为 `survey_versions/<版本ID>.zip`。验档核对存档字节、SHA-256、宗地、物理幢、模型版本及状态，缺失或与台账不符时返回退出码 1。对比使用同一宗地和物理幢的两版冻结记录，只有两版均完成复算时才列面积差。 [网页操作](../../../web/area/README.md#调查成果版本与复核)
+
+### 多幢调查成果汇编
+
+```bash
+node cli/dist/cli.js area-survey-assemble parcel-roster.json building-1.zip building-2.zip -o parcel-survey-draft.zip
+```
+
+幢清单采用 `version: 1`，包含 `parcelId`、`source` 和完整的 `buildingIds`。可选 `published.grossM2` 和 `published.source` 用于总建筑面积对账。各幢包应由新版 `area-survey-draft --bundle` 或网页导出。汇编包含可打印总目录、JSON 汇总及按清单顺序保存的单幢 ZIP。缺幢、重复、退回文件或待复算仍生成汇编草稿并返回退出码 1。全幢复算齐全但有待复核事项或公布差额时返回退出码 2。 [网页操作](../../../web/area/README.md#多幢调查成果汇编)
+
+### 批量预览权属与量测分项
+
+```bash
+node cli/dist/cli.js area-property-import path/to/project survey-input.tsv -c property-draft.json -o import-preview.json
+```
+
+项目接受目录或压缩包。省略 `-c` 时读取项目的 `property_area.json`。使用网页模板的 UTF-8 TSV，逐行核对宗地、物理幢、模型版本、编号、口径及来源。结果为 `ready` 时，输出 JSON 的 `draft` 含待复核草稿。相同记录返回 `unchanged`，存在待核行时返回 `blocked` 和退出码 1。命令输出逐行核对记录，原专项证据保留在项目文件中。 [模板及类别说明](../../../web/area/README.md#批量导入权属与量测分项)
+
 ### 从导出模型提取候选证据
 
 ```powershell
@@ -102,9 +137,17 @@ node cli/dist/cli.js area-shanghai-2022 "C:\path\to\model" --inspect-model -o pr
 
 成套住宅可用 `sh-property-2022-residential-entrance`。按一物理幢填报每户所属门栋、已复核门栋户清单依据、门栋共有与全幢共有。门栋受益名单须与该门栋户清单一致。非连续楼层的共有分项可按已核定的分项面积录入，服务对象编码可保留在 `serviceScopeRef`。
 
+可通过 `common.groups[].serviceScopeReview` 记入服务对象编码、来源及已复核的权属单元名册。关联后预检会核对模型版本、幢号、编码和完整名单，漏户与多列户保存在 `serviceScopeVerification`。
+
 公布分户表可放入专项证据的 `publishedResults`，依物理幢及权属单元 ID 对账。追加 `--check-conditions` 可在审核前取得公布系数推算和表内汇总检查。完成复算后，`publishedComparison` 保留逐户复算减公布的差值和公布精度下的系数比较。复算成功但公布成果有差异或证据待核时，CLI 写出报告并返回退出码 2。 [公布成果契约](../../../spec/property_area.schema.yaml)
 
 独立核对地下及特殊用途台账可运行 `node cli/dist/cli.js area-special-use sample_data/shanghai-property-entrance-example/special_use.example.json`。带入专项草稿时存为 `specialUseLedger`，按宗地、物理幢、采用分项和权属绑定。地下全量或全幢覆盖须明确声明，选取的部位可逐项列示。 [分类台账契约](../../../spec/property_area.schema.yaml)
+
+项目级核对可运行 `node cli/dist/cli.js area-project-summary sample_data/shanghai-property-entrance-example/project_summary.example.json`。按同宗地的完整幢清单复核公布总量，资料待核或存在差额时写出报告并退出 1。
+
+测绘表中的重复层可通过 `node cli/dist/cli.js area-floor-coverage sample_data/shanghai-property-entrance-example/floor_coverage.example.json` 核对。自然层对应关系来自输入层名表，报告保留匹配的 ID 和原始成果字段。
+
+用 `node cli/dist/cli.js area-balance-compare before.json after.json -o comparison.json` 比较两次共有台账差额。既可传入完整预检报告，也可传入网页导出的差额明细。需要同宗地、同物理幢和完整原值明细，报告保留前后模型版本、三种差额口径及逐项变动。
 
 ```powershell
 node cli/dist/cli.js area-shanghai-2022 sample_data/shanghai-property-entrance-example -o entrance-report.json

@@ -12,6 +12,15 @@ import { RevitAreaPlanReview } from './RevitAreaPlanReview.tsx';
 import { PropertyLocalReview, localSpaceLabels } from './PropertyLocalReview.tsx';
 import { PropertySurveyResult, PropertySurveyReview } from './PropertySurveyReview.tsx';
 import { PropertySpecialUsePanel } from './PropertySpecialUsePanel.tsx';
+import { PropertyProjectSummaryPanel } from './PropertyProjectSummaryPanel.tsx';
+import { comparePropertyBalances } from './core/property-balance-comparison.js';
+import { propertySurveyScope, readSurveyProjectName, renderPropertySurveyDraft } from './core/property-survey-draft.js';
+import { inspectSurveyAttachments, SURVEY_ATTACHMENTS_PATH } from './core/property-survey-attachments.js';
+import { PropertySurveyAttachments, surveyAttachmentDigest } from './PropertySurveyAttachments.tsx';
+import { PropertyMeasurementImport } from './PropertyMeasurementImport.tsx';
+import { ParcelSurveyAssembly } from './ParcelSurveyAssembly.tsx';
+import { packagePropertySurvey } from './core/property-survey-bundle.js';
+import { PropertySurveyHistory } from './PropertySurveyHistory.tsx';
 import type { comparePublishedPropertyResults } from './core/property-published-results.js';
 import { measureRevitGrossAreas, REVIT_AREA_PLANS_PATH, type RevitGrossAreaSelection } from './core/revit-area-plans.js';
 
@@ -80,8 +89,8 @@ const roomIssueLabels: Record<string, string> = {
 };
 const candidateInput = /^(global\/level\.csv|engineering_evidence\.json|[^/]+\/(slab|structure_slab|roof|opening|space|wall|structure_wall|curtain_wall|column|structure_column|room_separator)\.(csv|geojson))$/;
 const displayArea = (value: number | null) => value === null ? '待补' : area.format(value);
-function download(name: string, value: string) {
-  const url = URL.createObjectURL(new Blob([value], { type: 'application/json' }));
+function download(name: string, value: BlobPart, type = 'application/json') {
+  const url = URL.createObjectURL(new Blob([value], { type }));
   const link = document.createElement('a');
   link.href = url;
   link.download = name;
@@ -284,6 +293,10 @@ function PropertyTierReview({ plan, busy, onDraft }: {
       const parents = groups.filter(parent => parent !== group && rank >= 0 &&
         tiers.findIndex(tier => tier === parent.tier) > rank &&
         group.beneficiaryUnitIds.every(id => parent.beneficiaryUnitIds.includes(id)));
+      const scopeReview = group.serviceScopeReview;
+      const reviewedIds = Array.isArray(scopeReview?.beneficiaryUnitIds) ? scopeReview.beneficiaryUnitIds : [];
+      const staleScope = scopeReview && (scopeReview.reference !== group.serviceScopeRef ||
+        scopeReview.buildingId !== plan.building?.id || scopeReview.modelRevision !== plan.modelRevision);
       return <fieldset key={group.id} disabled={busy}>
         <legend>{group.tier === 'whole-building' ? '全幢' : group.id}</legend>
         <p>受益单元 {group.beneficiaryUnitIds.join('、')} · {group.partIds.length} 个分项</p>
@@ -304,11 +317,69 @@ function PropertyTierReview({ plan, busy, onDraft }: {
           <option value="">选择门栋</option>
           {entranceIds.map(id => <option key={id} value={id}>{id}</option>)}
         </select></label>}
-        {byEntrance && <label>服务对象原始引用<input value={group.serviceScopeRef ?? ''} onChange={event =>
-          update(group.id, { serviceScopeRef: event.target.value || undefined })} /></label>}
+        <label>服务对象原始引用<input value={group.serviceScopeRef ?? ''} onChange={event =>
+          update(group.id, { serviceScopeRef: event.target.value || undefined })} /></label>
+        {typeof group.serviceScopeRef === 'string' && group.serviceScopeRef.trim() && plan.building?.id && (!scopeReview || staleScope) && <button type="button" onClick={() =>
+          update(group.id, { serviceScopeReview: { reference: group.serviceScopeRef!, buildingId: plan.building.id,
+            modelRevision: plan.modelRevision, source: '', beneficiaryUnitIds: [] } })}>
+          {staleScope ? '重新复核服务对象' : '添加复核名册'}
+        </button>}
+        {scopeReview && <>
+          <button type="button" onClick={() => update(group.id, { serviceScopeReview: undefined })}>移除复核名册</button>
+          <label>服务对象名册来源<input value={scopeReview.source ?? ''} onChange={event =>
+            update(group.id, { serviceScopeReview: { ...scopeReview, source: event.target.value } })} /></label>
+          <details><summary>选取复核名册中的权属单元（{reviewedIds.length} 户）</summary>
+            {units.map(unit => <label key={unit.id}><input type="checkbox" checked={reviewedIds.includes(unit.id)}
+              onChange={event => update(group.id, { serviceScopeReview: { ...scopeReview, beneficiaryUnitIds: event.target.checked
+                ? [...reviewedIds, unit.id] : reviewedIds.filter(id => id !== unit.id) } })} />{unit.id}</label>)}
+          </details>
+        </>}
         <label>分级和受益范围依据<input value={group.source ?? ''} onChange={event => update(group.id, { source: event.target.value })} /></label>
       </fieldset>;
     })}
+  </details>;
+}
+
+function PropertyBalanceComparison({ current, download }: {
+  current: unknown; download: (name: string, text: string) => void;
+}) {
+  const [baseline, setBaseline] = useState<unknown>();
+  const [error, setError] = useState('');
+  const generation = useRef(0);
+  const comparison = useMemo(() => {
+    if (baseline === undefined) return undefined;
+    try { return { report: comparePropertyBalances(baseline, current) }; }
+    catch (issue) { return { error: issue instanceof Error ? issue.message : '无法比较差额报告。' }; }
+  }, [baseline, current]);
+  return <details>
+    <summary>比较前次差额报告</summary>
+    <label className="area-file">读取前次差额 JSON<input type="file" accept=".json" onChange={async event => {
+      const file = event.currentTarget.files?.[0];
+      event.currentTarget.value = '';
+      if (!file) return;
+      const reading = ++generation.current;
+      setBaseline(undefined);
+      setError('');
+      try {
+        if (file.size > 4 * 1024 * 1024) throw new Error('差额报告不能超过 4 MB。');
+        const parsed = JSON.parse(await file.text());
+        if (reading === generation.current) setBaseline(parsed);
+      } catch (issue) {
+        if (reading === generation.current) setError(issue instanceof Error ? issue.message : '无法读取差额报告。');
+      }
+    }} /></label>
+    {(error || comparison?.error) && <p role="alert">{error || comparison?.error}</p>}
+    {comparison?.report && <>
+      <p>原值差由 {comparison.report.rawDifference.beforeM2} m² 变为 {comparison.report.rawDifference.afterM2} m² ·
+        变动 {comparison.report.rawDifference.changeM2} m²</p>
+      <ul>{comparison.report.changes.map(row => <li key={row.id}>
+        {row.id} · {({ added: '新增', removed: '移除', modified: '修改' })[row.change]} ·
+        对差额的影响 {row.rawDifferenceImpactM2} m²
+        <small>{row.before && `原值 ${row.before.rawM2} m² · ${row.before.source}`}</small>
+        <small>{row.after && `当前 ${row.after.rawM2} m² · ${row.after.source}`}</small>
+      </li>)}</ul>
+      <button type="button" onClick={() => download('common-balance-comparison.json', JSON.stringify(comparison.report, null, 2))}>下载差额比较</button>
+    </>}
   </details>;
 }
 
@@ -391,6 +462,8 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
   const [modelEvidence, setModelEvidence] = useState<PropertyModelEvidence>();
   const [error, setError] = useState('');
   const generation = useRef(0);
+  const latestSurvey = useRef({ ds, draft, report });
+  latestSurvey.current = { ds, draft, report };
   const details = useRef<HTMLDetailsElement>(null);
   const handledCommand = useRef<WorkspaceCommandRequest>(undefined);
 
@@ -422,7 +495,7 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
       const reportChanged = path === 'project_metadata.json' || path === PROPERTY_AREA_PATH || path === REVIT_AREA_PLANS_PATH ||
         path === 'global/level.csv' || path.endsWith('/property_boundary.geojson');
       const modelChanged = path === 'project_metadata.json' || path === REVIT_AREA_PLANS_PATH || candidateInput.test(path);
-      if (!reportChanged && !modelChanged) return;
+      if (!reportChanged && !modelChanged && path !== SURVEY_ATTACHMENTS_PATH && !path.startsWith('survey_attachments/')) return;
       generation.current++;
       if (reportChanged) {
         setReviewed(false);
@@ -457,6 +530,40 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
   }
 
   const read = (path: string) => ds.fetchText(path);
+
+  async function prepareSurvey(bundle: boolean, freeze = false) {
+    const [metadata, register, plan] = await Promise.all([read('project_metadata.json'), read(SURVEY_ATTACHMENTS_PATH),
+      draft.trim() || read(PROPERTY_AREA_PATH)]);
+    const result = freeze
+      ? report?.status === 'success'
+        ? await executeShanghaiPropertyArea(read, JSON.stringify(report.plan))
+        : await inspectShanghaiPropertyArea(read, plan ?? undefined)
+      : report ?? readiness ?? await inspectShanghaiPropertyArea(read, plan ?? undefined);
+    const scope = propertySurveyScope(result, plan);
+    const attachments = await inspectSurveyAttachments(register, scope, async path => ds.fetchBinary?.(path) ?? null,
+      surveyAttachmentDigest);
+    const html = renderPropertySurveyDraft(result, readSurveyProjectName(metadata),
+      { attachments, includeAttachmentLinks: bundle, scope });
+    return { html, archive: bundle ? packagePropertySurvey(result, scope, html, attachments, freeze) : undefined };
+  }
+
+  function downloadSurvey(bundle: boolean) {
+    return run(async current => {
+      const { html, archive } = await prepareSurvey(bundle);
+      if (!current()) return;
+      if (archive) download('property-survey-draft.zip', new Uint8Array(archive).buffer, 'application/zip');
+      else download('property-survey-draft.html', html, 'text/html;charset=utf-8');
+    });
+  }
+
+  async function captureSurvey() {
+    const id = generation.current;
+    const { archive } = await prepareSurvey(true, true);
+    const latest = latestSurvey.current;
+    if (generation.current !== id || latest.ds !== ds || latest.draft !== draft || latest.report !== report)
+      throw new Error('归档期间专项草稿或模型资料已变化，请重新归档。');
+    return archive!;
+  }
 
   function inspectModel() {
     return run(async current => {
@@ -532,6 +639,8 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
   const diagnostics = report?.status === 'input-incomplete' ? report.diagnostics
     : !report && readiness?.status === 'input-incomplete' ? readiness.diagnostics : undefined;
   const publishedComparison = report?.publishedComparison ?? readiness?.publishedComparison;
+  const serviceScopes = report?.serviceScopeVerification ?? readiness?.serviceScopeVerification;
+  const commonBalance = report?.commonBalanceEvidence ?? readiness?.commonBalanceEvidence;
   return <details ref={details} onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>上海 2022 版单幢房产面积</summary>
     <p>使用已核定的幢总面积和已复核的套内、扣除项及共有台账，按套内建筑面积比例复算。</p>
@@ -588,12 +697,22 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
         edit(JSON.stringify({ ...parsedDraft, publishedResults: undefined }, null, 2))}>移除公布成果</button>}
     </div>}
     <label>房产面积专项证据<textarea rows={8} disabled={busy} value={draft} onChange={event => edit(event.target.value)} /></label>
+    {expanded && <PropertyMeasurementImport draft={draft} busy={busy} onDraft={edit} download={download}
+      scope={parsedDraft?.building ? { parcelId: parsedDraft.building.parcelId, id: parsedDraft.building.id,
+        modelRevision: parsedDraft.modelRevision } : undefined} />}
     {parsedDraft?.version === 1 && <label className="area-review">
       <input type="checkbox" checked={parsedDraft.includeBoundaryLengths === true} disabled={busy}
         onChange={event => edit(JSON.stringify({ ...parsedDraft, includeBoundaryLengths: event.target.checked || undefined }, null, 2))} />
       随复算报告生成逐段水平边长取位明细
     </label>}
     {!!draft.trim() && <small>在证据的 review.source 中填写本次复核依据。</small>}
+    <PropertyProjectSummaryPanel download={download} busy={busy} draft={parsedDraft?.building && {
+      buildingId: parsedDraft.building.id, modelRevision: parsedDraft.modelRevision,
+      hasFloorCoverage: parsedDraft.commonFloorCoverage !== undefined,
+    }} linked={report?.commonFloorReconciliation ?? readiness?.commonFloorReconciliation}
+      onAttach={input => parsedDraft && edit(JSON.stringify({ ...parsedDraft, commonFloorCoverage: input }, null, 2))}
+      onRemove={() => parsedDraft && edit(JSON.stringify({ ...parsedDraft, commonFloorCoverage: undefined }, null, 2))} />
+    {expanded && <ParcelSurveyAssembly download={download} />}
     <PropertySpecialUsePanel busy={busy} draft={parsedDraft?.building && {
       buildingId: parsedDraft.building.id, parcelId: parsedDraft.building.parcelId, hasLedger: parsedDraft.specialUseLedger !== undefined,
     }} linked={report?.specialUseReconciliation ?? readiness?.specialUseReconciliation}
@@ -623,6 +742,11 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
       if (current()) setReport(result);
     })}>{tieredDraft ? '运行分级依次摊算' : localDraft ? '运行局部共有等份核算' : '运行单幢差额法'}</button>
     {!!draft.trim() && <button type="button" onClick={() => download(PROPERTY_AREA_PATH, draft)}>下载证据 JSON</button>}
+    <button type="button" disabled={busy} onClick={() => void downloadSurvey(false)}>下载调查报告草稿</button>
+    <button type="button" disabled={busy} onClick={() => void downloadSurvey(true)}>下载报告及附件 ZIP</button>
+    {expanded && <PropertySurveyHistory capture={captureSurvey} busy={busy} download={download} />}
+    {expanded && <PropertySurveyAttachments buildingId={typeof parsedDraft?.building?.id === 'string'
+      ? parsedDraft.building.id : report ? propertySurveyScope(report).buildingId : readiness ? propertySurveyScope(readiness).buildingId : undefined} />}
     {error && <p role="alert">{error}</p>}
     {diagnostics && <ul aria-label="房产面积补证建议">
       {diagnostics.map(diagnostic => <li key={diagnostic.field}><strong>{diagnostic.field}</strong> · {diagnostic.message}</li>)}
@@ -633,6 +757,34 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
         modelRevision: report?.modelRevision ?? readiness?.modelRevision, ...publishedComparison,
       }, null, 2))}>下载公布成果对账</button>
     </>}
+    {serviceScopes && <details open>
+      <summary>服务对象核对 · {serviceScopes.status === 'matched' ? '一致' : '待核'}</summary>
+      <ul>{serviceScopes.rows.map(row => <li key={row.groupId}>
+        {row.groupId} · {typeof row.serviceScopeRef === 'string' && row.serviceScopeRef} · {typeof row.review?.source === 'string' && row.review.source}
+        {row.missingUnitIds.length > 0 && <p>分摊名单缺少 {row.missingUnitIds.join('、')}</p>}
+        {row.unexpectedUnitIds.length > 0 && <p>分摊名单多列 {row.unexpectedUnitIds.join('、')}</p>}
+        {row.diagnostics.map(issue => <small key={issue}>{issue}</small>)}
+      </li>)}</ul>
+      <button type="button" onClick={() => download('service-scope-verification.json', JSON.stringify(serviceScopes, null, 2))}>下载服务对象核对</button>
+    </details>}
+    {commonBalance && <details>
+      <summary>幢总量与共有台账差额 · {area.format(commonBalance.displayedDifferenceM2)} m²</summary>
+      <p>幢 {commonBalance.buildingId} · 原值差 {commonBalance.rawDifferenceM2} m² · 分项取位后差 {area.format(commonBalance.adoptedDifferenceM2)} m²</p>
+      <table><thead><tr><th>项目</th><th>原值（m²）</th><th>取位值（m²）</th></tr></thead>
+        <tbody>{commonBalance.totals.map(row => <tr key={row.label}><th>{{ gross: '独立幢总量', units: '套内合计',
+          deductions: '扣除项合计', balance: '幢总量扣除套内和扣除项后的余量', common: '独立共有台账' }[row.label]}</th>
+          <td>{row.rawM2}</td><td>{area.format(row.roundedM2)}</td></tr>)}</tbody></table>
+      <details><summary>参与对账的分项及来源</summary>
+        <ul>{commonBalance.items.map(item => <li key={item.id}>
+          {{ gross: '幢总量', unit: '套内', common: '共有', 'independent-use': '独立使用', 'non-allocatable': '计入但不分摊' }[item.kind]}
+          {' · '}{item.unitId ? `${item.unitId} · ` : ''}{item.id} · {item.rawM2} m²<small>{item.source}</small>
+        </li>)}</ul>
+      </details>
+      <button type="button" onClick={() => download('common-balance-evidence.json', JSON.stringify({
+        modelRevision: report?.modelRevision ?? readiness?.modelRevision, ...commonBalance,
+      }, null, 2))}>下载共有台账差额明细</button>
+      <PropertyBalanceComparison current={{ modelRevision: report?.modelRevision ?? readiness?.modelRevision, ...commonBalance }} download={download} />
+    </details>}
     {report?.status === 'success' && <section aria-label="单幢房产面积复算结果">
       <p>幢总面积 {area.format(report.reconciliation.adoptedGross)} m² ·
         扣除 {area.format(report.reconciliation.adoptedDeductions)} m² ·

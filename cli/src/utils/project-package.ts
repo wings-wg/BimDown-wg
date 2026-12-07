@@ -1,21 +1,44 @@
-import { readFileSync, statSync } from 'node:fs';
-import { join, isAbsolute } from 'node:path';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { join, isAbsolute, relative, sep } from 'node:path';
 import { unzipSync } from 'fflate';
 
 /** Open a BIMDown directory or a root-relative ZIP without extracting it. */
-export function openProjectText(path: string) {
+export function openProjectFiles(path: string) {
   const archive = statSync(path).isDirectory() ? undefined : unzipSync(readFileSync(path));
-  return (relative: string): string | undefined => {
-    if (isAbsolute(relative) || relative.split('/').some(part =>
+  function localPath(name: string) {
+    if (isAbsolute(name) || name.split('/').some(part =>
       !part || part === '.' || part === '..' || /[\\:\0]/.test(part))) {
-      throw new Error(`Unsafe project path: ${relative}`);
+      throw new Error(`Unsafe project path: ${name}`);
     }
-    if (archive) return Object.hasOwn(archive, relative) ? new TextDecoder().decode(archive[relative]) : undefined;
+    return join(path, name);
+  }
+  function readText(name: string) {
+    const file = localPath(name);
+    if (archive) return Object.hasOwn(archive, name) ? new TextDecoder().decode(archive[name]) : undefined;
     try {
-      return readFileSync(join(path, relative), 'utf8');
+      return readFileSync(file, 'utf8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
       throw error;
     }
-  };
+  }
+  function readAttachment(name: string, expectedSize: number) {
+    const file = localPath(name);
+    if (archive) return Object.hasOwn(archive, name) ? archive[name] : undefined;
+    try {
+      const actual = realpathSync(file);
+      const scoped = relative(realpathSync(path), actual);
+      if (!scoped || scoped === '..' || scoped.startsWith('..' + sep) || isAbsolute(scoped)) return undefined;
+      const stat = statSync(actual);
+      if (!stat.isFile()) return undefined;
+      return stat.size === expectedSize ? readFileSync(actual) : new Uint8Array();
+    } catch {
+      return undefined;
+    }
+  }
+  return { readText, readAttachment };
+}
+
+export function openProjectText(path: string) {
+  return openProjectFiles(path).readText;
 }

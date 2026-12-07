@@ -31,7 +31,9 @@ for (const file of ['AreaWorkspace.tsx', 'AutomaticRooms.tsx', 'RoomAreaEvidence
   'DevelopmentFeedback.tsx', 'development-request.mts', 'ShanghaiPropertyArea.tsx', 'PropertyBoundaryReview.tsx',
   'property-boundary-review.ts', 'property-boundary-review.test.ts', 'property-room-use.ts', 'PropertyRoomUseReview.tsx',
   'property-building-ledger.ts', 'property-building-ledger.test.ts', 'PropertyBuildingLedger.tsx', 'RevitAreaPlanReview.tsx',
-  'PropertyLocalReview.tsx', 'PropertySurveyReview.tsx', 'PropertySpecialUsePanel.tsx'])
+  'PropertyLocalReview.tsx', 'PropertySurveyReview.tsx', 'PropertySpecialUsePanel.tsx', 'PropertyProjectSummaryPanel.tsx',
+  'PropertySurveyAttachments.tsx', 'PropertyMeasurementImport.tsx', 'ParcelSurveyAssembly.tsx', 'PropertySurveyHistory.tsx',
+  'property-survey-storage.ts', 'property-survey-storage.test.ts'])
   copyChanged(join(root, 'web', 'area', file), join(area, file));
 for (const file of ['autoRooms.ts', 'autoRooms.test.ts', 'planDoorAssignment.ts', 'planDoorAssignment.test.ts',
   'unitRoomView.ts', 'unitRoomView.test.ts', 'measurementOutlines.ts', 'measurementOutlines.test.ts', 'modelQaGeometry.ts',
@@ -72,7 +74,9 @@ for (const file of ['room-faces.ts', 'room-ring.ts'])
 copyChanged(join(root, 'cli', 'src', 'build', 'room-ring.ts'), join(editor, 'editor', 'src', 'state', 'room-ring.ts'));
 for (const file of ['shanghai-property.ts', 'property-model-evidence.ts', 'property-room-evidence.ts', 'revit-area-plans.ts',
   'tiered-property-allocation.ts', 'local-residential-allocation.ts', 'property-survey-tolerance.ts', 'property-boundary-lengths.ts',
-  'property-published-results.ts', 'property-special-use.ts']) {
+  'property-published-results.ts', 'property-special-use.ts', 'property-project-summary.ts', 'property-floor-coverage.ts',
+  'property-balance-comparison.ts', 'property-survey-draft.ts', 'property-survey-attachments.ts', 'property-measurement-import.ts',
+  'property-survey-bundle.ts', 'property-survey-history.ts']) {
   const next = readFileSync(join(root, 'cli', 'src', 'area', file), 'utf8')
     .replaceAll("'../engineering/", "'../../check/core/")
     .replaceAll("'../geo/", "'../../check/geo/")
@@ -81,6 +85,11 @@ for (const file of ['shanghai-property.ts', 'property-model-evidence.ts', 'prope
   const dest = join(area, 'core', file);
   if (!existsSync(dest) || readFileSync(dest, 'utf8') !== next) writeFileSync(dest, next);
 }
+
+edit('editor/src/dataSources/zip.ts', [[
+  "'.ktx2', '.pdf', '.dxf']);",
+  "'.ktx2', '.pdf', '.dxf', '.zip']);",
+]]);
 
 const demo = join(root, 'sample_data', 'area-example');
 const roomGeometry = JSON.parse(readFileSync(join(demo, 'model', 'lv-1', 'space.geojson'), 'utf8'));

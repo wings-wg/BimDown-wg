@@ -9,6 +9,7 @@ import { executeShanghaiPropertyArea, inspectShanghaiDraftSurvey, inspectShangha
 import { calculateShanghaiPropertyProject } from './project.js';
 import { calculateAreas } from './index.js';
 import { measurePropertyBoundaryLengths } from './property-boundary-lengths.js';
+import { renderPropertySurveyDraft } from './property-survey-draft.js';
 
 const dir = fileURLToPath(new URL('../../../sample_data/shanghai-property-example/', import.meta.url));
 const files = () => new Map(['project_metadata.json', 'property_area.json', 'lv-1/property_boundary.geojson']
@@ -69,6 +70,70 @@ function entranceFixture() {
 }
 
 describe('成套住宅门栋分摊', () => {
+  it('在调查报告草稿中列明分户成果，证据冲突时改为补证事项', async () => {
+    const { data, plan } = entranceFixture();
+    const projectName = '<script>alert(1)</script>';
+    const draft = renderPropertySurveyDraft(await run(data, plan), projectName);
+    expect(draft).toContain('房屋分套建筑面积成果表');
+    expect(draft).toContain('A/201');
+    expect(draft).toContain('79.20');
+    expect(draft).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(draft).not.toContain('<script>');
+
+    plan.gross = { id: 'gross', basis: 'building-perimeter', source: '合成复核', areaM2: 260.07 };
+    const incomplete = renderPropertySurveyDraft(await run(data, plan));
+    expect(incomplete).toContain('分套建筑面积待复算');
+    expect(incomplete).toContain('差额减台账为 0.07 m²');
+    expect(incomplete).not.toContain('79.20');
+  });
+
+  it('核对服务对象来源名册并定位同室号的跨门栋差异', async () => {
+    const { data, plan } = entranceFixture();
+    const group = plan.common.groups![1];
+    group.serviceScopeReview = { buildingId: plan.building.id, modelRevision: plan.modelRevision,
+      reference: group.serviceScopeRef!, source: '合成测绘分户名册', beneficiaryUnitIds: ['A/202', 'A/201'] };
+    expect(await run(data, plan)).toMatchObject({ status: 'success', reconciliation: { distributed: 53 },
+      serviceScopeVerification: { status: 'matched' } });
+    group.serviceScopeReview.beneficiaryUnitIds[1] = 'B/201';
+    expect(await inspectShanghaiPropertyArea(path => data.get(path), JSON.stringify(plan))).toMatchObject({
+      status: 'input-incomplete', diagnostics: [{ field: 'entrance-a' }],
+      serviceScopeVerification: { rows: [{ missingUnitIds: ['B/201'], unexpectedUnitIds: ['A/201'] }] },
+    });
+    group.serviceScopeReview.beneficiaryUnitIds[1] = 'A/201';
+    group.serviceScopeReview.modelRevision = 'old';
+    expect(await run(data, plan)).toMatchObject({
+      status: 'input-incomplete', diagnostics: [{ field: 'entrance-a', message: expect.stringContaining('模型版本') }],
+    });
+  });
+
+  it('按物理幢及模型楼层关联共有分项，差额和过期版本进入待核', async () => {
+    const { data, plan } = entranceFixture();
+    data.set('global/level.csv', 'id,elevation\nlv-1,0\nlv-2,3');
+    plan.commonFloorCoverage = {
+      kind: 'property-floor-coverage', version: 1, buildingId: plan.building.id, modelRevision: plan.modelRevision,
+      source: '合成复核', floors: [{ id: 'lv-1', label: '1层' }, { id: 'lv-2', label: '2层' }],
+      rows: [{ id: 'doc-line', source: '合成共有表', floorExpression: '1-2层', publishedCount: 2,
+        areaPerFloorM2: 10, commonPartId: 'pool-a' }],
+    };
+    expect(await run(data, plan)).toMatchObject({ status: 'success', reconciliation: { distributed: 53 },
+      commonFloorReconciliation: { status: 'matched', rows: [{ commonPartM2: 20, differenceM2: 0 }] } });
+    const row = plan.commonFloorCoverage.rows[0];
+    row.areaPerFloorM2 = 10.01;
+    expect(await inspectShanghaiPropertyArea(path => data.get(path), JSON.stringify(plan))).toMatchObject({
+      status: 'input-incomplete', diagnostics: [{ field: 'pool-a' }],
+      commonFloorReconciliation: { rows: [{ differenceM2: 0.02 }] },
+    });
+    row.areaPerFloorM2 = 10;
+    data.set('global/level.csv', 'id,elevation\nlv-1,0\nlv-2,0');
+    expect(await run(data, plan)).toMatchObject({ status: 'input-incomplete',
+      diagnostics: [{ field: 'pool-a', message: expect.stringContaining('标高重复') }] });
+    data.set('global/level.csv', 'id,elevation\nlv-1,0');
+    expect(await run(data, plan)).toMatchObject({ status: 'input-incomplete',
+      diagnostics: [{ field: 'pool-a', message: expect.stringContaining('lv-2') }] });
+    plan.commonFloorCoverage.modelRevision = 'old';
+    expect(await run(data, plan)).toMatchObject({ status: 'input-incomplete', diagnostics: [{ field: 'commonFloorCoverage' }] });
+  });
+
   it('按同幢门栋分别计费并将下级共有纳入全幢分母', async () => {
     const { data, plan } = entranceFixture();
     expect(await inspectShanghaiPropertyArea(path => data.get(path), JSON.stringify(plan))).toMatchObject({
@@ -110,9 +175,25 @@ describe('成套住宅门栋分摊', () => {
   it('列出幢总量差额与共有台账的差值，保留待核状态', async () => {
     const { data, plan } = entranceFixture();
     plan.gross = { id: 'gross', basis: 'building-perimeter', source: '合成复核', areaM2: 260.07 };
-    expect(await run(data, plan)).toMatchObject({ status: 'input-incomplete', diagnostics: [{
+    expect(await run(data, plan)).toMatchObject({ status: 'input-incomplete', commonBalanceEvidence: {
+      rawDifferenceM2: 0.07, displayedDifferenceM2: 0.07, adoptedDifferenceM2: 0.07,
+      totals: [{ label: 'gross', rawM2: 260.07 }, { label: 'units', rawM2: 200 }, { label: 'deductions', rawM2: 7 },
+        { label: 'balance', rawM2: 53.07 }, { label: 'common', rawM2: 53 }],
+    }, diagnostics: [{
       field: 'common', kind: 'conflict', message: expect.stringContaining('差额减台账为 0.07 m²'),
     }] });
+  });
+
+  it('区分原值差与各合计取位后的差值', async () => {
+    const { data, plan } = entranceFixture();
+    const common = plan.common.parts[0];
+    plan.common.parts[0] = { ...common, areaM2: 20.004 };
+    expect(await inspectShanghaiPropertyArea(path => data.get(path), JSON.stringify(plan))).toMatchObject({
+      status: 'ready-for-review', commonBalanceEvidence: {
+        rawDifferenceM2: -0.004, displayedDifferenceM2: 0, adoptedDifferenceM2: 0,
+        items: expect.arrayContaining([expect.objectContaining({ id: 'pool-a', rawM2: 20.004 })]),
+      },
+    });
   });
 
   it('对照公布值并在分摊被阻断时保留表内与台账差异', async () => {

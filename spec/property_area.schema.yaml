@@ -40,6 +40,21 @@ boundary_lengths:
   steps: "Compute horizontal endpoint distance in metres from source coordinates, round to 0.01 m and record the difference. Keep ring and segment ordinals, outer or hole roles, endpoints and scoped geometry source."
   diagnostics: "Pure area records and outlines marked as curve tessellation (boundary_approximation or embedded boundaryApproximation) have unavailable lengths. Duplicate vertices and geometrically short segments rounded to zero are marked separately."
   use: "The report field boundaryLengths provides an audit of the adopted geometry. Polygon area and the allocation continue to use the approved closed coordinates."
+common_balance_evidence:
+  report: "After measuring all parts, commonBalanceEvidence records the gross, unit, deduction and common areas, their source references and three signed differences."
+  differences: "rawDifferenceM2 uses unrounded inputs. displayedDifferenceM2 subtracts the independently rounded common subtotal from the rounded building residual. adoptedDifferenceM2 uses the adopted building and deduction amounts and the sum of individually rounded unit areas."
+  use: "Available on preflight or execution reports, including when the common-ledger comparison blocks allocation. It preserves the measured inputs for review."
+  comparison: "Compare reports with the same parcelId and buildingId, explicit modelRevision, and complete raw area items. Match by stable part ID and report additions, removals, source changes and signed impacts. Gross contributes positively and the remaining items reduce the raw difference."
+floor_coverage:
+  input: "Standalone property-floor-coverage version 1 with buildingId, source, the reviewed floors [{id,label,aliases}], and rows [{id,floorExpression,publishedCount,areaPerFloorM2,source}]."
+  verification: "Expand comma-separated floor labels and ascending numeric ranges. Resolve each label against the reviewed floor list. Parenthetical and named labels require a corresponding explicit label or alias."
+  report: "Retain physical floor IDs and compare the distinct count with the published multiplier. Omit checked area for duplicate, missing or conflicting floor references. Verified areas in this inspection do not modify the approved allocation inputs."
+  plan_binding: "Optional property_area.json commonFloorCoverage. Include the current modelRevision and a commonPartId per row. Bind to the same building and unique global/level.csv records. Each common part can be referenced once. Compare using 0.01 m² and bind a single-floor geometry only to that same floor."
+project_summary:
+  input: "Standalone JSON with version 1, parcelId, source, the full buildingIds roster, published areas with a source, and buildings with a buildingId and source."
+  areas: "Each published or building record can contain grossM2, aboveGroundM2 and undergroundM2. An omitted value stays unknown. Zero is an explicit reported value."
+  special_use: "A building may include its specialUseLedger. The ledger must share the parcel and building IDs. Its listed areas provide a separate coverage check against that building and contribute no additional area to project totals."
+  report: "Compare each published project metric only when all roster buildings supply the metric. Retain listed subtotals, missing building IDs, signed differences and source records."
 special_use_ledger:
   input: "Version 1, parcelId, buildingId, source, coverage (selected, underground, building), items and optional publishedTotals {buildingM2, undergroundM2, source}."
   items: "Unique id, label, location (above-ground or underground), floorRef, role (independent-use, non-allocatable, unit-attachment, unit-private, allocatable-common or separately-reported), source and measured areaM2. Unit roles require a scoped unitId. Use separately-reported for source figures pending classification. Each linked row must reference a unique adopted part of a confirmed classification."
@@ -78,6 +93,9 @@ residential_entrance_profile:
   entrance: "Each entrance group has entranceId, source, beneficiaryUnitIds and partIds. The beneficiary list must match every unit in the corresponding reviewed entrance roster. A shared part belongs to exactly one group. serviceScopeRef can retain a survey service code without interpreting its wildcards."
   calculation: "The whole-building denominator includes the unit bases and lower-tier common areas. Multiply the applicable factors before rounding each unit's share. Retain the gross-to-ledger discrepancy as a conflict and report rounding residue separately."
   report: "Returns tieredPools, each unit's entranceId and allocation path, adopted deductions, raw and rounded areas, and reconciliation."
+service_scope_review:
+  input: "Optional group.serviceScopeReview records buildingId, modelRevision, reference, source and the independently reviewed beneficiaryUnitIds."
+  validation: "Compare reference with serviceScopeRef and match the current physical building and model revision. Require the exact same scoped unit ID set in the source review and allocation group. Keep missing and unexpected units in serviceScopeVerification."
 non_suite_residential_profile:
   profile: sh-property-2022-non-suite-housing
   scope: "New survey of one reviewed non-suite residential building. building.scope is whole-non-suite-residential-building."
@@ -150,3 +168,18 @@ building_ledger_report:
   rows: "Accepted candidate room reviews keyed by floor and room identifier, including the reviewed polygon, area, use, recipients and provenance."
   result: "Pending, conflict or balanced, with review issues, unit subtotals and category totals. Comparison is performed after independent accumulation and rounding to 0.01 m²."
   use: "Web candidate reconciliation report. The approved allocation input remains property_area.json."
+measurement_table_import:
+  headers: [宗地编号, 物理幢号, 模型版本, 记录类别, 分项编号, 权属单元, 门栋, 面积（m²）, 来源]
+  encoding: "UTF-8 tab separated text, at most 2,000 rows and 512 KiB."
+  scope: "Every row must match the existing draft parcel and physical building and the active export revision."
+  roster: "Independent ownership source per scoped unit. The entrance profile requires a door entrance identifier for a roster row."
+  measurements: "Plain decimal square metres with an explicit supported basis and source. Scoped unit identifiers must resolve to the draft roster or the same batch."
+  merge: "Adds new identifiers and skips identical values. An invalid row, duplicate input row or conflicting existing value blocks the batch."
+  review: "An adopted candidate resets the allocation review. Benefit scopes and groups require independent review."
+survey_history:
+  file: property_survey_history.json
+  version: 1
+  snapshot: "survey_versions/<version ID>.zip contains the single-building report, available attachments, and frozen calculation JSON."
+  entry: "UUID, parcel ID, physical building ID, model revision, calculation status, pending items, compiler, time, source, byte length and SHA-256."
+  review: "Optional internal area review conclusion, reviewer, source and time fixed to a single snapshot. Changes use a new snapshot."
+  comparison: "Validate both snapshots and compare successfully calculated versions of the same parcel and physical building by scoped unit ID."

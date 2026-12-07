@@ -1,0 +1,14 @@
+{
+  "kind": "property-floor-coverage",
+  "version": 1,
+  "buildingId": "B1",
+  "source": "合成自然层复核表",
+  "floors": [
+    { "id": "lv-2", "label": "2层" },
+    { "id": "lv-3", "label": "3层" },
+    { "id": "lv-4", "label": "5层", "aliases": ["5(4)"] }
+  ],
+  "rows": [
+    { "id": "stair", "floorExpression": "2-3,5(4)层", "publishedCount": 3, "areaPerFloorM2": 10.33, "source": "合成共有表" }
+  ]
+}

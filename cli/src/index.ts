@@ -1,12 +1,12 @@
 import { Command } from 'commander';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { build, validateOnly } from './build/index.js';
 import { buildRegistry, getSpecDir } from './schema/registry.js';
 import { schemaIndexLines, schemaTableLines } from './schema/schema-text.js';
 import { discoverLayout, listFiles } from './utils/fs.js';
 import { readCsv } from './utils/csv.js';
 import type { RulePackageEntryV1 } from './engineering/rule-package.js';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 declare const CLI_VERSION: string;
@@ -470,6 +470,93 @@ program.command('area-special-use <ledger>')
     const report = inspectPropertySpecialUseLedger(JSON.parse(readFileSync(file, 'utf8')));
     writeEngineeringJson(report, opts.output, true);
     if (report.status === 'pending') process.exitCode = 1;
+  }));
+
+program.command('area-project-summary <input>')
+  .description('Reconcile published area totals across physical buildings in one parcel')
+  .option('-o, --output <file>', 'Write the project reconciliation report')
+  .action((file, opts) => engineeringAction(async () => {
+    const { reconcilePropertyProject } = await import('./area/property-project-summary.js');
+    const report = reconcilePropertyProject(JSON.parse(readFileSync(file, 'utf8')));
+    writeEngineeringJson(report, opts.output, true);
+    if (report.status !== 'matched') process.exitCode = 1;
+  }));
+
+program.command('area-floor-coverage <input>')
+  .description('Check floor expressions and repeated floor counts in a property survey statement')
+  .option('-o, --output <file>', 'Write the floor coverage report')
+  .action((file, opts) => engineeringAction(async () => {
+    const { inspectPropertyFloorCoverage } = await import('./area/property-floor-coverage.js');
+    const report = inspectPropertyFloorCoverage(JSON.parse(readFileSync(file, 'utf8')));
+    writeEngineeringJson(report, opts.output, true);
+    if (report.status === 'pending') process.exitCode = 1;
+  }));
+
+program.command('area-balance-compare <before> <after>')
+  .description('Compare two common-area ledger balance reports for the same parcel and building')
+  .option('-o, --output <file>', 'Write the comparison report')
+  .action((before, after, opts) => engineeringAction(async () => {
+    const { comparePropertyBalances } = await import('./area/property-balance-comparison.js');
+    const read = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
+    writeEngineeringJson(comparePropertyBalances(read(before), read(after)), opts.output, true);
+  }));
+
+program.command('area-survey-draft <project>')
+  .description('Render a printable property survey draft from a BIMDown project')
+  .option('-c, --config <file>', 'Use evidence JSON instead of property_area.json in the project')
+  .option('-o, --output <file>', 'Write the printable HTML draft')
+  .option('--bundle <file>', 'Write a ZIP with the draft and verified attachments')
+  .action((project, opts) => engineeringAction(async () => {
+    if (opts.output && opts.bundle) throw new Error('Use either --output or --bundle.');
+    const { renderPropertySurveyProject } = await import('./area/project.js');
+    const draft = await renderPropertySurveyProject(project, opts.config ? readFileSync(opts.config, 'utf8') : undefined,
+      Boolean(opts.bundle));
+    if (opts.bundle && draft.archive) writeFileSync(opts.bundle, draft.archive, { flag: 'wx' });
+    else if (opts.output) writeFileSync(opts.output, draft.html, { flag: 'wx' });
+    else console.log(draft.html);
+    if (draft.status === 'input-incomplete') process.exitCode = 1;
+    else if (draft.hasReviewIssues) process.exitCode = 2;
+  }));
+
+program.command('area-survey-history <project>')
+  .description('Verify archived survey versions or compare two versions of one building')
+  .option('--compare <ids...>', 'Compare the baseline and current version IDs')
+  .option('-o, --output <file>', 'Write JSON')
+  .action((project, opts) => engineeringAction(async () => {
+    const { inspectPropertySurveyHistoryProject } = await import('./area/project.js');
+    if (opts.compare && opts.compare.length !== 2) throw new Error('--compare requires the baseline and current version IDs');
+    const result = await inspectPropertySurveyHistoryProject(project, opts.compare);
+    writeEngineeringJson(result, opts.output, true);
+    if (result.status === 'unavailable' || result.status === 'pending') process.exitCode = 1;
+  }));
+
+program.command('area-survey-assemble <roster> [bundles...]')
+  .description('Assemble single-building survey bundles for one parcel')
+  .requiredOption('-o, --output <file>', 'Write the parcel index and single-building ZIPs')
+  .action((roster, bundles: string[], opts) => engineeringAction(async () => {
+    const { assembleParcelSurveys, packageParcelSurveys, PARCEL_BUILDING_LIMIT, PARCEL_BUNDLE_LIMIT, SURVEY_BUNDLE_LIMIT } =
+      await import('./area/property-survey-bundle.js');
+    const sources = bundles.map(path => ({ path, size: statSync(path).size }));
+    if (statSync(roster).size > 1024 * 1024) throw new Error('幢清单不能超过 1 MiB。');
+    if (sources.length > PARCEL_BUILDING_LIMIT || sources.some(file => file.size > SURVEY_BUNDLE_LIMIT) ||
+      sources.reduce((sum, file) => sum + file.size, 0) > PARCEL_BUNDLE_LIMIT)
+      throw new Error('每次汇编最多 50 个单幢包，单包 55 MiB，合计 150 MiB。');
+    const assembly = assembleParcelSurveys(JSON.parse(readFileSync(roster, 'utf8').replace(/^\uFEFF/, '')),
+      sources.map(file => ({ name: basename(file.path), archive: readFileSync(file.path) })));
+    writeFileSync(opts.output, packageParcelSurveys(assembly), { flag: 'wx' });
+    if (assembly.summary.status !== 'ready') process.exitCode = assembly.summary.status === 'incomplete' ? 1 : 2;
+  }));
+
+program.command('area-property-import <project> <tsv>')
+  .description('Preview scoped survey measurements and the proposed property area draft')
+  .option('-c, --config <file>', 'Use this draft instead of property_area.json from the project')
+  .option('-o, --output <file>', 'Write the preview and proposed draft as JSON')
+  .action((project, tsv, opts) => engineeringAction(async () => {
+    const { previewPropertyMeasurementProject } = await import('./area/project.js');
+    const result = previewPropertyMeasurementProject(project, readFileSync(tsv, 'utf8'),
+      opts.config ? readFileSync(opts.config, 'utf8') : undefined);
+    writeEngineeringJson(result, opts.output, true);
+    if (result.status === 'blocked') process.exitCode = 1;
   }));
 
 program.command('engineering-check <input>')
