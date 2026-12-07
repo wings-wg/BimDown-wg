@@ -3,6 +3,8 @@ import { useDataSource } from 'bimdown-editor';
 import { compareSurveyVersions, SURVEY_HISTORY_PATH, surveyVersionCanAccept, type SurveyHistory,
   type SurveyVersionReview } from './core/property-survey-history.js';
 import { loadSurveyHistory, openSurveyVersion, saveSurveyVersion, saveSurveyVersionReview } from './property-survey-storage.js';
+import { readBuildingSurvey } from './core/property-survey-bundle.js';
+import { replayPropertySurvey } from './core/property-survey-replay.js';
 
 const labels = { success: '已复算', 'input-incomplete': '证据待补', 'ready-for-review': '待复算',
   reviewed: '面积复核通过', returned: '已退回', added: '新增', removed: '移除', changed: '变化' };
@@ -23,6 +25,7 @@ export function PropertySurveyHistory({ capture, busy, download }: {
   const [decision, setDecision] = useState<SurveyVersionReview['decision']>('returned');
   const [comparison, setComparison] = useState<ReturnType<typeof compareSurveyVersions>>();
   const [working, setWorking] = useState(false);
+  const [replay, setReplay] = useState<{ id: string; result: Awaited<ReturnType<typeof replayPropertySurvey>> }>();
   const [error, setError] = useState('');
   const currentSource = useRef(ds);
   currentSource.current = ds;
@@ -31,6 +34,7 @@ export function PropertySurveyHistory({ capture, busy, download }: {
     let sequence = 0;
     setHistory(undefined);
     setComparison(undefined);
+    setReplay(undefined);
     setSelectedId('');
     setBaselineId('');
     setWorking(false);
@@ -107,6 +111,16 @@ export function PropertySurveyHistory({ capture, busy, download }: {
         if (current()) download(`property-survey-${selected.id}.zip`, archive.bytes, 'application/zip');
       })}>下载归档报告及附件</button>{' '}
       <button type="button" onClick={() => download(SURVEY_HISTORY_PATH, JSON.stringify(history, null, 2))}>下载版本台账</button>
+      <button type="button" disabled={disabled} onClick={() => void run(async current => {
+        setReplay(undefined);
+        const { bytes } = await openSurveyVersion(ds, selected);
+        const { calculation } = readBuildingSurvey(new Uint8Array(bytes), true);
+        const result = await replayPropertySurvey(calculation!);
+        if (current()) setReplay({ id: selected.id, result });
+      })}>验证离线复算</button>
+      {replay?.id === selected.id && <p role="status">{replay.result.status === 'matched'
+        ? '离线复算与归档记录一致。' : replay.result.status === 'unavailable' ? replay.result.diagnostic
+          : `离线复算存在差异，涉及 ${[...replay.result.changedFields, ...replay.result.missing, ...replay.result.unused].join('、')}。`}</p>}
       {selected.review ? <p>{labels[selected.review.decision]} · {selected.review.author} · {new Date(selected.review.at).toLocaleString()} · {selected.review.source}</p>
         : <fieldset disabled={disabled || !ds.fetchBinary}>
           <legend>记录内部面积复核</legend>

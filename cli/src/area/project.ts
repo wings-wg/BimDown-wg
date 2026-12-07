@@ -7,6 +7,7 @@ import { propertySurveyScope, readSurveyProjectName, renderPropertySurveyDraft }
 import { inspectSurveyAttachments, SURVEY_ATTACHMENTS_PATH } from './property-survey-attachments.js';
 import { previewPropertyMeasurementImport } from './property-measurement-import.js';
 import { packagePropertySurvey } from './property-survey-bundle.js';
+import { capturePropertySurveyReplay } from './property-survey-replay.js';
 import { compareSurveyVersions, inspectSurveyVersion, parseSurveyHistory, SURVEY_HISTORY_PATH, surveyVersionPath,
   type SurveyVersion } from './property-survey-history.js';
 
@@ -34,10 +35,11 @@ export function previewPropertyMeasurementProject(path: string, table: string, d
   return previewPropertyMeasurementImport(draftText ?? read(PROPERTY_AREA_PATH) ?? '', table, metadata?.engineering_revision);
 }
 
-export async function renderPropertySurveyProject(path: string, planText?: string, bundle = false) {
+export async function renderPropertySurveyProject(path: string, planText?: string, bundle = false, replayInputs = false) {
   const { readText: read, readAttachment } = openProjectFiles(path);
   const plan = planText ?? read(PROPERTY_AREA_PATH);
-  const result = await executeShanghaiPropertyArea(read, plan);
+  const captured = replayInputs ? await capturePropertySurveyReplay('calculate', read, plan) : undefined;
+  const result = captured?.result ?? await executeShanghaiPropertyArea(read, plan);
   const projectName = readSurveyProjectName(read('project_metadata.json'));
   const scope = propertySurveyScope(result, plan);
   const attachments = await inspectSurveyAttachments(read(SURVEY_ATTACHMENTS_PATH), scope,
@@ -46,7 +48,7 @@ export async function renderPropertySurveyProject(path: string, planText?: strin
     (result.surveyVerification && result.surveyVerification.status !== 'within-limit') ||
     (result.publishedComparison && result.publishedComparison.status !== 'matched'));
   const html = renderPropertySurveyDraft(result, projectName, { attachments, includeAttachmentLinks: bundle, scope });
-  const archive = bundle ? packagePropertySurvey(result, scope, html, attachments) : undefined;
+  const archive = bundle ? packagePropertySurvey(result, scope, html, attachments, captured?.replay) : undefined;
   return { status: result.status, hasReviewIssues, html, archive };
 }
 

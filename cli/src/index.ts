@@ -506,16 +506,31 @@ program.command('area-survey-draft <project>')
   .option('-c, --config <file>', 'Use evidence JSON instead of property_area.json in the project')
   .option('-o, --output <file>', 'Write the printable HTML draft')
   .option('--bundle <file>', 'Write a ZIP with the draft and verified attachments')
+  .option('--replay-inputs', 'Include the evidence read by the area calculation in the bundle')
   .action((project, opts) => engineeringAction(async () => {
     if (opts.output && opts.bundle) throw new Error('Use either --output or --bundle.');
+    if (opts.replayInputs && !opts.bundle) throw new Error('--replay-inputs requires --bundle.');
     const { renderPropertySurveyProject } = await import('./area/project.js');
     const draft = await renderPropertySurveyProject(project, opts.config ? readFileSync(opts.config, 'utf8') : undefined,
-      Boolean(opts.bundle));
+      Boolean(opts.bundle), Boolean(opts.replayInputs));
     if (opts.bundle && draft.archive) writeFileSync(opts.bundle, draft.archive, { flag: 'wx' });
     else if (opts.output) writeFileSync(opts.output, draft.html, { flag: 'wx' });
     else console.log(draft.html);
     if (draft.status === 'input-incomplete') process.exitCode = 1;
     else if (draft.hasReviewIssues) process.exitCode = 2;
+  }));
+
+program.command('area-survey-replay <archive>')
+  .description('Recalculate a survey from the evidence captured inside its ZIP')
+  .option('-o, --output <file>', 'Write the replay verification JSON')
+  .action((archive, opts) => engineeringAction(async () => {
+    const { readBuildingSurvey, SURVEY_BUNDLE_LIMIT } = await import('./area/property-survey-bundle.js');
+    const { replayPropertySurvey } = await import('./area/property-survey-replay.js');
+    if (statSync(archive).size > SURVEY_BUNDLE_LIMIT) throw new Error('单幢包不能超过 55 MiB。');
+    const { calculation } = readBuildingSurvey(readFileSync(archive), true);
+    const result = await replayPropertySurvey(calculation!);
+    writeEngineeringJson(result, opts.output, true);
+    if (result.status !== 'matched') process.exitCode = 1;
   }));
 
 program.command('area-survey-history <project>')

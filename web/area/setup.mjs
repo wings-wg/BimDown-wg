@@ -76,7 +76,7 @@ for (const file of ['shanghai-property.ts', 'property-model-evidence.ts', 'prope
   'tiered-property-allocation.ts', 'local-residential-allocation.ts', 'property-survey-tolerance.ts', 'property-boundary-lengths.ts',
   'property-published-results.ts', 'property-special-use.ts', 'property-project-summary.ts', 'property-floor-coverage.ts',
   'property-balance-comparison.ts', 'property-survey-draft.ts', 'property-survey-attachments.ts', 'property-measurement-import.ts',
-  'property-survey-bundle.ts', 'property-survey-history.ts']) {
+  'property-survey-bundle.ts', 'property-survey-history.ts', 'property-survey-replay.ts']) {
   const next = readFileSync(join(root, 'cli', 'src', 'area', file), 'utf8')
     .replaceAll("'../engineering/", "'../../check/core/")
     .replaceAll("'../geo/", "'../../check/geo/")
