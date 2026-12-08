@@ -19,6 +19,7 @@
 - [模块与职责](ARCHITECTURE.md)
 - [里程碑及验收](ROADMAP.md)
 - [现状与验证缺口](STATUS.md)
+- [条款可执行性对照（T-07 基线）](条款可执行性对照.md)
 - [ResearchStudio-Idea 研究工作流](RESEARCHSTUDIO_IDEA.md)
 - [仓库开发约定](../AGENTS.md)
 - [面积模块输入与限制](../cli/src/area/README.md)

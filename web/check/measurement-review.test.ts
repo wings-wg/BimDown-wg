@@ -2,7 +2,7 @@ import { runModelCheckWithReplay, replayModelCheck } from './check-replay.js';
 import { describe, expect, it } from 'vitest';
 import { offlineModel, offlineRules } from './pal-offline-fixture.js';
 import { readCheckLevels, runModelCheck } from './check-model.js';
-import { blankMeasurementReview, getMeasurementReview, readMeasurementReview, saveMeasurementReview, type MeasurementReview } from './measurement-review.js';
+import { blankMeasurementReview, getMeasurementReview, readMeasurementReview, saveMeasurementReview, slabModelCandidate, type MeasurementReview } from './measurement-review.js';
 import { objectId, readScopedToolMeasurements, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import { INDOOR_OUTDOOR_ELEVATION_DIFFERENCE, TOOL_PROFILES, toolId, verifyToolRecipe, type ToolEntry, type ToolRecipe } from './core/tool-recipes.js';
 import { compareModelCheckReports } from './report-comparison.js';
@@ -16,6 +16,19 @@ const allItems = offlineRules();
 const slabItem = allItems.find(item => item.id === 'JG-03')!;
 const heightItem = allItems.find(item => item.id === 'JT-03')!;
 const slabKey = objectId({ scope: 'lv-1', table: 'structure_slab', id: 's-1' });
+
+it('仅从相同投影的恒厚单一结构层提取顶底面候选', () => {
+  const face = (z: number, x = 2) => ({ kind: 'horizontal', horizontalElevationM: z,
+    loopsM: [[[0, 0, z], [x, 0, z], [x, 2, z], [0, 2, z]]] });
+  const side = (value: ReturnType<typeof face>) => ({ status: 'available', faces: [value] });
+  const physicalSurfaces = { unit: 'm', frame: 'revit-host-internal-xyz', top: side(face(0.1)), bottom: side(face(0)) };
+  const facts = { layers: [{ function: 'Structure', typeLayerWidthM: 0.1 }], variableLayerIndex: -1, physicalSurfaces };
+  expect(slabModelCandidate(facts)).toMatchObject({ status: 'candidate', upper: 0.1, lower: 0 });
+  expect(slabModelCandidate(undefined)).toEqual({ status: 'missing' });
+  expect(slabModelCandidate({ ...facts, variableLayerIndex: 0 })).toEqual({ status: 'ambiguous' });
+  expect(slabModelCandidate({ ...facts, physicalSurfaces: { ...physicalSurfaces, bottom: side(face(0, 1)) } }))
+    .toEqual({ status: 'ambiguous' });
+});
 const roomKey = objectId({ scope: 'lv-1', table: 'space', id: 'r-1' });
 const draft = (concept = slab, value = '100'): MeasurementReview => ({ ...blankMeasurementReview, decision: 'applies',
   applicabilitySource: '合成适用性复核', measurements: { [concept]: { value, unit: 'mm', source: '合成量测复核记录' } } });

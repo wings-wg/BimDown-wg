@@ -506,16 +506,31 @@ program.command('area-survey-draft <project>')
   .option('-c, --config <file>', 'Use evidence JSON instead of property_area.json in the project')
   .option('-o, --output <file>', 'Write the printable HTML draft')
   .option('--bundle <file>', 'Write a ZIP with the draft and verified attachments')
+  .option('--replay-inputs', 'Include the evidence read by the area calculation in the bundle')
   .action((project, opts) => engineeringAction(async () => {
     if (opts.output && opts.bundle) throw new Error('Use either --output or --bundle.');
+    if (opts.replayInputs && !opts.bundle) throw new Error('--replay-inputs requires --bundle.');
     const { renderPropertySurveyProject } = await import('./area/project.js');
     const draft = await renderPropertySurveyProject(project, opts.config ? readFileSync(opts.config, 'utf8') : undefined,
-      Boolean(opts.bundle));
+      Boolean(opts.bundle), Boolean(opts.replayInputs));
     if (opts.bundle && draft.archive) writeFileSync(opts.bundle, draft.archive, { flag: 'wx' });
     else if (opts.output) writeFileSync(opts.output, draft.html, { flag: 'wx' });
     else console.log(draft.html);
     if (draft.status === 'input-incomplete') process.exitCode = 1;
     else if (draft.hasReviewIssues) process.exitCode = 2;
+  }));
+
+program.command('area-survey-replay <archive>')
+  .description('Recalculate a survey from the evidence captured inside its ZIP')
+  .option('-o, --output <file>', 'Write the replay verification JSON')
+  .action((archive, opts) => engineeringAction(async () => {
+    const { readBuildingSurvey, SURVEY_BUNDLE_LIMIT } = await import('./area/property-survey-bundle.js');
+    const { replayPropertySurvey } = await import('./area/property-survey-replay.js');
+    if (statSync(archive).size > SURVEY_BUNDLE_LIMIT) throw new Error('单幢包不能超过 55 MiB。');
+    const { calculation } = readBuildingSurvey(readFileSync(archive), true);
+    const result = await replayPropertySurvey(calculation!);
+    writeEngineeringJson(result, opts.output, true);
+    if (result.status !== 'matched') process.exitCode = 1;
   }));
 
 program.command('area-survey-history <project>')
@@ -814,6 +829,71 @@ study.command('compare <baseline> <candidate>')
   }));
 
 const update = program.command('engineering-update').description('Validate versioned data, tool and program update records');
+
+program.command('engineering-structural-concrete-grade <project> <input>')
+  .alias('engineering-slab-concrete-grade')
+  .description('Check the reviewed JG-07 structural design concrete grade or verify an export update')
+  .option('--baseline <project>', 'Compare with a previous BIMDown export')
+  .option('-o, --output <file>', 'Write JSON')
+  .action((project, input, opts) => engineeringAction(async () => {
+    const { captureExportedObservations } = await import('./engineering/project-catalog.js');
+    const { evaluateSlabConcreteGrade, verifySlabConcreteGradeUpdate } = await import('./engineering/slab-concrete-grade.js');
+    const { rule, scope, acceptance } = JSON.parse(readFileSync(input, 'utf8').replace(/^\uFEFF/, ''));
+    const objects = scope.map((row: { object: { scope: string; table: string } }) => row.object) as { scope: string; table: string }[];
+    const capture = (path: string) => captureExportedObservations(path, objects.map(row => row.scope), objects.map(row => row.table));
+    const current = await capture(project);
+    if (opts.baseline) {
+      const result = verifySlabConcreteGradeUpdate(rule, scope, await capture(opts.baseline), current, acceptance);
+      writeEngineeringJson(result, opts.output, true);
+      if (!result.accepted) process.exitCode = 1;
+    } else {
+      const result = evaluateSlabConcreteGrade(rule, scope, current);
+      writeEngineeringJson(result, opts.output, true);
+      if (result.rows.some(row => row.status === 'fail' || row.status === 'indeterminate')) process.exitCode = 1;
+    }
+  }));
+
+program.command('engineering-slab-cover <project> <input>')
+  .description('Compare reviewed JG-07 slab cover design settings or verify an export update')
+  .option('--baseline <project>', 'Compare with a previous BIMDown export')
+  .option('-o, --output <file>', 'Write JSON')
+  .action((project, input, opts) => engineeringAction(async () => {
+    const { captureExportedObservations } = await import('./engineering/project-catalog.js');
+    const { evaluateSlabCover, verifySlabCoverUpdate } = await import('./engineering/slab-cover.js');
+    const { rule, scope, acceptance } = JSON.parse(readFileSync(input, 'utf8').replace(/^\uFEFF/, ''));
+    const capture = (path: string) => captureExportedObservations(path, scope.map((row: { object: { scope: string } }) => row.object.scope), 'structure_slab');
+    const current = await capture(project);
+    if (opts.baseline) {
+      const result = verifySlabCoverUpdate(rule, scope, await capture(opts.baseline), current, acceptance);
+      writeEngineeringJson(result, opts.output, true);
+      if (!result.accepted) process.exitCode = 1;
+    } else {
+      const result = evaluateSlabCover(rule, scope, current);
+      writeEngineeringJson(result, opts.output, true);
+      if (result.rows.some(row => row.status === 'fail' || row.status === 'indeterminate')) process.exitCode = 1;
+    }
+  }));
+
+program.command('engineering-window-airtightness <project> <input>')
+  .description('Check reviewed JN-02 window airtightness grade or verify an export update')
+  .option('--baseline <project>', 'Compare with a previous BIMDown export and produce update-ledger events')
+  .option('-o, --output <file>', 'Write JSON')
+  .action((project, input, opts) => engineeringAction(async () => {
+    const { captureWindowAirtightnessProject } = await import('./engineering/project-catalog.js');
+    const { evaluateWindowAirtightness, verifyWindowAirtightnessUpdate } = await import('./engineering/window-airtightness.js');
+    const { rule, scope, acceptance } = JSON.parse(readFileSync(input, 'utf8'));
+    const current = await captureWindowAirtightnessProject(project, scope);
+    if (opts.baseline) {
+      const baseline = await captureWindowAirtightnessProject(opts.baseline, scope);
+      const result = verifyWindowAirtightnessUpdate(rule, scope, baseline, current, acceptance);
+      writeEngineeringJson(result, opts.output, true);
+      if (!result.accepted) process.exitCode = 1;
+    } else {
+      const result = evaluateWindowAirtightness(rule, scope, current);
+      writeEngineeringJson(result, opts.output, true);
+      if (result.rows.some(row => row.status === 'fail' || row.status === 'indeterminate')) process.exitCode = 1;
+    }
+  }));
 update.command('window-guard <study> <supplement>')
   .description('Reverify one reviewed window guard record against a frozen study')
   .option('-o, --output <file>', 'Write snapshots, paired results, ledger and rollback target')

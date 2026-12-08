@@ -3,10 +3,34 @@ import { parseCsvText } from '../utils/csv-text.js';
 import { openProjectText } from '../utils/project-package.js';
 import { evidenceEnvelopeStatus, objectId, readModelCatalog, type ObjectRef } from './model-catalog.js';
 import type { ScalarEvidenceSet } from './rule-set.js';
+import type { WindowAirtightnessScope } from './window-airtightness.js';
 
 const METADATA = 'project_metadata.json';
 const EVIDENCE = 'engineering_evidence.json';
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+
+export async function captureWindowAirtightnessProject(project: string, scope: WindowAirtightnessScope[]) {
+  const result = await captureExportedObservations(project, scope.map(row => row.object.scope), 'window');
+  return { revision: result.revision, document: result.document, windowKeys: result.objectKeys };
+}
+
+export async function captureExportedObservations(project: string, scope: string[], table: string | string[]) {
+  const read = openProjectText(project);
+  const capture = new Map<string, string | null>();
+  const readFile = async (path: string) => {
+    const value = read(path) ?? null;
+    capture.set(path, value);
+    return value;
+  };
+  const scopes = [...new Set(scope)].map(id => ({ id, name: id }));
+  const [metadata, evidence, catalog] = await Promise.all([readFile(METADATA), readFile(EVIDENCE),
+    readModelCatalog(readFile, scopes, typeof table === 'string' ? [table] : [...new Set(table)], text => parseCsvText(text).rows)]);
+  for (const [path, value] of capture) {
+    if ((read(path) ?? null) !== value) throw new Error(`Project changed during capture: ${path}`);
+  }
+  return { revision: JSON.parse(metadata ?? 'null')?.engineering_revision, document: JSON.parse(evidence ?? 'null'),
+    objectKeys: [...catalog.objects.keys(), ...catalog.ambiguous] };
+}
 
 /** Capture the requested object tables and the evidence envelope as a reproducible catalog. */
 export async function inspectEngineeringProject(project: string, scopes: readonly string[], tables: readonly string[]) {

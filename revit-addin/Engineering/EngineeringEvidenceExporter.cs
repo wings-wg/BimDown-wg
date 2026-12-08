@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
+using Autodesk.Revit.DB.Structure;
 
 namespace BimDown.RevitAddin.Engineering;
 
@@ -39,6 +40,9 @@ internal static class EngineeringEvidenceExporter
         IEnumerable<ExportObject> exported, bool roomTableRequested, bool levelTableRequested)
     {
         var objects = exported.ToList();
+        var roomRefs = objects.Where(entry => entry.Object.Table == "space")
+            .ToLookup(entry => entry.RevitUniqueId, entry => entry.Object);
+        var phases = doc.Phases.Cast<Phase>().ToArray();
         // The same printed CSV elevations (not unrounded Revit levels) define pairing candidates.
         var byElevation = objects.Where(entry => entry.Object.Table == "level")
             .GroupBy(entry => Number(entry.Row, "elevation"))
@@ -74,14 +78,24 @@ internal static class EngineeringEvidenceExporter
                         wallFunction = wall.WallType.Function.ToString(),
                         wallTypeRevitUniqueId = wall.WallType.UniqueId,
                         structuralUsage = wall.StructuralUsage.ToString(),
+                        structuralConcreteGrade = entry.Object.Table == "structure_wall" ? ReadWallConcreteGrade(wall) : null,
+                        reinforcementCover = entry.Object.Table == "structure_wall" ? ReadReinforcementCover(wall) : null,
                         wallSides = PhysicalSurfaceEvidence.ReadWallSides(wall)
                     }, ["Confirm the building boundary, structural layer and applicable property measurement basis."]),
                     ("column" or "structure_column", FamilyInstance column) => new(entry.Object, entry.RevitUniqueId, new
                     {
                         columnTypeRevitUniqueId = column.Symbol?.UniqueId,
+                        structuralConcreteGrade = entry.Object.Table == "structure_column" ? ReadInstanceConcreteGrade(column) : null,
+                        reinforcementCover = entry.Object.Table == "structure_column" ? ReadReinforcementCover(column) : null,
                         horizontalFaces = PhysicalSurfaceEvidence.ReadColumnHorizontalFaces(column)
                     }, ["Confirm the section and elevation applicable to the reviewed column boundary."]),
-                    ("door", FamilyInstance door) => DoorEvidence(entry, door),
+                    ("beam", FamilyInstance beam) => new(entry.Object, entry.RevitUniqueId, new
+                    {
+                        beamTypeRevitUniqueId = beam.Symbol?.UniqueId,
+                        structuralConcreteGrade = ReadInstanceConcreteGrade(beam),
+                        reinforcementCover = ReadReinforcementCover(beam)
+                    }, ["Confirm the structural material grade and applicable design requirements."]),
+                    ("door", FamilyInstance door) => DoorEvidence(entry, door, phases, roomRefs),
                     ("window", FamilyInstance window) => WindowEvidence(entry, window),
                     ("railing", Railing railing) => RailingEvidence(entry, railing),
                     ("stair", Stairs stair) => StairEvidence(entry, stair, stair, "container"),
@@ -245,18 +259,218 @@ internal static class EngineeringEvidenceExporter
             structuralMaterialIndex = compound?.StructuralMaterialIndex,
             variableLayerIndex = compound?.VariableLayerIndex,
             layers,
+            structuralConcreteGrade = ReadLayerConcreteGrade(floor.Document, compound),
+            reinforcementCover = ReadReinforcementCover(floor),
             physicalSurfaces = PhysicalSurfaceEvidence.Read(floor)
         }, ["Confirm construction type, cast-in-place solid and cantilever status, and measure effective structural thickness."]);
     }
 
-    static Observation DoorEvidence(ExportObject entry, FamilyInstance door) =>
+    static object ReadWallConcreteGrade(Wall wall)
+    {
+        using var compound = wall.WallType.GetCompoundStructure();
+        return ReadLayerConcreteGrade(wall.Document, compound);
+    }
+
+    static object ReadInstanceConcreteGrade(FamilyInstance instance)
+    {
+        const string binding = "instance-structural-material";
+        var materialId = instance.StructuralMaterialId;
+        return materialId != ElementId.InvalidElementId && instance.Document.GetElement(materialId) is Material material
+            ? ReadConcreteMaterial(material, binding)
+            : new { status = "unresolved-material", binding };
+    }
+
+    static object ReadLayerConcreteGrade(Document document, CompoundStructure? compound)
+    {
+        if (compound is null || compound.LayerCount == 0)
+            return new { status = "missing-structural-layer" };
+        var layers = compound.GetLayers();
+        var index = compound.StructuralMaterialIndex;
+        var binding = "designated-layer";
+        if (index < 0)
+        {
+            var candidates = Enumerable.Range(0, layers.Count)
+                .Where(i => layers[i].Function == MaterialFunctionAssignment.Structure).ToArray();
+            if (candidates.Length != 1)
+                return new { status = candidates.Length == 0 ? "missing-structural-layer" : "ambiguous-structural-layer" };
+            index = candidates[0];
+            binding = "unique-structure-layer";
+        }
+        if (index >= layers.Count || layers[index].MaterialId == ElementId.InvalidElementId ||
+            document.GetElement(layers[index].MaterialId) is not Material material)
+            return new { status = "unresolved-material", layerIndex = index, binding };
+
+        return ReadConcreteMaterial(material, binding, index);
+    }
+
+    static object ReadConcreteMaterial(Material material, string binding, int? index = null)
+    {
+        const string gradeName = "BIMDown_ConcreteStrengthGrade";
+        const string basisName = "BIMDown_ConcreteGradeBasis";
+        const string sourceName = "BIMDown_ConcreteGradeSource";
+        using var asset = (material.Document.GetElement(material.StructuralAssetId) as PropertySetElement)?.GetStructuralAsset();
+        var assetClass = asset?.StructuralAssetClass.ToString();
+        var compression = asset?.StructuralAssetClass == StructuralAssetClass.Concrete ? asset.ConcreteCompression : (double?)null;
+        if (compression is double v && !double.IsFinite(v)) compression = null;
+        var grades = Parameters(gradeName);
+        var bases = Parameters(basisName);
+        var sources = Parameters(sourceName);
+        var valid = grades.Length == 1 && bases.Length == 1 && sources.Length == 1 &&
+            grades[0] is not null && bases[0] is not null && sources[0] is not null;
+        var grade = valid ? grades[0] : null;
+        var basis = valid ? bases[0] : null;
+        var source = valid ? sources[0] : null;
+        var status = valid ? "observed" : grades.Length + bases.Length + sources.Length == 0 ? "missing-grade" : "invalid-grade";
+        return new { status, layerIndex = index, binding, materialUniqueId = material.UniqueId,
+            materialName = material.Name, structuralAssetClass = assetClass, concreteCompressionInternal = compression,
+            grade, basis, source };
+
+        string?[] Parameters(string name) => material.GetParameters(name).Where(p => p.IsShared && p.HasValue)
+            .Select(p => p.StorageType == StorageType.String ? p.AsString()?.Trim() : null)
+            .Select(value => string.IsNullOrWhiteSpace(value) ? null : value).ToArray();
+    }
+
+    static object ReadReinforcementCover(Element host) => host is Wall
+        ? new
+        {
+            exterior = ReadCover(host, BuiltInParameter.CLEAR_COVER_EXTERIOR),
+            interior = ReadCover(host, BuiltInParameter.CLEAR_COVER_INTERIOR),
+            other = ReadCover(host, BuiltInParameter.CLEAR_COVER_OTHER)
+        }
+        : new
+        {
+            top = ReadCover(host, BuiltInParameter.CLEAR_COVER_TOP),
+            bottom = ReadCover(host, BuiltInParameter.CLEAR_COVER_BOTTOM),
+            other = ReadCover(host, BuiltInParameter.CLEAR_COVER_OTHER)
+        };
+
+    static object ReadCover(Element host, BuiltInParameter parameterId)
+    {
+        var parameter = host.get_Parameter(parameterId);
+        var source = parameterId.ToString();
+        if (parameter is not { HasValue: true, StorageType: StorageType.ElementId } ||
+            parameter.AsElementId() == ElementId.InvalidElementId)
+            return new { status = "missing", source };
+        if (host.Document.GetElement(parameter.AsElementId()) is not RebarCoverType cover)
+            return new { status = "unresolved", source };
+        var distanceM = UnitConverter.Length(cover.CoverDistance);
+        if (!double.IsFinite(distanceM) || distanceM < 0)
+            return new { status = "unresolved", source };
+        return new { status = "observed", source, coverTypeUniqueId = cover.UniqueId,
+            coverTypeName = cover.Name, distanceMm = Math.Round(distanceM * 1000, 6) };
+    }
+
+    static Observation DoorEvidence(ExportObject entry, FamilyInstance door, Phase[] phases,
+        ILookup<string, ObjectRef> roomRefs) =>
         new(entry.Object, entry.RevitUniqueId, new
         {
             source = "Revit door exporter parameters",
-            typeName = door.Symbol?.Name, hostRevitUniqueId = door.Host?.UniqueId,
+            typeName = door.Symbol?.Name, typeRevitUniqueId = door.Symbol?.UniqueId,
+            hostRevitUniqueId = door.Host?.UniqueId,
             nominalWidthM = Number(entry.Row, "width"), nominalHeightM = Number(entry.Row, "height"),
-            operation = entry.Row.GetValueOrDefault("operation")
-        }, ["Confirm door use and effective clear passage at the reviewed leaf angle and measurement line, accounting for frame and hardware."]);
+            operation = entry.Row.GetValueOrDefault("operation"),
+            doorFireProtection = ReadDoorFireProtection(door),
+            doorRoomRelation = ReadDoorRoomRelation(door, phases, roomRefs)
+        }, [
+            "Confirm door use and effective clear passage at the reviewed leaf angle and measurement line, accounting for frame and hardware.",
+            "Confirm the applicable phase, adjacent space use and fire protection requirements. Fire protection parameters describe model settings."
+        ]);
+
+    sealed record DoorParameterEvidence<T>(string Status, string? OwnerRevitUniqueId, T Value);
+
+    static object ReadDoorFireProtection(FamilyInstance door)
+    {
+        var symbol = door.Symbol;
+        var instanceRating = ReadRating(door);
+        var typeRating = ReadRating(symbol);
+        var instanceSelfClosing = ReadSelfClosing(door);
+        var typeSelfClosing = ReadSelfClosing(symbol);
+        return new
+        {
+            fireRating = new
+            {
+                source = "Revit FIRE_RATING",
+                instance = instanceRating, type = typeRating,
+                conflict = instanceRating.Value is { } rating && typeRating.Value is { } typeRatingValue &&
+                    !string.Equals(rating.Trim(), typeRatingValue.Trim(), StringComparison.Ordinal)
+            },
+            selfClosing = new
+            {
+                source = "Revit shared Yes/No parameter BIMDown_DoorSelfClosing",
+                instance = instanceSelfClosing, type = typeSelfClosing,
+                conflict = instanceSelfClosing.Value is { } configured && typeSelfClosing.Value is { } typeSelfClosingValue &&
+                    configured != typeSelfClosingValue
+            }
+        };
+
+        static DoorParameterEvidence<string?> ReadRating(Element? element)
+        {
+            var parameter = element?.get_Parameter(BuiltInParameter.FIRE_RATING);
+            if (parameter is not { HasValue: true }) return new("missing", element?.UniqueId, null);
+            if (parameter.StorageType != StorageType.String) return new("invalid", element?.UniqueId, null);
+            var value = parameter.AsString();
+            return string.IsNullOrWhiteSpace(value)
+                ? new("missing", element?.UniqueId, null)
+                : new("observed", element?.UniqueId, value);
+        }
+
+        static DoorParameterEvidence<bool?> ReadSelfClosing(Element? element)
+        {
+            const string name = "BIMDown_DoorSelfClosing";
+            var parameters = element?.GetParameters(name).Where(parameter => parameter.IsShared).ToArray() ?? [];
+            if (parameters.Length == 0) return new("missing", element?.UniqueId, null);
+            if (parameters.Length > 1 || parameters[0].StorageType != StorageType.Integer ||
+                parameters[0].Definition.GetDataType() != SpecTypeId.Boolean.YesNo)
+                return new("invalid", element?.UniqueId, null);
+            if (!parameters[0].HasValue) return new("missing", element?.UniqueId, null);
+            return parameters[0].AsInteger() switch
+            {
+                0 => new("observed", element?.UniqueId, false),
+                1 => new("observed", element?.UniqueId, true),
+                _ => new("invalid", element?.UniqueId, null)
+            };
+        }
+    }
+
+    static object ReadDoorRoomRelation(FamilyInstance door, Phase[] phases, ILookup<string, ObjectRef> roomRefs)
+    {
+        var relations = new List<object>();
+        foreach (var phase in phases)
+        {
+            var phaseStatus = door.GetPhaseStatus(phase.Id);
+            if (phaseStatus is not (ElementOnPhaseStatus.New or ElementOnPhaseStatus.Existing or ElementOnPhaseStatus.Temporary))
+                continue;
+            relations.Add(new
+            {
+                phaseRevitUniqueId = phase.UniqueId,
+                phaseName = phase.Name,
+                doorPhaseStatus = phaseStatus.ToString(),
+                from = ReadSide(door.get_FromRoom(phase)),
+                to = ReadSide(door.get_ToRoom(phase))
+            });
+        }
+        return new
+        {
+            status = relations.Count == 0 ? "no-applicable-phase" : "unreviewed",
+            source = "Revit FromRoom(Phase) and ToRoom(Phase)",
+            phases = relations
+        };
+
+        object ReadSide(Room? room)
+        {
+            if (room is null) return new { status = "no-room" };
+            var refs = roomRefs[room.UniqueId].ToArray();
+            var reference = refs.Length == 1 && refs[0].Scope != "global" ? refs[0] : null;
+            var status = refs.Length switch
+            {
+                0 => "not-exported",
+                1 when reference is null => "missing-level-scope",
+                1 => "bound",
+                _ => "ambiguous"
+            };
+            return new { status, revitUniqueId = room.UniqueId, room.Name, room.Number, @object = reference };
+        }
+    }
 
     static Observation WindowEvidence(ExportObject entry, FamilyInstance window)
     {
@@ -287,6 +501,7 @@ internal static class EngineeringEvidenceExporter
             nominalWidthM = Number(entry.Row, "width"),
             nominalHeightM = Number(entry.Row, "height"),
             operation = entry.Row.GetValueOrDefault("operation"),
+            windowAirtightness = ReadWindowAirtightness(window),
             windowPlacement = new
             {
                 status = "unreviewed",
@@ -295,6 +510,31 @@ internal static class EngineeringEvidenceExporter
                 headParameterM = head
             }
         }, [.. review]);
+    }
+
+    static object ReadWindowAirtightness(FamilyInstance window)
+    {
+        var instance = Read(window, "instance");
+        var type = window.Symbol is { } symbol ? Read(symbol, "type") : null;
+        return new { instance, type };
+
+        static object? Read(Element element, string scope)
+        {
+            const string gradeName = "BIMDown_AirtightnessGrade";
+            const string basisName = "BIMDown_AirtightnessBasis";
+            const string sourceName = "BIMDown_AirtightnessSource";
+            var grade = element.GetParameters(gradeName).Where(p => p.IsShared && p.HasValue).ToArray();
+            var basis = element.GetParameters(basisName).Where(p => p.IsShared && p.HasValue).ToArray();
+            var source = element.GetParameters(sourceName).Where(p => p.IsShared && p.HasValue).ToArray();
+            if (grade.Length + basis.Length + source.Length == 0) return null;
+            if (grade.Length != 1 || basis.Length != 1 || source.Length != 1 ||
+                grade[0].StorageType != StorageType.Integer || grade[0].AsInteger() <= 0 ||
+                basis[0].StorageType != StorageType.String || source[0].StorageType != StorageType.String ||
+                string.IsNullOrWhiteSpace(basis[0].AsString()) || string.IsNullOrWhiteSpace(source[0].AsString()))
+                return new { status = "invalid", scope, ownerRevitUniqueId = element.UniqueId };
+            return new { status = "observed", scope, ownerRevitUniqueId = element.UniqueId, grade = grade[0].AsInteger(),
+                basis = basis[0].AsString().Trim(), source = source[0].AsString().Trim() };
+        }
     }
 
     static double? InstanceLength(FamilyInstance instance, BuiltInParameter parameterId)

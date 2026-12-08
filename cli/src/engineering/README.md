@@ -119,6 +119,24 @@ node cli/dist/cli.js engineering-study compare /tmp/bimdown-baseline.json /tmp/b
 
 ## 更新台账
 
+### JG-07 楼板保护层设计设置
+
+```powershell
+node cli/dist/cli.js engineering-slab-cover new-export jg07-input.json --baseline old-export -o jg07-update.json
+```
+
+输入含 `rule`、`scope` 和可选的 `acceptance`。规则填写 `id: "JG-07"`、`source: {document, locator, text}`、`minimumMm`、`applicability` 和 `reviewer`。最低值须与经过项目复核的单一毫米下限一致。作用域逐板面记录 `object: {scope, table: "structure_slab", id}`、`revitUniqueId`、`face`（`top`、`bottom`、`other`）、`decision`（`applies` 或 `excluded`）及来源 `source`。采用同一输入中的各面时，需复核它们适用同一下限。
+
+省略 `--baseline` 时执行设计值比较。提供基线时，`acceptance` 须含 `id`、`actor`、`time` 和逐面的 `references`，每项为 `{revitUniqueId, face, status, source}`。命令使用同一规则比较两版，验收新增结果和既有结果，写入更新台账、回退目标摘要或拒绝原因。结果覆盖指定板面的模型设计设置。
+
+### JG-07 梁板柱墙混凝土强度等级
+
+```powershell
+node cli/dist/cli.js engineering-structural-concrete-grade new-export jg07-grade.json --baseline old-export -o jg07-grade-update.json
+```
+
+规则填写 `id: "JG-07"`、`source: {document, locator, text}`、`minimumGrade`、`basis`、`applicability` 和 `reviewer`，等级与已审核摘录中的单一 C 等级下限一致。逐构件作用域填写 `{object, revitUniqueId, decision, source, materialUniqueId, gradeSource}`。表可选 `beam`、`structure_slab`、`structure_column` 及 `structure_wall`，`decision` 取 `applies` 或 `excluded`。不同适用下限分开运行。两版验收填写 `acceptance: {id, actor, time, references}`，各参考项为 `{revitUniqueId, status, source}`。旧命令名 `engineering-slab-concrete-grade` 可继续使用。
+
 ```bash
 node cli/dist/cli.js engineering-update append request.json -o ledger-1.json
 node cli/dist/cli.js engineering-update append change.json --ledger ledger-1.json -o ledger-2.json

@@ -69,33 +69,67 @@ export async function getStoreyHeightDraft(snapshot: Snapshot, id: string, rule:
   return { saved: false, stale: resolution.status === 'stale', draft: { ...blankStoreyHeightDraft,
     ...(suggested?.mode === 'upper' && { mode: 'upper' as const, upperLevelId: suggested.id }) } };
 }
-export async function saveStoreyHeightReview(ds: Files, snapshot: Snapshot, id: string, rule: EngineeringRule, draft: StoreyHeightDraft) {
+export function consecutiveStoreyPairs(snapshot: Snapshot, rule: Rule) {
+  const { levels, scale } = snapshot.levelData;
+  const suggestions = suggestStoreyChoices(levels);
+  const floorNumber = (name: string) => Number(/^F([1-9]\d*)$/i.exec(name.trim())?.[1]);
+  return levels.flatMap(lower => {
+    const n = floorNumber(lower.name);
+    const key = storeyHeightReviewKey(lower.id, rule);
+    if (!Number.isSafeInteger(n) || snapshot.index.invalid || snapshot.index.entries.has(key)) return [];
+    const choice = suggestions.get(lower.id);
+    const upper = choice?.mode === 'upper' ? levels.find(row => row.id === choice.id) : undefined;
+    if (!upper || floorNumber(upper.name) !== n + 1 ||
+      levels.filter(row => floorNumber(row.name) === n || floorNumber(row.name) === n + 1).length !== 2) return [];
+    const heightM = storeyHeightMetres(lower.elevation, upper.elevation, scale);
+    if (heightM === undefined || levels.some(row => row.id !== lower.id && row.id !== upper.id &&
+      row.elevation !== undefined && row.elevation >= lower.elevation! && row.elevation <= upper.elevation!)) return [];
+    return [{ lower, upper, heightM }];
+  });
+}
+
+export function saveConsecutiveStoreyReviews(ds: Files, snapshot: Snapshot, rule: EngineeringRule, source: string) {
+  const drafts = consecutiveStoreyPairs(snapshot, rule).map(({ lower, upper }) => ({
+    id: lower.id, draft: { ...blankStoreyHeightDraft, mode: 'upper' as const, upperLevelId: upper.id, source },
+  }));
+  if (!drafts.length) throw new Error('没有可批量确认的连续楼层。');
+  return saveStoreyReviews(ds, snapshot, rule, drafts);
+}
+
+export function saveStoreyHeightReview(ds: Files, snapshot: Snapshot, id: string, rule: EngineeringRule, draft: StoreyHeightDraft) {
+  return saveStoreyReviews(ds, snapshot, rule, [{ id, draft }]);
+}
+
+async function saveStoreyReviews(ds: Files, snapshot: Snapshot, rule: EngineeringRule, drafts: { id: string; draft: StoreyHeightDraft }[]) {
   const write = async () => {
     const [raw, metadata, levels] = await Promise.all([readEngineeringEvidenceText(ds), ds.fetchText('project_metadata.json'), ds.fetchText('global/level.csv')]);
     if (raw !== snapshot.raw) throw new Error('工程证据已更新，请重新读取后再保存。');
     if (metadata !== snapshot.levelData.raw[0] || levels !== snapshot.levelData.raw[1]) throw new Error('楼层或单位已变化，请重新读取后复核。');
     validateRule(rule);
     if (rule.concept !== 'storey.architectural-height' || rule.unit !== 'm') throw new Error('只支持建筑层高标量规则。');
-    await getStoreyHeightDraft(snapshot, id, rule);
-    const lower = snapshot.levelData.levels.find(level => level.id === id);
-    if (!lower || !draft.source.trim() || !['upper', 'manual', 'excluded'].includes(draft.mode)) throw new Error('请选择楼层、复核方式并填写适用性及取数依据。');
-    const base = { object: { scope: 'global' as const, table: 'level' as const, id }, ruleId: rule.id, ruleVersion: rule.version,
-      applicability: rule.applicability, source: draft.source.trim(), reviewFingerprint: await storeyReviewFingerprint(snapshot.levelData, id, draft) };
-    let review: StoreyHeightReview;
-    if (draft.mode === 'upper') {
-      const upper = snapshot.levelData.levels.find(level => level.id === draft.upperLevelId);
-      if (!upper || !isStoreyPair(lower, upper) || storeyHeightMetres(lower.elevation, upper.elevation, snapshot.levelData.scale) === undefined)
-        throw new Error('配对需要标高有序、口径相容的建筑标高及受支持单位。');
-      review = { ...base, mode: 'upper', upperLevelId: upper.id };
-    } else if (draft.mode === 'manual') {
-      const heightM = draft.height.trim() ? manualHeightMetres(draft.height) : undefined;
-      if (heightM === undefined) throw new Error('手工建筑层高须为正的有限米值。');
-      review = { ...base, mode: 'manual', heightM };
-    } else review = { ...base, mode: 'excluded' };
     const value = raw === null ? { version: 1, modelRevision: snapshot.modelRevision, measurements: [], applicability: [] } : JSON.parse(raw);
-    const key = storeyHeightReviewKey(id, rule);
+    const updated = new Map<string, StoreyHeightReview>();
+    for (const { id, draft } of drafts) {
+      await getStoreyHeightDraft(snapshot, id, rule);
+      const lower = snapshot.levelData.levels.find(level => level.id === id);
+      if (!lower || !draft.source.trim() || !['upper', 'manual', 'excluded'].includes(draft.mode)) throw new Error('请选择楼层、复核方式并填写适用性及取数依据。');
+      const base = { object: { scope: 'global' as const, table: 'level' as const, id }, ruleId: rule.id, ruleVersion: rule.version,
+        applicability: rule.applicability, source: draft.source.trim(), reviewFingerprint: await storeyReviewFingerprint(snapshot.levelData, id, draft) };
+      let review: StoreyHeightReview;
+      if (draft.mode === 'upper') {
+        const upper = snapshot.levelData.levels.find(level => level.id === draft.upperLevelId);
+        if (!upper || !isStoreyPair(lower, upper) || storeyHeightMetres(lower.elevation, upper.elevation, snapshot.levelData.scale) === undefined)
+          throw new Error('配对需要标高有序、口径相容的建筑标高及受支持单位。');
+        review = { ...base, mode: 'upper', upperLevelId: upper.id };
+      } else if (draft.mode === 'manual') {
+        const heightM = draft.height.trim() ? manualHeightMetres(draft.height) : undefined;
+        if (heightM === undefined) throw new Error('手工建筑层高须为正的有限米值。');
+        review = { ...base, mode: 'manual', heightM };
+      } else review = { ...base, mode: 'excluded' };
+      updated.set(storeyHeightReviewKey(id, rule), review);
+    }
     value.storeyHeightReviews = [...(value.storeyHeightReviews ?? []).filter((entry: StoreyHeightReview) =>
-      storeyHeightReviewKey(entry.object.id, { id: entry.ruleId, version: entry.ruleVersion, applicability: entry.applicability }) !== key), review];
+      !updated.has(storeyHeightReviewKey(entry.object.id, { id: entry.ruleId, version: entry.ruleVersion, applicability: entry.applicability }))), ...updated.values()];
     const text = JSON.stringify(value, null, 2) + '\n'; const parsed = parseEvidence(text, snapshot.modelRevision);
     await ds.saveFile(TOOL_EVIDENCE_PATH, text);
     return { ...snapshot, raw: text, parsed, index: indexStoreyHeightReviews(parsed.storeyHeightReviews) };

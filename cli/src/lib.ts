@@ -126,6 +126,8 @@ export { diagnoseEngineeringBatch, runEngineeringBatch, type EngineeringBatch, t
 export { runEngineeringStudy, replayEngineeringStudy, compareEngineeringStudies, type EngineeringStudy, type EngineeringStudyRun } from './engineering/study.js';
 export { runWindowStudy, replayWindowStudy, compareWindowStudies, type WindowStudy, type WindowStudyRun } from './engineering/window-study.js';
 export { appendEngineeringUpdate, readEngineeringUpdates, type EngineeringUpdateEvent, type EngineeringUpdateLedger } from './engineering/updates.js';
+export { compileSlabCover, evaluateSlabCover, verifySlabCoverUpdate, type SlabCoverTarget } from './engineering/slab-cover.js';
+export { compileSlabConcreteGrade, evaluateSlabConcreteGrade, verifySlabConcreteGradeUpdate } from './engineering/slab-concrete-grade.js';
 export { verifyWindowGuardUpdate, type WindowGuardSupplement } from './engineering/window-guard-update.js';
 export { checkInventoryCount, countClassifiedMembers } from './engineering/inventory-count.js';
 

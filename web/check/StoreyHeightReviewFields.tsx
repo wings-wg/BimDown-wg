@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useDataSource } from 'bimdown-editor';
 import type { EngineeringRule } from './core/index.js';
 import { isStoreyPair, storeyHeightMetres } from './storey-height.js';
-import { blankStoreyHeightDraft, getStoreyHeightDraft, readStoreyHeightReview, saveStoreyHeightReview, type StoreyHeightDraft } from './storey-height-review.js';
+import { blankStoreyHeightDraft, consecutiveStoreyPairs, getStoreyHeightDraft, readStoreyHeightReview,
+  saveConsecutiveStoreyReviews, saveStoreyHeightReview, type StoreyHeightDraft } from './storey-height-review.js';
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 export function StoreyHeightReviewFields({ rule, revision, currentLevel, busy, onSaved }: {
   rule: EngineeringRule; revision: number; currentLevel: string; busy: boolean; onSaved: () => void;
@@ -12,14 +13,16 @@ export function StoreyHeightReviewFields({ rule, revision, currentLevel, busy, o
   const [selected, setSelected] = useState(''); const id = selected || currentLevel;
   const [review, setReview] = useState<Awaited<ReturnType<typeof getStoreyHeightDraft>>>();
   const [draft, setDraft] = useState(blankStoreyHeightDraft);
+  const [batchSource, setBatchSource] = useState('');
   const [dirty, setDirty] = useState(false); const [saving, setSaving] = useState(false);
   const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [reload, setReload] = useState(0);
   const request = useRef<AbortController>(undefined);
   const level = snapshot?.levelData.levels.find(level => level.id === id);
   const upper = snapshot?.levelData.levels.find(level => level.id === draft.upperLevelId);
+  const pairs = snapshot ? consecutiveStoreyPairs(snapshot, rule) : [];
   const delta = level && upper && isStoreyPair(level, upper) ? storeyHeightMetres(level.elevation, upper.elevation, snapshot?.levelData.scale) : undefined;
   useEffect(() => {
-    const load = new AbortController(); request.current = load; setSnapshot(undefined); setError(''); setNotice('');
+    const load = new AbortController(); request.current = load; setSnapshot(undefined); setError(''); setNotice(''); setBatchSource('');
     void readStoreyHeightReview(ds).then(value => { if (!load.signal.aborted) setSnapshot(value); })
       .catch(reason => { if (!load.signal.aborted) setError(message(reason)); });
     return () => load.abort();
@@ -32,12 +35,16 @@ export function StoreyHeightReviewFields({ rule, revision, currentLevel, busy, o
     return () => { active = false; };
   }, [snapshot, level, id, rule]);
   function update(patch: Partial<StoreyHeightDraft>) { setDraft(previous => ({ ...previous, ...patch })); setDirty(true); setNotice(''); }
-  async function save() {
-    if (!snapshot || !level || !review || !dirty || saving || busy) return;
+  async function save(batch = false) {
+    if (!snapshot || saving || busy || (batch ? dirty || !batchSource.trim() : !level || !review || !dirty)) return;
     const load = request.current; setSaving(true); setError('');
     try {
-      const updated = await saveStoreyHeightReview(ds, snapshot, id, rule, draft);
-      if (!load?.signal.aborted) { setSnapshot(updated); setNotice('已保存本楼层建筑层高复核，请重新审核并运行核查。'); }
+      const updated = batch ? await saveConsecutiveStoreyReviews(ds, snapshot, rule, batchSource)
+        : await saveStoreyHeightReview(ds, snapshot, id, rule, draft);
+      if (!load?.signal.aborted) {
+        setSnapshot(updated);
+        setNotice(batch ? `已保存 ${pairs.length} 层建筑层高复核，请重新审核并运行核查。` : '已保存本楼层建筑层高复核，请重新审核并运行核查。');
+      }
       onSaved();
     } catch (reason) { if (!load?.signal.aborted) setError(message(reason)); }
     finally { setSaving(false); }
@@ -47,6 +54,12 @@ export function StoreyHeightReviewFields({ rule, revision, currentLevel, busy, o
     <small>自动配对仅为候选。按本条适用范围复核建筑完成面标高或录入已复核层高，填写依据后保存。</small>
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {!snapshot && !error && <p role="status">正在读取层高复核…</p>}
+    {pairs.length > 0 && <details>
+      <summary>批量复核连续楼层（{pairs.length} 层）</summary>
+      <ul>{pairs.map(({ lower, upper, heightM }) => <li key={lower.id}>{lower.name} → {upper.name} · {heightM} m</li>)}</ul>
+      <label>以上楼层共同的适用性及建筑标高依据<input value={batchSource} onChange={event => setBatchSource(event.target.value)} /></label>
+      <button type="button" disabled={dirty || !batchSource.trim()} onClick={() => void save(true)}>确认并保存以上 {pairs.length} 层</button>
+    </details>}
     {snapshot && <label>建筑层高复核楼层<select value={level?.id ?? ''} onChange={event => { setSelected(event.target.value); setError(''); setNotice(''); }}>
       <option value="">请选择楼层</option>{snapshot.levelData.levels.map(level => <option key={level.id} value={level.id}>{level.name} · {level.elevation ?? '缺标高'} {snapshot.levelData.unit}</option>)}
     </select></label>}

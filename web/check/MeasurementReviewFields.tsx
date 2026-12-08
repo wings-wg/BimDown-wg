@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useDataSource } from 'bimdown-editor';
 import { INDOOR_OUTDOOR_ELEVATION_DIFFERENCE } from './core/tool-recipes.js';
 import type { CheckItem } from './check-import.js';
-import { blankMeasurementReview, getMeasurementReview, measurementReviewContract, readMeasurementReview, saveMeasurementReview,
+import { blankMeasurementReview, getMeasurementReview, measurementReviewContract, readMeasurementReview, saveMeasurementReview, slabModelCandidate,
   type MeasurementReview } from './measurement-review.js';
 
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
@@ -24,6 +24,8 @@ export function MeasurementReviewFields({ item, revision, currentLevel, busy, lo
   const [reload, setReload] = useState(0); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
   const request = useRef<AbortController>(undefined);
   const target = snapshot?.inventory.objects.get(key);
+  const slabCandidate = difference && contract.recipe.concept === 'slab.cast-in-place-solid-structural-thickness' && snapshot && target
+    ? slabModelCandidate(snapshot.parsed.observations.get(key)?.modelFacts) : undefined;
   useEffect(() => {
     const load = new AbortController(); request.current = load;
     setSnapshot(undefined); setError(''); setNotice('');
@@ -71,7 +73,22 @@ export function MeasurementReviewFields({ item, revision, currentLevel, busy, lo
         </select></label>
         <label>量测适用性依据<input value={draft.applicabilitySource} onChange={event => update({ applicabilitySource: event.target.value })} /></label>
         {draft.decision === 'applies' && <>
-          <small>{difference ? '由两份已复核高程计算差值。' : '读取已复核量测。'}模型名义值不会自动填入。</small>
+          <small>{difference ? '由两份已复核高程计算差值。' : '读取已复核量测。'}</small>
+          {slabCandidate?.status === 'candidate' && <p>
+            BIMDown 实体面候选：顶面 {slabCandidate.upper} m，底面 {slabCandidate.lower} m。
+            <button type="button" disabled={contract.recipe.inputs.some(input => !!draft.measurements[input]?.value.trim())}
+              onClick={() => {
+                const source = `BIMDown engineering_evidence.json · ${target.object.scope}/${target.object.table}/${target.object.id} · 单结构层实体面`;
+                update({ group: draft.group || 'Revit 宿主内部坐标 · 同投影的水平顶底面',
+                  measurements: Object.fromEntries(contract.recipe.inputs.map((input, i) => [input, {
+                    value: String(i === 0 ? slabCandidate.upper : slabCandidate.lower), unit: 'm', source,
+                  }])) });
+              }}>带入候选顶底高程</button>
+          </p>}
+          {slabCandidate?.status === 'missing' && (slabCandidate.diagnostics?.length
+            ? <p>Revit 实体面提取诊断：{slabCandidate.diagnostics.join(' · ')}。可录入该板已有量测。</p>
+            : <p>BIMDown 缺少可用的结构板实体面观测。请检查是否导出结构板及顶底面，或录入已有量测。</p>)}
+          {slabCandidate?.status === 'ambiguous' && <p>当前模型已含实体面，但无法确认是同投影的单一水平结构层。请核对结构分层或录入已有量测。</p>}
           {contract.recipe.inputs.map((input, index) => {
             const entry = draft.measurements[input] ?? { value: '', unit: 'm' as const, source: '' };
             const edit = (patch: Partial<typeof entry>) => update({ measurements: { ...draft.measurements, [input]: { ...entry, ...patch } } });

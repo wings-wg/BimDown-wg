@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text.Json;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
+using Autodesk.Revit.DB.Structure;
 using BimDown.RevitAddin;
 using Nice3point.TUnit.Revit;
 
@@ -9,6 +10,202 @@ namespace BimDown.RevitTests;
 
 public class EngineeringExportTests : RevitApiTest
 {
+    [Test]
+    [Explicit]
+    public async Task Export_DoorFireProtectionAndScopedRoomsMatchRevit()
+    {
+        var model = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+            $"Revit {Application.VersionNumber}", "Samples", "Snowdon Towers Sample Architectural.rvt");
+        var doc = Application.OpenDocumentFile(model);
+        var directory = Directory.CreateTempSubdirectory("bimdown-door-evidence-");
+        var savedSharedParameters = Application.SharedParametersFilename;
+        try
+        {
+            var doors = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Doors)
+                .OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().ToArray();
+            var rated = doors.First(door => door.Symbol.get_Parameter(BuiltInParameter.FIRE_RATING) is
+                { IsReadOnly: false, StorageType: StorageType.String });
+            var other = doors.First(door => door.Id != rated.Id);
+            const string rating = "Test rating designation";
+            const string closingName = "BIMDown_DoorSelfClosing";
+            var sharedFile = Path.Combine(directory.FullName, "shared-parameters.txt");
+            File.WriteAllText(sharedFile, "");
+            Application.SharedParametersFilename = sharedFile;
+            var group = Application.OpenSharedParameterFile().Groups.Create("BIMDown test");
+            using var options = new ExternalDefinitionCreationOptions(closingName, SpecTypeId.Boolean.YesNo);
+            var definition = (ExternalDefinition)group.Definitions.Create(options);
+            using (var tx = new Transaction(doc, "Set unsaved door evidence for export testing"))
+            {
+                tx.Start();
+                var categories = Application.Create.NewCategorySet();
+                categories.Insert(doc.Settings.Categories.get_Item(BuiltInCategory.OST_Doors));
+                if (!doc.ParameterBindings.Insert(definition, Application.Create.NewInstanceBinding(categories), GroupTypeId.IdentityData))
+                    throw new InvalidOperationException("Could not bind the test shared parameter.");
+                doc.Regenerate();
+                if (!rated.Symbol.get_Parameter(BuiltInParameter.FIRE_RATING).Set(rating) ||
+                    !rated.get_Parameter(definition.GUID).Set(1) || !other.get_Parameter(definition.GUID).Set(0))
+                    throw new InvalidOperationException("Could not set the door test values.");
+                tx.Commit();
+            }
+
+            var observations = Export(["level", "space", "door"], "with-rooms");
+            var exportedRooms = observations.Where(item => item.GetProperty("object").GetProperty("table").GetString() == "space")
+                .ToLookup(item => item.GetProperty("revitUniqueId").GetString(), item => item.GetProperty("object"));
+            var exportedDoors = observations.Where(item => item.GetProperty("object").GetProperty("table").GetString() == "door")
+                .ToDictionary(item => item.GetProperty("revitUniqueId").GetString()!, item => item.GetProperty("modelFacts"));
+            var protection = exportedDoors[rated.UniqueId].GetProperty("doorFireProtection");
+            var typeRating = protection.GetProperty("fireRating").GetProperty("type");
+            await Assert.That(typeRating.GetProperty("value").GetString()).IsEqualTo(rating);
+            await Assert.That(typeRating.GetProperty("ownerRevitUniqueId").GetString()).IsEqualTo(rated.Symbol.UniqueId);
+            await Assert.That(protection.GetProperty("selfClosing").GetProperty("instance").GetProperty("value").GetBoolean()).IsTrue();
+            await Assert.That(protection.GetProperty("selfClosing").GetProperty("type").GetProperty("status").GetString()).IsEqualTo("missing");
+            var explicitFalse = exportedDoors[other.UniqueId].GetProperty("doorFireProtection")
+                .GetProperty("selfClosing").GetProperty("instance");
+            await Assert.That(explicitFalse.GetProperty("status").GetString()).IsEqualTo("observed");
+            await Assert.That(explicitFalse.GetProperty("value").GetBoolean()).IsFalse();
+
+            var boundSides = 0;
+            foreach (var (uid, facts) in exportedDoors)
+            {
+                var door = (FamilyInstance)doc.GetElement(uid);
+                var relations = facts.GetProperty("doorRoomRelation").GetProperty("phases");
+                var expectedPhases = doc.Phases.Cast<Phase>().Where(phase => door.GetPhaseStatus(phase.Id)
+                    is ElementOnPhaseStatus.New or ElementOnPhaseStatus.Existing or ElementOnPhaseStatus.Temporary).ToArray();
+                await Assert.That(relations.GetArrayLength()).IsEqualTo(expectedPhases.Length);
+                for (var index = 0; index < expectedPhases.Length; index++)
+                {
+                    var phase = expectedPhases[index];
+                    var relation = relations[index];
+                    await Assert.That(relation.GetProperty("phaseRevitUniqueId").GetString()).IsEqualTo(phase.UniqueId);
+                    await AssertSide(relation.GetProperty("from"), door.get_FromRoom(phase));
+                    await AssertSide(relation.GetProperty("to"), door.get_ToRoom(phase));
+                }
+            }
+            await Assert.That(boundSides > 0).IsTrue();
+
+            var withoutRooms = Export(["level", "door"], "without-rooms");
+            var unboundSides = withoutRooms.Where(item => item.GetProperty("object").GetProperty("table").GetString() == "door")
+                .SelectMany(item => item.GetProperty("modelFacts").GetProperty("doorRoomRelation").GetProperty("phases").EnumerateArray())
+                .SelectMany(phase => new[] { phase.GetProperty("from"), phase.GetProperty("to") })
+                .Where(side => side.GetProperty("status").GetString() == "not-exported").ToArray();
+            await Assert.That(unboundSides.All(side => side.GetProperty("object").ValueKind == JsonValueKind.Null)).IsTrue();
+            await Assert.That(unboundSides.Count(side => exportedRooms.Contains(
+                side.GetProperty("revitUniqueId").GetString())) >= boundSides).IsTrue();
+
+            JsonElement[] Export(HashSet<string> tables, string subdirectory)
+            {
+                var output = Directory.CreateDirectory(Path.Combine(directory.FullName, subdirectory)).FullName;
+                var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+                {
+                    EnabledTables = tables, ExportMesh = false, WriteIdsToModel = false
+                }, output);
+                if (errors.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
+                using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "engineering_evidence.json")));
+                return evidence.RootElement.GetProperty("observations").EnumerateArray().Select(item => item.Clone()).ToArray();
+            }
+
+            async Task AssertSide(JsonElement side, Room? room)
+            {
+                if (room is null)
+                {
+                    await Assert.That(side.GetProperty("status").GetString()).IsEqualTo("no-room");
+                    return;
+                }
+                await Assert.That(side.GetProperty("revitUniqueId").GetString()).IsEqualTo(room.UniqueId);
+                var refs = exportedRooms[room.UniqueId].ToArray();
+                if (refs.Length != 1 || refs[0].GetProperty("scope").GetString() == "global") return;
+                await Assert.That(side.GetProperty("status").GetString()).IsEqualTo("bound");
+                var reference = side.GetProperty("object");
+                foreach (var key in new[] { "scope", "table", "id" })
+                    await Assert.That(reference.GetProperty(key).GetString()).IsEqualTo(refs[0].GetProperty(key).GetString());
+                boundSides++;
+            }
+        }
+        finally
+        {
+            Application.SharedParametersFilename = savedSharedParameters;
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
+    public async Task Export_StructuralCoverMatchesRevitFaceSettings()
+    {
+        var model = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+            $"Revit {Application.VersionNumber}", "Samples", "Snowdon Towers Sample Structural.rvt");
+        var doc = Application.OpenDocumentFile(model);
+        var directory = Directory.CreateTempSubdirectory("bimdown-structural-cover-");
+        try
+        {
+            using (var tx = new Transaction(doc, "Add a beam to the unsaved export test model"))
+            {
+                tx.Start();
+                RevitTestHelper.EnsureFamilyLoaded(doc, Application, BuiltInCategory.OST_StructuralFraming);
+                var symbol = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_StructuralFraming)
+                    .OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>().First();
+                var level = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>()
+                    .OrderBy(level => level.Elevation).First();
+                if (!symbol.IsActive) symbol.Activate();
+                var line = Line.CreateBound(new XYZ(1000, 0, level.Elevation), new XYZ(1012, 0, level.Elevation));
+                doc.Create.NewFamilyInstance(line, symbol, level, StructuralType.Beam);
+                tx.Commit();
+            }
+            var tables = new[] { "structure_slab", "structure_wall", "structure_column", "beam" };
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", .. tables], ExportMesh = false, WriteIdsToModel = false
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
+            using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory.FullName, "engineering_evidence.json")));
+            var observations = evidence.RootElement.GetProperty("observations").EnumerateArray().ToArray();
+            var observedFaces = 0;
+            foreach (var table in tables)
+            {
+                var rows = observations.Where(row => row.GetProperty("object").GetProperty("table").GetString() == table).ToArray();
+                if (rows.Length == 0) throw new InvalidOperationException($"Test model produced no exported records for {table}.");
+                var faces = table == "structure_wall"
+                    ? new[] { ("exterior", BuiltInParameter.CLEAR_COVER_EXTERIOR), ("interior", BuiltInParameter.CLEAR_COVER_INTERIOR) }
+                    : new[] { ("top", BuiltInParameter.CLEAR_COVER_TOP), ("bottom", BuiltInParameter.CLEAR_COVER_BOTTOM) };
+                foreach (var row in rows)
+                {
+                    var host = doc.GetElement(row.GetProperty("revitUniqueId").GetString()!)!;
+                    var cover = row.GetProperty("modelFacts").GetProperty("reinforcementCover");
+                    await Assert.That(cover.EnumerateObject().Count()).IsEqualTo(3);
+                    foreach (var (face, parameterId) in faces.Append(("other", BuiltInParameter.CLEAR_COVER_OTHER)))
+                    {
+                        var setting = cover.GetProperty(face);
+                        await Assert.That(setting.GetProperty("source").GetString()).IsEqualTo(parameterId.ToString());
+                        var parameter = host.get_Parameter(parameterId);
+                        if (parameter is not { HasValue: true, StorageType: StorageType.ElementId } ||
+                            parameter.AsElementId() == ElementId.InvalidElementId)
+                        {
+                            await Assert.That(setting.GetProperty("status").GetString()).IsEqualTo("missing");
+                            continue;
+                        }
+                        if (doc.GetElement(parameter.AsElementId()) is not RebarCoverType type)
+                        {
+                            await Assert.That(setting.GetProperty("status").GetString()).IsEqualTo("unresolved");
+                            continue;
+                        }
+                        await Assert.That(setting.GetProperty("status").GetString()).IsEqualTo("observed");
+                        await Assert.That(setting.GetProperty("coverTypeUniqueId").GetString()).IsEqualTo(type.UniqueId);
+                        RevitTestHelper.AssertClose(Math.Round(UnitConverter.Length(type.CoverDistance) * 1000, 6),
+                            setting.GetProperty("distanceMm").GetDouble());
+                        observedFaces++;
+                    }
+                }
+            }
+            await Assert.That(observedFaces).IsGreaterThan(0);
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
     [Test]
     [Explicit]
     [Arguments(true)]

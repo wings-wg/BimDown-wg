@@ -97,6 +97,13 @@ node cli/dist/cli.js area-survey-history path/to/project --compare BASELINE_ID C
 
 项目可以是目录或带版本档案的 BIMDown ZIP。网页将台账写入 `property_survey_history.json`，归档包保存为 `survey_versions/<版本ID>.zip`。验档核对存档字节、SHA-256、宗地、物理幢、模型版本及状态，缺失或与台账不符时返回退出码 1。对比使用同一宗地和物理幢的两版冻结记录，只有两版均完成复算时才列面积差。 [网页操作](../../../web/area/README.md#调查成果版本与复核)
 
+```bash
+node cli/dist/cli.js area-survey-draft sample_data/shanghai-property-example --replay-inputs --bundle replay.zip
+node cli/dist/cli.js area-survey-replay replay.zip -o replay-check.json
+```
+
+可使用网页新归档的 ZIP 或命令行带 `--replay-inputs` 生成的单幢 ZIP。复算只读包内证据，逐项核对重跑结果，列出变化字段及缺失或未使用的输入。核对状态 `matched` 表示结果可复现，`calculationStatus` 保留原复算或待补状态。核对失败或缺输入返回退出码 1。
+
 ### 多幢调查成果汇编
 
 ```bash

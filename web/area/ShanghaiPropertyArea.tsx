@@ -21,6 +21,7 @@ import { PropertyMeasurementImport } from './PropertyMeasurementImport.tsx';
 import { ParcelSurveyAssembly } from './ParcelSurveyAssembly.tsx';
 import { packagePropertySurvey } from './core/property-survey-bundle.js';
 import { PropertySurveyHistory } from './PropertySurveyHistory.tsx';
+import { capturePropertySurveyReplay } from './core/property-survey-replay.js';
 import type { comparePublishedPropertyResults } from './core/property-published-results.js';
 import { measureRevitGrossAreas, REVIT_AREA_PLANS_PATH, type RevitGrossAreaSelection } from './core/revit-area-plans.js';
 
@@ -534,17 +535,15 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
   async function prepareSurvey(bundle: boolean, freeze = false) {
     const [metadata, register, plan] = await Promise.all([read('project_metadata.json'), read(SURVEY_ATTACHMENTS_PATH),
       draft.trim() || read(PROPERTY_AREA_PATH)]);
-    const result = freeze
-      ? report?.status === 'success'
-        ? await executeShanghaiPropertyArea(read, JSON.stringify(report.plan))
-        : await inspectShanghaiPropertyArea(read, plan ?? undefined)
-      : report ?? readiness ?? await inspectShanghaiPropertyArea(read, plan ?? undefined);
+    const captured = freeze ? await capturePropertySurveyReplay(report?.status === 'success' ? 'calculate' : 'inspect',
+      read, report?.status === 'success' ? JSON.stringify(report.plan) : plan ?? undefined) : undefined;
+    const result = captured?.result ?? report ?? readiness ?? await inspectShanghaiPropertyArea(read, plan ?? undefined);
     const scope = propertySurveyScope(result, plan);
     const attachments = await inspectSurveyAttachments(register, scope, async path => ds.fetchBinary?.(path) ?? null,
       surveyAttachmentDigest);
     const html = renderPropertySurveyDraft(result, readSurveyProjectName(metadata),
       { attachments, includeAttachmentLinks: bundle, scope });
-    return { html, archive: bundle ? packagePropertySurvey(result, scope, html, attachments, freeze) : undefined };
+    return { html, archive: bundle ? packagePropertySurvey(result, scope, html, attachments, captured?.replay) : undefined };
   }
 
   function downloadSurvey(bundle: boolean) {

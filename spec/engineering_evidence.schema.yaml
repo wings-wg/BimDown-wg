@@ -78,6 +78,18 @@ fields:
       revitUniqueId: "UniqueId in the source host document"
       modelFacts: "observed values and source API, specific to the table"
       reviewRequired: "open confirmations and extraction diagnostics"
+      structuralConcreteGrade:
+        path: "modelFacts.structuralConcreteGrade on slab, structure_slab, structure_wall, structure_column and beam observations"
+        binding: "Designated structural material layer, or the only Structure layer when the designation is absent. Beams and structural columns use FamilyInstance.StructuralMaterialId."
+        observation: "Material UniqueId, layer index for layered elements, binding method, structural asset class, optional raw ConcreteCompression in Revit internal units, and shared-parameter grade, basis and source."
+        status: "observed, missing-grade, invalid-grade, missing-structural-layer, ambiguous-structural-layer or unresolved-material."
+        limitation: "The grade comparison uses the explicit material grade, grading basis and reviewed material reference."
+      reinforcementCover:
+        path: "modelFacts.reinforcementCover on slab, structure_slab, structure_wall, structure_column and beam observations"
+        faces: "Slabs, beams and structural columns use top, bottom and other. Structural walls use exterior, interior and other. Each face names its own Revit CLEAR_COVER parameter."
+        observed: "status observed, source parameter, coverTypeUniqueId, coverTypeName and distanceMm rounded to six decimal places."
+        unavailable: "status missing for an unset parameter, unresolved for an invalid type reference or distance."
+        limitation: "Configured design cover. Applies to a reviewed model check and does not establish the placement of individual bars or installed cover."
       physicalSurfaces:
         path: "modelFacts.physicalSurfaces on slab, structure_slab and roof observations"
         status: "unreviewed"
@@ -109,6 +121,19 @@ fields:
         downward: "Horizontal planar faces with negative Z normals, in the format of physicalSurfaces.bottom."
         context: "The column family type UniqueId is recorded in modelFacts.columnTypeRevitUniqueId when available."
         limitation: "The directions describe face normals. Steps and separate solids may contribute different elevations. The faces require review for a section at a specified measurement elevation."
+      doorFireProtection:
+        path: "modelFacts.doorFireProtection on door observations"
+        fireRating: "Raw designation from Revit FIRE_RATING. No class or duration is inferred."
+        selfClosing: "Boolean from the exact shared Revit Yes/No parameter BIMDown_DoorSelfClosing. An explicit false is preserved."
+        provenance: "Each property records its source and separate instance and type results, each with status (observed, missing or invalid), ownerRevitUniqueId and nullable value. Conflict flags identify differing instance and type values without selecting one."
+        limitation: "Model parameter settings require review for applicability and installed performance."
+      doorRoomRelation:
+        path: "modelFacts.doorRoomRelation on door observations"
+        source: "Revit FromRoom(Phase) and ToRoom(Phase) in the host document"
+        status: "unreviewed or no-applicable-phase"
+        phases: "Each phase where the door is New, Existing or Temporary records Revit phase identity, name, doorPhaseStatus and separate from and to records."
+        side: "bound includes the scoped space object reference. not-exported, missing-level-scope and ambiguous preserve the Revit room identity without a scoped reference. no-room means Revit returned no room for that phase and side."
+        limitation: "No-room does not determine exterior space. Side labels do not establish travel direction, door use or traversability. Linked-model and Web-created rooms are outside this lookup."
       windowPlacement:
         path: "modelFacts.windowPlacement on window observations"
         status: "unreviewed"

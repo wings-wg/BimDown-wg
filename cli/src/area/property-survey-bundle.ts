@@ -2,6 +2,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { cents, squareMetres } from '../engineering/decimal.js';
 import { surveyAttachmentPath, SURVEY_ATTACHMENT_COUNT, type SurveyAttachmentInspection } from './property-survey-attachments.js';
 import { propertySurveyPending, type propertySurveyScope } from './property-survey-draft.js';
+import type { PropertySurveyReplay } from './property-survey-replay.js';
 
 export const SURVEY_REPORT = 'property-survey-draft.html';
 export const SURVEY_INDEX = 'property-survey-index.json';
@@ -23,7 +24,8 @@ type Manifest = {
 };
 
 export function packagePropertySurvey(result: AreaResult, scope: Scope, html: string,
-  attachments: SurveyAttachmentInspection & { files: ReadonlyMap<string, ArrayBuffer | Uint8Array> }, includeCalculation = false) {
+  attachments: SurveyAttachmentInspection & { files: ReadonlyMap<string, ArrayBuffer | Uint8Array> },
+  includeCalculation: boolean | PropertySurveyReplay = false) {
   const index: Manifest = {
     kind: 'bimdown.property-survey', version: 1, ...scope, status: result.status,
     ...(result.status === 'success' && { grossM2: result.reconciliation.adoptedGross }),
@@ -33,9 +35,12 @@ export function packagePropertySurvey(result: AreaResult, scope: Scope, html: st
   const files = Object.fromEntries([...attachments.files].map(([path, data]) => [
     path, data instanceof Uint8Array ? data : new Uint8Array(data),
   ]));
-  return zipSync({ ...files, [SURVEY_REPORT]: strToU8(html), [SURVEY_INDEX]: strToU8(JSON.stringify(index, null, 2)),
-    ...(includeCalculation && { [SURVEY_CALCULATION]: strToU8(JSON.stringify(result, null, 2)) }),
+  const calculation = typeof includeCalculation === 'object' ? { ...result, replay: includeCalculation } : result;
+  const archive = zipSync({ ...files, [SURVEY_REPORT]: strToU8(html), [SURVEY_INDEX]: strToU8(JSON.stringify(index, null, 2)),
+    ...(includeCalculation && { [SURVEY_CALCULATION]: strToU8(JSON.stringify(calculation)) }),
   }, { level: 0 });
+  if (archive.byteLength > SURVEY_BUNDLE_LIMIT) throw new Error('单幢包不能超过 55 MiB。');
+  return archive;
 }
 
 export function readBuildingSurvey(archive: Uint8Array, includeCalculation = false) {

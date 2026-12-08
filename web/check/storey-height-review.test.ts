@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { offlineModel, offlineRules } from './pal-offline-fixture.js';
 import { readCheckLevels, runModelCheck } from './check-model.js';
-import { blankStoreyHeightDraft, getStoreyHeightDraft, indexStoreyHeightReviews, readStoreyHeightReview,
-  saveStoreyHeightReview, type StoreyHeightDraft } from './storey-height-review.js';
+import { blankStoreyHeightDraft, consecutiveStoreyPairs, getStoreyHeightDraft, indexStoreyHeightReviews, readStoreyHeightReview,
+  saveConsecutiveStoreyReviews, saveStoreyHeightReview, type StoreyHeightDraft } from './storey-height-review.js';
 import { TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 import { compareModelCheckReports } from './report-comparison.js';
 
@@ -22,6 +22,19 @@ async function fixture() {
 }
 
 describe('project storey height review', () => {
+  it('批量保存明确的连续楼层，保留人工记录及中间标高待核', async () => {
+    const f = await fixture();
+    f.files.set('global/level.csv', 'id,name,elevation\nlv-1,F1,0\nlv-2,F2,3\nlv-3,F3,6\naux,夹层,7\nlv-4,F4,9\nlv-5,F5,12\nroof,屋顶,15');
+    await f.save(draft);
+    const snapshot = await f.read();
+    expect(consecutiveStoreyPairs(snapshot, rule).map(({ lower, upper }) => [lower.id, upper.id]))
+      .toEqual([['lv-2', 'lv-3'], ['lv-4', 'lv-5']]);
+    const saved = await saveConsecutiveStoreyReviews(f.ds, snapshot, rule, '共同剖面依据');
+    expect(await getStoreyHeightDraft(saved, 'lv-1', rule)).toMatchObject({ saved: true, draft: { source: draft.source } });
+    expect(await f.finding('lv-2')).toMatchObject({ status: 'pass', evidence: { normalizedValue: 3 } });
+    expect(await f.finding('lv-3')).toMatchObject({ status: 'indeterminate' });
+    await expect(saveConsecutiveStoreyReviews(f.ds, snapshot, rule, '已过期预览')).rejects.toThrow('工程证据已更新');
+  });
   it('keeps suggestions pending until saved and restores a rule-scoped architectural pair at equality', async () => {
     const f = await fixture();
     expect(await f.finding()).toMatchObject({ status: 'indeterminate' });

@@ -11,7 +11,7 @@
 | 工作线 | 已有可复用实现 | 下一道接口验收 |
 |---|---|---|
 | 对象与证据 | CLI 面积与 `engineering-catalog` 共用目录/ZIP 读取器。Web 核查与量测问答共用 `ObjectRef` 索引和工程证据包级版本检查。`engineering-rule-set --project` 可校验对象唯一性和工程版本。 | 统一证据加载、任务口径校验、跨入口查询及版本适配。 [对象目录](../cli/src/engineering/project-catalog.ts) |
-| C1/C2/C3 | `PalClause`、`PalPlan`、候选校验及现有标量规则结构。CLI 可对标量、叠合和分摊执行前诊断及批次执行。Web 有逐规则 blocker、补导建议和 v1 离线复算。 | 形成可审核规则、正式诊断报告、依赖图和共用计划检查器。 [CLI 批次入口](../cli/src/engineering/batch.ts) · [Web 诊断](../web/check/pal-readiness.ts) · [Web 复算](../web/check/check-replay.ts) |
+| C1/C2/C3 | `PalClause`、`PalPlan`、候选校验及现有标量规则结构。CLI 可对标量、叠合和分摊执行前诊断及批次执行。Web 有逐规则 blocker、补导建议和 v1 离线复算。97 条强条基线对照出 14 条可执行，其余缺口登记为 T-16 至 T-23、D-16 至 D-18 和 S-14。 [对照](条款可执行性对照.md) | 形成可审核规则、正式诊断报告、依赖图和共用计划检查器。 [CLI 批次入口](../cli/src/engineering/batch.ts) · [Web 诊断](../web/check/pal-readiness.ts) · [Web 复算](../web/check/check-replay.ts) |
 | 更新与工具 | `engineering-update` 校验版本化 JSON 事件，覆盖请求、变更、观测、拒绝和回退。Web 工具库支持草案和人工启用，已有补导建议与开发任务导出。 | 将三个入口接入持久化台账，补齐分级、验证、审批、发布和版本生命周期。 [台账](../cli/src/engineering/updates.ts) · [Web 工具库](../web/area/pal-library-server.ts) |
 | 回归与标注 | `engineering-study` 已能运行、复算并配对比较四个合成用例，保留标注分组、状态和数值容差。 | 接入 Web 复算资产，形成冻结基线、批次回归、独立标注和正式留出集。 [基准运行器](../cli/src/engineering/study.ts) · [合成样例](benchmarks/engineering-study.json) |
 | Revit 与领域算法 | 已有房间导出覆盖统计、源版本、坐标框架及多类构件观测。面积、房产专项和核查规则已有定向验证。 | 扩大逐对象覆盖诊断，并用独立证据复核实际项目。 [证据字段](../spec/engineering_evidence.schema.yaml) · [验证记录](STATUS.md) |
@@ -88,6 +88,8 @@ JT-11 七窗四阶段基准已接通 CLI 冻结、网页执行和离线复算，
 ## 执行边界
 
 运行时仅接受已审核规则、经确认的工程证据及登记工具。模型提出候选，法规效力、适用范围、关键量测和更新发布由有相应职责的人员确认。代码改动通过隔离开发、测试和人工审核处理。通用自然语言编译在 Rule v1 稳定后评估。BIMDown 继续作为工程分析证据载体，并与 IFC/IDS 的交换与交付用途配合。跨项目有效性须由正式评价和独立工程复核支持。
+
+扩展核查条款时先从现有 BIMDown 数据绑定事实或派生候选。区分缺对象、缺字段、已有观测但工程口径待核，以及需要外部量测或设计依据。仅对 Revit 模型中有明确来源且现有 BIMDown 包未表达的证据立补导任务。新增字段须以已支持条款回放验证。
 
 ## 历史实施记录
 
