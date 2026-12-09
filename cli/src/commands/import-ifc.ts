@@ -46,12 +46,14 @@ export async function runImportIfc(file: string, outDir: string, opts: ImportIfc
   });
   if (tty) process.stderr.write('\r' + ' '.repeat(20) + '\r');
   mkdirSync(dir, { recursive: true });
+  const preserveSpaceGeometry = new Set<string>();
   for (const [path, content] of Object.entries(result.files)) {
     const p = join(dir, path);
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, content, 'utf-8');
+    if (/^[^/]+\/space\.geojson$/.test(path)) preserveSpaceGeometry.add(dirname(path));
   }
-  const built = build(dir);
+  const built = build(dir, { preserveSpaceGeometry });
   if (opts.json) writeFileSync(resolve(opts.json), JSON.stringify({ ...result.report, build: summary(built) }, null, 2) + '\n');
   return { report: result.report, build: built, files: Object.keys(result.files) };
 }

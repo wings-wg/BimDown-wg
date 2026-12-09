@@ -49,7 +49,15 @@ fields:
   - name: planarFrame
     type: string
     required: false
-    description: Coordinate frame of automatically exported room geometries, e.g. revit-host-internal-xy.
+    description: Coordinate frame of automatically exported room geometries, e.g. revit-host-internal-xy or ifc-import-xy.
+  - name: ifcSource
+    type: object
+    required: false
+    description: IFC schema and XY translation in metres applied by the importer. The resulting frame is local to the export.
+  - name: ifcSpaceExport
+    type: object
+    required: false
+    description: Counts of source IfcSpace entities, exported CSV rows and IFC-derived footprints. IFC spaces may have purposes other than Revit architectural rooms.
   - name: roomExport
     type: object
     required: false
@@ -72,12 +80,26 @@ fields:
   - name: observations
     type: array
     required: false
-    description: Unreviewed Revit facts and extraction diagnostics. They never satisfy measurements or rule applicability.
+    description: Unreviewed model facts and extraction diagnostics. They never satisfy measurements or rule applicability.
     items:
       object: { scope: "exported directory (global for levels and objects without a level binding)", table: "BIMDown table", id: "table-local object ID" }
       revitUniqueId: "UniqueId in the source host document"
+      ifcSourceObjects: "Source entities as expressId, ifcClass and available globalId. A merged level can have multiple storeys. Express IDs are local to the source file."
       modelFacts: "observed values and source API, specific to the table"
       reviewRequired: "open confirmations and extraction diagnostics"
+      ifcSpaceFootprint:
+        path: "modelFacts.footprintPath on an IfcSpace observation"
+        basis: "Largest planar component of the body-derived or FootPrint representation, including holes retained by the converter."
+        persistence: "The source copy under underlays/ifc remains available independently of any wall-derived rebuild of the level space.geojson."
+      ifcMaterial:
+        path: "modelFacts.ifcMaterial on IFC architectural or structural observations"
+        provenance: "Occurrence and type material association references, and converted layers with available widths in metres."
+        limitation: "These references do not establish layer structural function, a material grade, reinforcement cover, or independently measurable structural faces."
+      ifcDoorAndWindow:
+        path: "modelFacts on IFC door and window observations"
+        properties: "Door fireRating and selfClosing use Pset_DoorCommon, windowFireRating uses Pset_WindowCommon. Exact typed values on occurrence and type retain individual owners, property IDs, status and a conflict flag."
+        adjacency: "Records explicit IfcRelSpaceBoundary links to spaces on a door or its opening. IFC adjacency is unsigned and carries no Revit phase, direction or exterior determination."
+        placement: "ifcOpeningPlacement.hostBaseOffsetM is relative to the converted host base level, requiring review for engineering sill clearance."
       structuralConcreteGrade:
         path: "modelFacts.structuralConcreteGrade on slab, structure_slab, structure_wall, structure_column and beam observations"
         binding: "Designated structural material layer, or the only Structure layer when the designation is absent. Beams and structural columns use FamilyInstance.StructuralMaterialId."

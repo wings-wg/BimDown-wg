@@ -27,7 +27,8 @@ export type DoorUseEvidence = { object: ObjectRef; use: DoorUse; source: string;
   openingAngleDeg: number; measurementLine: string; doorReviewFingerprint?: unknown; stairReviewFingerprint?: unknown };
 type ClearHeightAreas = { object: ObjectRef; belowHeightMetres: number; usableAreaM2: number; lowAreaM2: number;
   boundaryRef: string; source: string; confirmed: boolean };
-type Observation = { object: ObjectRef; revitUniqueId: string; modelFacts: Record<string, unknown> | null };
+type Observation = { object: ObjectRef; revitUniqueId?: string;
+  ifcSourceObjects?: { expressId: number; globalId?: string | null }[]; modelFacts: Record<string, unknown> | null };
 export const roomExportLabels = {
   disabled: '导出时未勾选「房间」',
   'no-host-rooms': '宿主 Revit 模型没有建筑房间',
@@ -93,7 +94,10 @@ export function parseEvidence(text: string | null, projectRevision?: string) {
   if (Array.isArray(value.observations) && value.observations.length <= 100_000) {
     const repeated = new Set<string>();
     for (const observation of value.observations as (Observation | null)[]) {
-      if (!observation || !validRef(observation.object) || !textPresent(observation.revitUniqueId)) continue;
+      if (!observation || !validRef(observation.object)) continue;
+      const ifcSource = observation.ifcSourceObjects;
+      if (!textPresent(observation.revitUniqueId) && !(Array.isArray(ifcSource) && ifcSource.length > 0 &&
+          ifcSource.every(source => source && Number.isSafeInteger(source.expressId) && source.expressId > 0))) continue;
       const key = objectId(observation.object);
       if (observations.delete(key)) repeated.add(key);
       if (repeated.has(key)) continue;

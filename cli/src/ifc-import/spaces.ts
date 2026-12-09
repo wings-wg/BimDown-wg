@@ -16,6 +16,7 @@ export interface SpaceRef {
   outline: PlanPolygon;
   /** Area of the IFC floor outline (at the finish faces, like BimDown net_area). */
   ifcArea: number;
+  method: 'body-derived' | 'footprint-representation';
 }
 
 /** Walls of each level as seed obstacles. */
@@ -61,5 +62,5 @@ export function convertSpace(ctx: ImportContext, id: number, obstacles: Map<numb
     x: r3(seed.x),
     y: r3(seed.y),
   }, null);
-  return { el, outline, ifcArea: outline.area };
+  return { el, outline, ifcArea: outline.area, method: mesh ? 'body-derived' : 'footprint-representation' };
 }

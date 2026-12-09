@@ -92,6 +92,7 @@ internal static class ExportPipeline
         ResolveLevelReferences(exported, idGen);
         var levelIndex = BuildLevelIndex(exported);
         AssignPartitionedIds(exported, idGen, levelIndex);
+        AssignConnectorIds(exported, idGen);
         ResolveOtherReferences(exported, idGen);
 
         if (settings.ExportMesh)
@@ -205,9 +206,31 @@ internal static class ExportPipeline
     {
         foreach (var (exporter, rows) in exported)
         {
-            if (exporter.IsGlobal) continue;
+            if (exporter.IsGlobal || exporter is ConnectorTableExporter) continue;
             foreach (var row in rows)
                 idGen.AssignRowId(exporter.TableName, row, GetPartitionDir(row, levelIndex));
+        }
+    }
+
+    // A connector has no independent level. Its host_id is scoped to the host's CSV directory.
+    static void AssignConnectorIds(
+        List<(ITableExporter Exporter, List<Dictionary<string, string?>> Rows)> exported, ShortIdGenerator idGen)
+    {
+        var connectors = exported.FindIndex(table => table.Exporter is ConnectorTableExporter);
+        if (connectors < 0) return;
+        var (exporter, rows) = exported[connectors];
+        rows.RemoveAll(row => row.GetValueOrDefault("host_id") is not { } host || idGen.GetDirectory(host) is null);
+        if (rows.Count == 0)
+        {
+            exported.RemoveAt(connectors);
+            return;
+        }
+
+        foreach (var row in rows)
+        {
+            var directory = idGen.GetDirectory(row["host_id"]!)!;
+            if (directory != "global") row["level_id"] = directory;
+            idGen.AssignRowId(exporter.TableName, row, directory);
         }
     }
 

@@ -1,6 +1,8 @@
 /** BimDown project files (path → text) from the converted elements. */
 import type { ImportContext, OutEl, AttrValue } from './context.js';
 import { r3 } from './math.js';
+import { emitEngineeringEvidence } from './engineering-evidence.js';
+import type { SpaceRef } from './spaces.js';
 
 /** Leading CSV columns per table (the rest follow in first-seen order). */
 const LEAD = ['id', 'number', 'name', 'type_id', 'host_id', 'base_level_id', 'top_level_id'];
@@ -42,6 +44,9 @@ function toGeoJson(els: OutEl[]): string | null {
 export interface EmitOptions {
   projectName: string;
   source: string;
+  spaceRefs: SpaceRef[];
+  sourceSpaceCount: number;
+  offset: { x: number; y: number } | null;
 }
 
 const DISCIPLINE_TABLES: Record<string, string[]> = {
@@ -61,14 +66,17 @@ export function dominantDiscipline(els: { table: string }[]): 'mep' | 'structure
 
 export function emitFiles(ctx: ImportContext, opts: EmitOptions): Record<string, string> {
   const files: Record<string, string> = {};
+  const revision = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, '0')).join('');
   files['project_metadata.json'] = JSON.stringify({
     format_version: '3.0', units: 'm', spatial_z: 'absolute', project_name: opts.projectName, source: opts.source,
+    engineering_revision: revision,
     discipline: dominantDiscipline(ctx.out),
   }, null, 2) + '\n';
   files['global/level.csv'] = toCsv(ctx.levels.map(l => ({ id: l.id, attrs: { number: l.number, name: l.name, elevation: r3(l.elevation) } })));
   const groups = new Map<string, OutEl[]>();
   for (const el of ctx.out) {
-    const dir = el.global ? 'global' : ctx.levels[el.level]?.id ?? 'global';
+    const dir = ctx.directoryOf(el);
     const key = `${dir}/${el.table}`;
     const l = groups.get(key);
     if (l) l.push(el); else groups.set(key, [el]);
@@ -78,5 +86,6 @@ export function emitFiles(ctx: ImportContext, opts: EmitOptions): Record<string,
     const gj = toGeoJson(els);
     if (gj) files[`${key}.geojson`] = gj;
   }
+  emitEngineeringEvidence(ctx, opts, revision, files);
   return files;
 }

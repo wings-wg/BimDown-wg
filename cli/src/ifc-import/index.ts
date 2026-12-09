@@ -318,7 +318,10 @@ function run(api: W.IfcAPI, modelID: number, data: Uint8Array, opts: ImportIfcOp
 
   progress('write', 0.97);
   const projectName = opts.projectName ?? projectNameOf(model) ?? opts.fileName?.replace(/\.ifc$/i, '') ?? 'IFC import';
-  const files = emitFiles(ctx, { projectName, source: `IFC ${model.schema}${opts.fileName ? ` (${opts.fileName})` : ''} via bimdown import-ifc` });
+  const files = emitFiles(ctx, {
+    projectName, source: `IFC ${model.schema}${opts.fileName ? ` (${opts.fileName})` : ''} via bimdown import-ifc`,
+    spaceRefs, sourceSpaceCount: spaces.length, offset,
+  });
   const mepReport = mep.curveEnds || systemCount ? { ...mep, systems: systemCount } : null;
   const report = buildReport(ctx, [...products, ...grids], data, opts, rooms, spaceRefs, { snapped, corners, tees, separators: separators.length, freeEnds }, offset, mepReport, {
     parseMs: tParse - t0, geometryMs: tGeom - tParse, convertMs: tConvert - tGeom, cleanupMs: tCleanup - tConvert, totalMs: now() - t0,

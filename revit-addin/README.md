@@ -108,6 +108,8 @@ Requires the [Nice3point Revit API NuGet packages](https://github.com/Nice3point
 
 ## 工程证据导出
 
+机电连接件按 `cn-*` 编号，随对应设备、末端或机电节点写入同一目录。导出连接件时，请同时勾选对应的宿主类别。
+
 - **钢筋保护层设计设置**随结构楼板、梁、结构柱和结构墙导出。板、梁、柱读取顶面、底面和其他面；墙读取外侧、内侧和其他面。每个面保留配置距离（mm）、保护层类型 UniqueId、Revit 原参数及提取状态。墙内外侧以 Revit 墙体朝向为准。未设置及类型引用无法解析分别保留。该字段用于复核模型设计配置，实物保护层仍需独立量测。
 - **结构混凝土强度等级**随结构板、结构墙、结构柱和梁导出。板墙优先采用已指定的结构材料层，未指定时可识别唯一的结构功能层。梁柱采用 Revit 实例的 `StructuralMaterialId`。材料上的文本共享参数 `BIMDown_ConcreteStrengthGrade`、`BIMDown_ConcreteGradeBasis`、`BIMDown_ConcreteGradeSource` 随材料标识和绑定依据一起导出。Revit 结构资产的抗压参数另保留内部原值，用于查证来源。等级核查采用明确填写的设计等级。
 

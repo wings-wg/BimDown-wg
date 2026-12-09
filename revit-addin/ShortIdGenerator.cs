@@ -27,6 +27,7 @@ class ShortIdGenerator
         ["pipe"] = "pi",
         ["cable_tray"] = "ct",
         ["conduit"] = "co",
+        ["connector"] = "cn",
         ["equipment"] = "eq",
         ["terminal"] = "tm",
         ["mep_node"] = "mn",

@@ -26,7 +26,7 @@ export interface BuildResult {
   roomIssues: RoomIssue[];
 }
 
-export function build(dir: string): BuildResult {
+export function build(dir: string, options: { preserveSpaceGeometry?: ReadonlySet<string> } = {}): BuildResult {
   // 0a. Merge wall endpoints of the same level that are within 5 cm (before everything else)
   const snaps = snapEndpoints(dir);
 
@@ -53,7 +53,8 @@ export function build(dir: string): BuildResult {
     const spaceCsvPath = join(levelDir.path, 'space.csv');
     if (!existsSync(spaceCsvPath)) continue;
 
-    const result = computeSpaceBoundaries(levelDir, layout.globalDir);
+    const preserve = options.preserveSpaceGeometry?.has(levelDir.name);
+    const result = computeSpaceBoundaries(levelDir, layout.globalDir, !preserve);
     warnings.push(...result.warnings);
     roomIssues.push(...result.roomIssues);
     if (result.geojsonWritten) {

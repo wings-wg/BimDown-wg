@@ -87,6 +87,10 @@ export class ImportContext {
     this.tables = tables;
   }
 
+  directoryOf(el: OutEl): string {
+    return el.global ? 'global' : this.levels[el.level]?.id ?? 'global';
+  }
+
   /** Create an element with the next id of its table. */
   add(table: string, src: number, level: number, attrs: Record<string, AttrValue>, geometry: Geometry | null, props: Record<string, unknown> = {}): OutEl {
     const n = (this.counters.get(table) ?? 0) + 1;

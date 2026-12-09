@@ -29,6 +29,7 @@ export interface SpaceBoundaryResult {
 export function computeSpaceBoundaries(
   levelDir: { name: string; path: string },
   globalDir?: string,
+  writeGeometry = true,
 ): SpaceBoundaryResult {
   const warnings: string[] = [];
   const roomIssues: RoomIssue[] = [];
@@ -59,7 +60,7 @@ export function computeSpaceBoundaries(
   roomIssues.push(...rooms.roomIssues);
   const matchedSpaces = rooms.matched;
 
-  if (matchedSpaces.size === 0) return { warnings, geojsonWritten: false, roomIssues };
+  if (matchedSpaces.size === 0 || !writeGeometry) return { warnings, geojsonWritten: false, roomIssues };
 
   // 9. Write space.geojson (with each room's net area at the wall faces)
   const lines = collectBoundaryLines(levelDir.path);

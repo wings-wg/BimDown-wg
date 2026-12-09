@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import * as W from 'web-ifc';
@@ -51,6 +51,54 @@ const room = fixtureIfc({
 });
 
 describe('importIfc', () => {
+  it('emits version-bound IFC observations, source room geometry and distinct door property owners', () => {
+    const door = room.match(/(#\d+)=IFCDOOR\(/)?.[1];
+    const space = room.match(/(#\d+)=IFCSPACE\(/)?.[1];
+    const psets = [
+      "#901=IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('EI30'),$);",
+      "#902=IFCPROPERTYSINGLEVALUE('SelfClosing',$,IFCBOOLEAN(.F.),$);",
+      "#903=IFCPROPERTYSET('3F50$QAN91ABHjCwQMHa85',$,'Pset_DoorCommon',$,(#901,#902));",
+      `#904=IFCRELDEFINESBYPROPERTIES('3F50$QAN91ABHjCwQMHa86',$,$,$,(${door}),#903);`,
+      "#905=IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('EI60'),$);",
+      "#906=IFCPROPERTYSET('3F50$QAN91ABHjCwQMHa87',$,'Pset_DoorCommon',$,(#905));",
+      "#907=IFCDOORSTYLE('3F50$QAN91ABHjCwQMHa88',$,'Fire door',$,$,(#906),$,.SINGLE_SWING_LEFT.,.WOOD.,.F.,.F.);",
+      `#908=IFCRELDEFINESBYTYPE('3F50$QAN91ABHjCwQMHa89',$,$,$,(${door}),#907);`,
+      `#909=IFCRELSPACEBOUNDARY('3F50$QAN91ABHjCwQMHa8A',$,$,$,${space},${door},$,.PHYSICAL.,.INTERNAL.);`,
+    ].join('\n');
+    const input = room.replace('ENDSEC;\nEND-ISO', `${psets}\nENDSEC;\nEND-ISO`);
+    const { files } = importIfc(api, enc(input));
+    const evidence = JSON.parse(files['engineering_evidence.json']);
+    const metadata = JSON.parse(files['project_metadata.json']);
+    expect(evidence).toMatchObject({ version: 1, modelRevision: metadata.engineering_revision, measurements: [],
+      applicability: [], ifcSpaceExport: { sourceSpaces: 1, csvRows: 1, footprints: 1 } });
+    expect(evidence.modelRevision).toMatch(/^[a-f0-9]{32}$/);
+    const byTable = (table: string) => evidence.observations.find((observation: { object: { table: string } }) =>
+      observation.object.table === table);
+    expect(byTable('level').object).toEqual({ scope: 'global', table: 'level', id: 'lv-1' });
+    expect(byTable('slab').modelFacts).toMatchObject({ nominalThicknessM: 0.2 });
+    expect(byTable('door')).not.toHaveProperty('revitUniqueId');
+    expect(byTable('door').modelFacts).toMatchObject({
+      nominalWidthM: 0.9,
+      doorFireProtection: {
+        fireRating: { instance: { value: 'EI30' }, type: { value: 'EI60' }, conflict: true },
+        selfClosing: { instance: { status: 'observed', value: false }, type: { status: 'missing' } },
+      },
+      doorRoomRelation: { adjacentSpaces: [{ status: 'bound', object: { scope: 'lv-1', table: 'space', id: 'sp-1' } }] },
+    });
+    const path = byTable('space').modelFacts.footprintPath;
+    expect(files[path]).toEqual(files['lv-1/space.geojson']);
+    const feature = JSON.parse(files[path]).features[0];
+    expect(feature.properties).toMatchObject({ id: 'sp-1', frame: evidence.planarFrame, boundary_basis: 'ifc-space-footprint' });
+    expect(feature.geometry.coordinates[0].at(-1)).toEqual(feature.geometry.coordinates[0][0]);
+    const dir = writeProject(files);
+    try {
+      expect(build(dir, { preserveSpaceGeometry: new Set(['lv-1']) }).issues).toEqual([]);
+      expect(readFileSync(join(dir, 'lv-1/space.geojson'), 'utf8')).toBe(files[path]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('converts walls, a hosted door, a slab and a room (mm model)', () => {
     const { files, report } = importIfc(api, enc(room), { fileName: 'room.ifc' });
     expect(report.source.lengthUnitToMeter).toBeCloseTo(0.001);

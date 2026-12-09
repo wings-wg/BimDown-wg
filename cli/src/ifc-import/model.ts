@@ -248,6 +248,27 @@ export class IfcModel {
 
   // ─── Property sets ─────────────────────────────────────────────────────────
 
+  /** Read exact single-value properties on one owner without merging type and occurrence. */
+  ownSingleProperties(owner: number, setName: string, propertyName: string): {
+    expressId: number; type: string | undefined; value: PropValue | null;
+  }[] {
+    const line = this.line(owner);
+    const ids = new Set<number>();
+    return [...this.refs(line?.HasPropertySets), ...(this.psets.get(owner) ?? []).map(id => this.line(id))]
+      .filter(set => str(set?.Name) === setName)
+      .flatMap(set => this.refs(set.HasProperties))
+      .filter(property => {
+        if (str(property.Name) !== propertyName || ids.has(property.expressID)) return false;
+        ids.add(property.expressID);
+        return true;
+      })
+      .map(property => ({
+        expressId: property.expressID,
+        type: property.NominalValue?.name,
+        value: property.NominalValue == null ? null : propValue(property),
+      }));
+  }
+
   /** Property sets (and quantity sets) of an object, including its type's. Keys are set names. */
   propertySets(objectId: number): Map<string, Map<string, PropValue>> {
     let out = this.psetCache.get(objectId);
