@@ -54,6 +54,8 @@ node cli/dist/cli.js engineering-check research/benchmarks/overlap-input.json -o
 
 ## 共用对象目录和执行前诊断
 
+`engineering-capabilities <目录或 ZIP>` 以当前 BIMDown 模型为输入，按支持的 PAL 工具配方统计对象数、复核输入覆盖、缺项、冲突和楼板实体面观测。工程版本和输入摘要随本地 JSON 输出。复核输入计数用于编译选型，逐对象适用性和复核指纹在执行前诊断中另行校验。
+
 ```bash
 node cli/dist/cli.js engineering-catalog sample_data/rac_advanced --scope global --table level
 node cli/dist/cli.js engineering-check research/benchmarks/overlap-input.json --diagnose

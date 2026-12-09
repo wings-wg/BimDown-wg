@@ -1,5 +1,6 @@
 import type { PalClause, PalResult } from '../check/pal-plan.js';
 import type { ToolEntry } from '../check/core/tool-recipes.js';
+import type { ProjectCapabilityContext } from '../check/core/project-capabilities.js';
 import { MODEL_PAL_INTENT_PATH, MODEL_PAL_PATH, MODEL_QA_SESSION_HEADER } from './model-qa-types.js';
 import { parsePalIntent, type PalChannel } from './pal-intent.js';
 
@@ -21,9 +22,10 @@ export async function compilePalIntent(channel: PalChannel, text: string, sessio
   return { plan, tool: payload.tool };
 }
 
-export async function compilePalClauses(clauses: PalClause[], sessionId?: string, signal?: AbortSignal) {
+export async function compilePalClauses(clauses: PalClause[], sessionId?: string, signal?: AbortSignal,
+  projectCapabilities?: ProjectCapabilityContext) {
   const payload = await postPal<{ results: PalResult[]; model: string; tools: ToolEntry[] }>(
-    MODEL_PAL_PATH, { clauses }, sessionId, signal);
+    MODEL_PAL_PATH, { clauses, projectCapabilities }, sessionId, signal);
   if (!Array.isArray(payload.results) || typeof payload.model !== 'string' || !Array.isArray(payload.tools))
     throw new Error('PAL 未返回可用的条款编译结果。');
   return payload;

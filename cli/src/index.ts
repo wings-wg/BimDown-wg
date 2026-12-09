@@ -679,6 +679,17 @@ program.command('engineering-catalog <project>')
     writeEngineeringJson(await inspectEngineeringProject(project, options.scope, options.table), options.output);
   }));
 
+program.command('engineering-capabilities <project>')
+  .description('Summarize PAL measurement input coverage for a BIMDown directory or ZIP')
+  .option('-o, --output <file>', 'Write the capability snapshot as JSON')
+  .action((project, options) => engineeringAction(async () => {
+    const { openProjectText } = await import('./utils/project-package.js');
+    const { parseCsvText } = await import('./utils/csv-text.js');
+    const { readProjectCapabilities } = await import('./engineering/project-capabilities.js');
+    const read = openProjectText(project);
+    writeEngineeringJson(await readProjectCapabilities(async path => read(path) ?? null, text => parseCsvText(text).rows), options.output);
+  }));
+
 const rules = program.command('engineering-rules').description('Compile and verify mixed-profile engineering rule packages');
 rules.command('compile <manifest>')
   .option('-o, --output <file>', 'Write the frozen rule package as JSON')

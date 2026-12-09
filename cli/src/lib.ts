@@ -121,6 +121,7 @@ export { diagnoseScalarRuleSet, runScalarRuleSet, type FeasibilityState, type Sc
 export { buildFeasibilityWorklist, permitsPlan, type FeasibilityAction, type FeasibilityBlocker, type FeasibilityFinding,
   type FeasibilityReport } from './engineering/feasibility.js';
 export { readModelCatalog, type ObjectRef, type ScopedObjectRow } from './engineering/model-catalog.js';
+export { readProjectCapabilities, type ProjectCapabilityContext } from './engineering/project-capabilities.js';
 export { inspectEngineeringProject, verifyScalarProjectInventory } from './engineering/project-catalog.js';
 export { diagnoseEngineeringBatch, runEngineeringBatch, type EngineeringBatch, type EngineeringToolContract } from './engineering/batch.js';
 export { runEngineeringStudy, replayEngineeringStudy, compareEngineeringStudies, type EngineeringStudy, type EngineeringStudyRun } from './engineering/study.js';

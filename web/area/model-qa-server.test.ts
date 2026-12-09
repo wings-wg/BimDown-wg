@@ -12,6 +12,7 @@ import { editorCommands, editorIntentHasGroundedTarget, localEditorIntent, match
 import { localDevelopmentDraft, parseDevelopmentRequest } from './src/area/development-request.mts';
 import { readCandidatePackage } from './src/check/pal-candidate-package.ts';
 import { toolId, verifyToolRecipe, type ToolRecipe } from './src/check/core/tool-recipes.ts';
+import { readProjectCapabilities } from './src/check/core/project-capabilities.ts';
 
 const configured = {
   BIMDOWN_QA_MODEL: 'test-bim-model',
@@ -35,6 +36,40 @@ async function invoke(handler: ReturnType<typeof createModelQaHandler>, method: 
 }
 
 describe('model question gateway', () => {
+  it('passes bounded project counts to PAL while retaining reuse of an enabled thickness tool', async () => {
+    const concept = 'slab.cast-in-place-solid-structural-thickness';
+    const recipe = { concept, operation: 'read', inputs: [concept] } as const;
+    const library = createPalLibrary();
+    const draft = await library.draft({ ...recipe, inputs: [...recipe.inputs] }, { model: 'fixture', clauseId: 'SLAB-1' });
+    await library.approve(draft.id);
+    const files = new Map([
+      ['global/level.csv', 'id\nprivate-level'],
+      ['private-level/structure_slab.csv', 'id\nprivate-id'],
+      ['project_metadata.json', JSON.stringify({ engineering_revision: 'private-revision' })],
+      ['engineering_evidence.json', JSON.stringify({ version: 1, modelRevision: 'private-revision', applicability: [],
+        measurements: [{ object: { scope: 'private-level', table: 'structure_slab', id: 'private-id' }, concept,
+          value: 123, unit: 'mm', source: 'private-source', confirmed: true }] })],
+    ]);
+    const { context } = await readProjectCapabilities(async path => files.get(path) ?? null,
+      csv => csv.split('\n').slice(1).map(id => ({ id })));
+    const provider = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+      choices: [{ message: { content: JSON.stringify({ rules: [
+        { id: 'SLAB-1', kind: 'registered-tool', toolId: draft.id, operator: '>=', threshold: '100 mm' },
+      ] }) } }],
+    }));
+    const handler = createModelQaHandler(configured, provider, library);
+    const clause = { id: 'SLAB-1', target: '现浇实心楼板', attribute: '结构层厚', condition: '厚度不得小于 100 mm。',
+      limit: '', reference: '', applicability: '现浇实心楼板', note: '' };
+    const forwarded = await invoke(handler, 'POST', { clauses: [clause], projectCapabilities: { ...context, private: 'private-id' } }, {}, '/pal');
+    expect(forwarded.data).toMatchObject({ results: [{ plan: { kind: 'registered-tool', toolId: draft.id } }] });
+    const payload = JSON.parse(String(provider.mock.calls[0][1]?.body)).messages[1].content;
+    expect(JSON.parse(payload)).toMatchObject({ projectCapabilities: { coverage: { [draft.id]: { reviewedInputs: 1 } } } });
+    expect(payload).not.toMatch(/private-|123/);
+    const invalid = await invoke(handler, 'POST', { clauses: [clause], projectCapabilities: { ...context, evidence: 'bad' } }, {}, '/pal');
+    expect(invalid.code).toBe(400);
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
   it('matches explicit deletion only and never maps a foreign scoped short ID onto the current floor', () => {
     expect(localEditorIntent('请删除本层的所有门！')).toEqual({ action: 'editor.delete', target: 'table:door' });
     expect(localEditorIntent('删除构件编号 D-1')).toEqual({ action: 'editor.delete', target: 'id:d-1' });

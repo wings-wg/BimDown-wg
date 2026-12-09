@@ -6,6 +6,7 @@ import { CLOUD_QA_PROVIDERS, MAX_EVIDENCE_ITEMS, MAX_QUESTION_LENGTH, MODEL_QA_P
   type CloudQaProvider, type ModelQaStatus, type ModelQuestion } from './src/area/model-qa-types.ts';
 import { PAL_BATCH_SIZE, PAL_PROMPT, palToolContext, parsePalClause, parsePalJson, validatePalResponse } from './src/check/pal-plan.ts';
 import { createPalLibrary } from './pal-library-server.ts';
+import { parseProjectCapabilityContext } from './src/check/core/project-capabilities.ts';
 import { PAL_INTENT_LIMIT, palIntentPrompt, parsePalIntent } from './src/area/pal-intent.ts';
 import { editorIntentHasGroundedTarget, isEditorIntent } from './src/area/editor-commands.ts';
 import { DEVELOPMENT_API } from './src/area/development-request.mts';
@@ -233,17 +234,20 @@ export function createModelQaHandler(env: Record<string, string>, fetchModel: ty
       if (req.method !== 'POST') return reply(res, 405, { error: '请通过模型核查提交条款。' });
       if (token && !active) return reply(res, 409, { error: '云端配置已失效，请在模型设置中重新配置。' });
       if (!configuration) return reply(res, 503, { error: '尚未配置可用于 PAL 编译的语言模型。' });
-      const request = await readJson(req).catch(() => undefined) as { clauses?: unknown } | undefined;
+      const request = await readJson(req).catch(() => undefined) as { clauses?: unknown; projectCapabilities?: unknown } | undefined;
       if (!Array.isArray(request?.clauses) || !request.clauses.length || request.clauses.length > PAL_BATCH_SIZE)
         return reply(res, 400, { error: '条款批次无效或超出大小限制。' });
       const clauses = request.clauses.map(parsePalClause);
       if (clauses.some(clause => !clause) || new Set(clauses.map(clause => clause?.id)).size !== clauses.length)
         return reply(res, 400, { error: '条款字段无效或编号重复。' });
+      const projectCapabilities = parseProjectCapabilityContext(request.projectCapabilities);
+      if (request.projectCapabilities !== undefined && !projectCapabilities)
+        return reply(res, 400, { error: '项目数据能力摘要无效。' });
       try {
         const tools = await library.list();
         const answer = await complete(fetchModel, configuration, [
           { role: 'system', content: PAL_PROMPT },
-          { role: 'user', content: JSON.stringify({ clauses, ...palToolContext(tools) }) },
+          { role: 'user', content: JSON.stringify({ clauses, ...palToolContext(tools), projectCapabilities }) },
         ], 60_000, 'pal-rules');
         let results;
         try { results = validatePalResponse(answer, clauses.filter(clause => clause !== undefined), tools); }

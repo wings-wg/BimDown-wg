@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { unitRoomView, useDataSource, useEditorDispatch, useEditorState, ZOOM_TO_EVENT } from 'bimdown-editor';
+import { parseCsv, unitRoomView, useDataSource, useEditorDispatch, useEditorState, ZOOM_TO_EVENT } from 'bimdown-editor';
 import { HEIGHT, MAX_CLAUSE_TEXT_LENGTH, ROOM_NET_AREA, bindLocalStoreyHeight, bindPalPlan, importVerifiedJsonRules,
   importSheetRules, importTextRule, type CheckItem } from './check-import.js';
 import { PAL_BATCH_SIZE } from './pal-plan.js';
+import { readProjectCapabilities } from './core/project-capabilities.js';
 import { MODEL_PAL_LIBRARY_PATH, type ModelQaConnection, type RoomEvidenceTarget } from '../area/model-qa-types.js';
 import { compilePalClauses } from '../area/pal-client.js';
 import { readCheckLevels, readCheckRooms, runModelCheck, type RoomClearHeightEntry } from './check-model.js';
@@ -85,6 +86,7 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
   const dispatch = useEditorDispatch();
   const [input, setInput] = useState<CheckInput>();
   const [compileProgress, setCompileProgress] = useState<{ done: number; total: number }>();
+  const [capabilityUnavailable, setCapabilityUnavailable] = useState(false);
   const [library, setLibrary] = useState<ToolEntry[]>([]);
   const [excludedRules, setExcludedRules] = useState(new Set<string>());
   const compileRequest = useRef<AbortController>(undefined);
@@ -347,13 +349,17 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
     setReviewed(false);
     invalidateReport();
     setCompileProgress({ done: 0, total: clausesToCompile.length });
+    setCapabilityUnavailable(false);
     const configuredSize = configuredModel.palBatchSize;
     const batchSize = configuredSize && Number.isInteger(configuredSize) && configuredSize > 0
       ? Math.min(configuredSize, PAL_BATCH_SIZE) : PAL_BATCH_SIZE;
     try {
+      const snapshot = await readProjectCapabilities(path => ds.fetchText(path), parseCsv).catch(() => undefined);
+      if (upload !== fileRequest.current || controller.signal.aborted) return;
+      if (!snapshot) setCapabilityUnavailable(true);
       for (let start = 0; start < clausesToCompile.length; start += batchSize) {
         const clauses = clausesToCompile.slice(start, start + batchSize);
-        const { results, model, tools } = await compilePalClauses(clauses, connection?.sessionId, controller.signal);
+        const { results, model, tools } = await compilePalClauses(clauses, connection?.sessionId, controller.signal, snapshot?.context);
         if (upload !== fileRequest.current || controller.signal.aborted) return;
         const plans = new Map(results.map(result => [result.id, result.plan]));
         setLibrary(tools);
@@ -634,12 +640,13 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
         })}</ul>
       </details>
       {input.needsCompile && <div className="model-check-levels">
-        {configuredModel ? <small>PAL 将待编译的条款文本发送至 {configuredModel.host}（{configuredModel.model}）。</small>
+        {configuredModel ? <small>PAL 将条款文本和项目量测覆盖摘要发送至 {configuredModel.host}（{configuredModel.model}）。</small>
           : <small>请先在页面底部的「模型设置」配置语言模型。已审核 JSON 规则包可直接核查。</small>}
         {pendingClauses.length > 0 && <p><button type="button" disabled={!configuredModel || importingCandidates || !!compileProgress}
           onClick={() => void compile()}>PAL 编译 {pendingClauses.length} 条条款</button></p>}
         {compileProgress && <p><span role="status">PAL 正在编译 {compileProgress.done} / {compileProgress.total} 条</span>
           {' '}<button type="button" onClick={() => compileRequest.current?.abort()}>停止编译</button></p>}
+        {capabilityUnavailable && <small>项目量测覆盖摘要暂不可用，本次按条款和工具库编译。</small>}
         {!pendingClauses.length && <small> · {input.items.length - ready.length} 条需要补充或人工处理。</small>}
       </div>}
       {ready.length > 0 && <details open>
