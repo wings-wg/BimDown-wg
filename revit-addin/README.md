@@ -108,12 +108,20 @@ Requires the [Nice3point Revit API NuGet packages](https://github.com/Nice3point
 
 ## 工程证据导出
 
+勾选 **结构板** 后，恒厚单结构层楼板可补导 JG-03 的同测点候选。Revit 在顶底面都包含的同一 XY 检验连续实心竖直线段，记录坐标、顶底高程、坐标基准和不可提取原因。候选仍需逐板复核适用性和量测口径。
+
+JT-12 的有效通行净宽可按已有量测记录补导。在 **门** 类别绑定四个实例共享参数：`BIMDown_DoorEffectiveClearWidth`（长度）、`BIMDown_DoorMeasuredOpeningAngle`（角度）、`BIMDown_DoorClearWidthLine`（文字）、`BIMDown_DoorClearWidthSource`（文字）。同一樘门的四项应来自同一次量测。导出时保留门实例标识、参数 GUID、米制净宽和角度，并作为网页待复核候选。
+
+JT-11 可从 **窗** 类别的实例共享参数补导已有量测。绑定 `BIMDown_WindowSillClearHeight`（长度）、`BIMDown_WindowSillBasis`（文字，填 `finished-floor` 或 `walkable-surface`）、`BIMDown_WindowSillLocation`（文字）、`BIMDown_WindowSillSource`（文字）。网页按窗型核对起算面后允许带入，同部位防护另行复核。
+
+JT-02 可从 **房间** 类别的实例共享参数补导已有完成面净高分析。绑定 `BIMDown_RoomMinimumFinishedClearHeight` 和 `BIMDown_RoomLowClearanceThreshold`（长度）、`BIMDown_RoomUsableArea` 和 `BIMDown_RoomLowClearanceArea`（面积）、`BIMDown_RoomClearHeightBoundary` 和 `BIMDown_RoomClearHeightSource`（文字）。同一房间的最低净高和两项面积使用同一完成面使用面积边界。低净高面积按严格低于所填阈值统计，可填零。净高分析应涵盖装修完成面、梁下、吊顶和其他实际限制，并填写可定位的分析图号或记录编号。勾选「房间」导出后，候选写入 `engineering_evidence.json` 的 `roomClearHeightSample`，供网页逐房间复核。
+
 机电连接件按 `cn-*` 编号，随对应设备、末端或机电节点写入同一目录。导出连接件时，请同时勾选对应的宿主类别。
 
 - **钢筋保护层设计设置**随结构楼板、梁、结构柱和结构墙导出。板、梁、柱读取顶面、底面和其他面；墙读取外侧、内侧和其他面。每个面保留配置距离（mm）、保护层类型 UniqueId、Revit 原参数及提取状态。墙内外侧以 Revit 墙体朝向为准。未设置及类型引用无法解析分别保留。该字段用于复核模型设计配置，实物保护层仍需独立量测。
 - **结构混凝土强度等级**随结构板、结构墙、结构柱和梁导出。板墙优先采用已指定的结构材料层，未指定时可识别唯一的结构功能层。梁柱采用 Revit 实例的 `StructuralMaterialId`。材料上的文本共享参数 `BIMDown_ConcreteStrengthGrade`、`BIMDown_ConcreteGradeBasis`、`BIMDown_ConcreteGradeSource` 随材料标识和绑定依据一起导出。Revit 结构资产的抗压参数另保留内部原值，用于查证来源。等级核查采用明确填写的设计等级。
 
-在 Revit 附加模块的 BimDown 导出窗口按需勾选楼层、房间、结构板、门或窗，正常导出 `.bimdown`。工程证据与网格选项独立。解压后可在根目录查看 `engineering_evidence.json`。每包生成独立的工程版本，和同包 `project_metadata.json` 中的 `engineering_revision` 匹配。每条观测带 BIMDown 的目录、表、短 ID 和 Revit UniqueId。
+在 Revit 附加模块的 BimDown 导出窗口按需勾选楼层、房间、结构板、门或窗。未填写扩展名时自动保存为 `.zip`，也可以明确填写 `.bimdown`。两者都是 ZIP 归档。工程证据与网格选项独立。解压后可在根目录查看 `engineering_evidence.json`。每包生成独立的工程版本，和同包 `project_metadata.json` 中的 `engineering_revision` 匹配。每条观测带 BIMDown 的目录、表、短 ID 和 Revit UniqueId。
 
 导出弹窗与证据里的 `roomExport` 会记录宿主建筑房间、已放置房间、正面积房间、CSV 记录、楼层绑定和有效轮廓的数量。未勾选房间、宿主没有建筑房间、房间未放置或没有正面积、缺楼层绑定及轮廓提取失败各有状态。链接实例和机电空间单独计数。模型核查的 **工程证据预检** 会显示该总览。
 

@@ -562,6 +562,22 @@ program.command('area-survey-assemble <roster> [bundles...]')
     if (assembly.summary.status !== 'ready') process.exitCode = assembly.summary.status === 'incomplete' ? 1 : 2;
   }));
 
+program.command('area-parcel-allocate <plan> <bundles...>')
+  .description('Allocate reviewed common areas among physical buildings and reconcile postings')
+  .option('-o, --output <file>', 'Write the allocation and posting report as JSON')
+  .action((plan, bundles: string[], opts) => engineeringAction(async () => {
+    const { allocateParcelCommonArea } = await import('./area/parcel-allocation.js');
+    const { PARCEL_BUILDING_LIMIT, PARCEL_BUNDLE_LIMIT, SURVEY_BUNDLE_LIMIT } = await import('./area/property-survey-bundle.js');
+    const sizes = bundles.map(path => statSync(path).size);
+    if (statSync(plan).size > 1024 * 1024 || sizes.length > PARCEL_BUILDING_LIMIT ||
+        sizes.some(size => size > SURVEY_BUNDLE_LIMIT) || sizes.reduce((sum, size) => sum + size, 0) > PARCEL_BUNDLE_LIMIT)
+      throw new Error('分摊清单最多 1 MiB，单幢包最多 50 个，单包 55 MiB，合计 150 MiB。');
+    const report = allocateParcelCommonArea(JSON.parse(readFileSync(plan, 'utf8').replace(/^\uFEFF/, '')),
+      bundles.map(path => ({ name: basename(path), archive: readFileSync(path) })));
+    writeEngineeringJson(report, opts.output, true);
+    if (report.status !== 'reconciled') process.exitCode = 2;
+  }));
+
 program.command('area-property-import <project> <tsv>')
   .description('Preview scoped survey measurements and the proposed property area draft')
   .option('-c, --config <file>', 'Use this draft instead of property_area.json from the project')

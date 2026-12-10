@@ -38,6 +38,21 @@ export async function readWindowSillReviewEvidence(ds: Pick<ProjectFiles, 'fetch
 
 type ReviewEvidence = Awaited<ReturnType<typeof readWindowSillReviewEvidence>>;
 
+export function windowSillCandidate(evidence: ReviewEvidence, window: ScopedObjectRow, kind: WindowKind) {
+  const observation = evidence.parsed.observations.get(objectId(window.object));
+  const sample = observation?.modelFacts?.windowSillClearanceSample as {
+    status?: string; ownerRevitUniqueId?: string; heightM?: number; measurementBasis?: string;
+    measurementLocation?: string; sourceReference?: string;
+  } | undefined;
+  if (sample?.status !== 'unreviewed' || !sample.ownerRevitUniqueId ||
+      sample.ownerRevitUniqueId !== observation?.revitUniqueId || sample.measurementBasis !== windowSillBasis(kind) ||
+      typeof sample.heightM !== 'number' || !Number.isFinite(sample.heightM) || sample.heightM < 0 ||
+      typeof sample.measurementLocation !== 'string' || !sample.measurementLocation.trim() ||
+      typeof sample.sourceReference !== 'string' || !sample.sourceReference.trim()) return undefined;
+  return { height: String(sample.heightM), unit: 'm' as const, location: sample.measurementLocation,
+    sillSource: `Revit 工程证据 · ${window.object.scope}/window/${window.object.id} · ${sample.sourceReference}` };
+}
+
 export function getWindowSillReview(evidence: ReviewEvidence, window: ScopedObjectRow, rule: ConditionalRequirementRule, digest: string):
   { draft: WindowSillReview; saved: boolean; stale: boolean } {
   const key = objectId(window.object);

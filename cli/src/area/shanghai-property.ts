@@ -10,6 +10,7 @@ import { BOUNDARY_LENGTH_RULE, measurePropertyBoundaryLengths, type PropertyBoun
 import { comparePublishedPropertyResults, type PublishedPropertyResults } from './property-published-results.js';
 import { inspectPropertySpecialUseLedger, type PropertySpecialUseLedger } from './property-special-use.js';
 import { inspectPropertyFloorCoverage, type PropertyFloorCoverage } from './property-floor-coverage.js';
+import { calculateParcelUnitTransfer, type ParcelUnitTransfer } from './parcel-unit-allocation.js';
 
 export const PROPERTY_AREA_PATH = 'property_area.json';
 export const SHANGHAI_PROFILE = 'sh-property-2022-single-building';
@@ -53,6 +54,7 @@ export interface ShanghaiPropertyPlan {
   specialUseLedger?: PropertySpecialUseLedger;
   commonFloorCoverage?: PropertyFloorCoverage;
   includeBoundaryLengths?: boolean;
+  parcelTransfer?: ParcelUnitTransfer;
 }
 
 const tool = 'shanghai-single-building-allocation@1';
@@ -432,9 +434,19 @@ async function bindShanghaiPropertyArea(text: TextReader, planText: string | und
     const tiers = tiered ? calculatePropertyTiers(plan.common.groups, units, common, shared, byEntrance) : null;
     const locals = localEqual ? calculateLocalResidentialAllocation(plan.common.localEqual, units, common, shared) : null;
     const surveyVerification = inspectPropertySurveyTolerance(plan.surveyChecks, plan.building.id, unitIds);
+    let parcelTransfer: ReturnType<typeof calculateParcelUnitTransfer> | undefined;
+    if (plan.parcelTransfer !== undefined) {
+      try {
+        parcelTransfer = calculateParcelUnitTransfer(plan.parcelTransfer, {
+          parcelId: plan.building.parcelId, buildingId: plan.building.id, modelRevision: plan.modelRevision,
+        }, units, new Set(common.map(part => part.id)));
+      } catch (error) {
+        throw new EvidenceError('conflict', 'parcelTransfer', error instanceof Error ? error.message : '跨幢转入份额无法复算。');
+      }
+    }
     return { status: 'bound' as const, contract, plan, units, common, deductions, gross, tiers, locals, surveyVerification, lengths,
       publishedComparison, unitIds, specialUseReconciliation, commonFloorReconciliation, serviceScopeVerification,
-      adoptedGross, adoptedDeductions, denominator, shared, rawShared, ledger, ledgerRaw, commonBalanceEvidence };
+      adoptedGross, adoptedDeductions, denominator, shared, rawShared, ledger, ledgerRaw, commonBalanceEvidence, parcelTransfer };
   } catch (error) {
     const diagnostic = error instanceof EvidenceError ? error : error instanceof RevitAreaPlanError
       ? new EvidenceError(error.kind, 'gross.revitAreaPlan', error.message) : error instanceof PropertyTierError || error instanceof LocalResidentialError
@@ -461,7 +473,8 @@ export async function inspectShanghaiPropertyArea(text: TextReader, planText?: s
     ...(tiers && { tierCount: tiers.pools.length }), ...(locals && { localEqualCount: locals.pools.length }),
     ...(surveyVerification && { surveyVerification }), ...(publishedComparison && { publishedComparison }),
     ...(specialUseReconciliation && { specialUseReconciliation }), ...(commonFloorReconciliation && { commonFloorReconciliation }),
-    ...(serviceScopeVerification && { serviceScopeVerification }) };
+    ...(serviceScopeVerification && { serviceScopeVerification }),
+    ...(binding.parcelTransfer && { parcelTransfer: binding.parcelTransfer.details }) };
 }
 
 /** Run the reviewed single-building plan without changing BIMDown evidence. */
@@ -470,7 +483,7 @@ export async function executeShanghaiPropertyArea(text: TextReader, planText?: s
   if (binding.status === 'input-incomplete') return binding;
   const { contract, plan, units, gross, common, deductions, adoptedGross, adoptedDeductions, denominator,
     shared, rawShared, ledger, ledgerRaw, tiers, locals, surveyVerification, lengths, specialUseReconciliation, commonFloorReconciliation,
-    serviceScopeVerification } = binding;
+    serviceScopeVerification, parcelTransfer } = binding;
   let distributed = 0n;
   const rows = units.map(({ adopted, raw, ...unit }) => {
     const quota = shared * adopted;
@@ -478,15 +491,17 @@ export async function executeShanghaiPropertyArea(text: TextReader, planText?: s
     const local = locals?.rows.get(unit.id);
     const rawShare = scoped?.rawShare ?? local?.rawShare ?? Number(quota) / Number(denominator) / 100;
     const share = scoped?.share ?? local?.share ?? halfUp(quota, denominator);
+    const incoming = parcelTransfer?.totals.get(unit.id) ?? 0n;
     distributed += share;
     return { ...unit, internalAreaRaw: raw, internalArea: squareMetres(adopted),
-      sharedAreaRaw: rawShare, sharedArea: squareMetres(share),
-      totalAreaRaw: squareMetres(adopted) + rawShare, totalArea: squareMetres(adopted + share),
+      sharedAreaRaw: rawShare + squareMetres(incoming), sharedArea: squareMetres(share + incoming),
+      totalAreaRaw: squareMetres(adopted + incoming) + rawShare, totalArea: squareMetres(adopted + share + incoming),
+      ...(parcelTransfer && { buildingSharedArea: squareMetres(share), parcelSharedArea: squareMetres(incoming) }),
       ...(scoped && { allocation: { groupIds: scoped.groupIds, coefficient: scoped.coefficient } }),
       ...(local && { localAllocation: { groupIds: local.localGroupIds, localRawM2: local.localRawM2, wholeBuildingRawM2: local.wholeRawM2 } }) };
   });
   const publishedComparison = comparePublishedPropertyResults(plan.publishedResults, plan.building.id, binding.unitIds,
-    rows.map(row => ({ ...row, coefficient: row.allocation?.coefficient ?? row.sharedAreaRaw / row.internalArea })));
+    rows.map(row => ({ ...row, coefficient: (!parcelTransfer ? row.allocation?.coefficient : undefined) ?? row.sharedAreaRaw / row.internalArea })));
   return { ...contract, status: 'success' as const, modelRevision: plan.modelRevision, plan,
     units: rows, common, deductions, gross,
     commonBalanceEvidence: binding.commonBalanceEvidence,
@@ -498,6 +513,7 @@ export async function executeShanghaiPropertyArea(text: TextReader, planText?: s
     ...(specialUseReconciliation && { specialUseReconciliation }),
     ...(commonFloorReconciliation && { commonFloorReconciliation }),
     ...(serviceScopeVerification && { serviceScopeVerification }),
+    ...(parcelTransfer && { parcelTransfer: parcelTransfer.details }),
     ...(lengths && { boundaryLengths: { ruleSource: BOUNDARY_LENGTH_RULE, method: 'xy-coordinate-distance',
       unit: 'm' as const, incrementM: 0.01, items: lengths } }),
     reconciliation: { adoptedGross: squareMetres(adoptedGross), adoptedDeductions: squareMetres(adoptedDeductions),

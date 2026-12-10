@@ -3,7 +3,7 @@ import { offlineModel, offlineRules } from './pal-offline-fixture.js';
 import { readCheckLevels, runModelCheck } from './check-model.js';
 import { importJsonRules } from './check-import.js';
 import { replayModelCheck, runModelCheckWithReplay } from './check-replay.js';
-import { blankDoorWidthReview, doorReviewFingerprint, getDoorWidthReview, readDoorWidthReviewEvidence, saveDoorWidthReview,
+import { blankDoorWidthReview, doorClearWidthCandidate, doorReviewFingerprint, getDoorWidthReview, readDoorWidthReviewEvidence, saveDoorWidthReview,
   type DoorWidthReview } from './door-width-review.js';
 import { compileDoorWidthRuleV1, DOOR_WIDTH, type DoorUse } from './door-width.js';
 import { objectId, readScopedObjectRows, readScopedToolMeasurements, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
@@ -34,6 +34,25 @@ async function fixture(empty = false) {
 }
 
 describe('project door clear-width review', () => {
+  it('uses only the complete matching Revit instance sample for prefill, leaving decisions unconfirmed', async () => {
+    const f = await fixture(true);
+    const observation = { object: f.target.object, revitUniqueId: 'test-door', modelFacts: {
+      nominalWidthM: 0.9, doorClearWidthSample: { status: 'unreviewed', ownerRevitUniqueId: 'test-door',
+        widthM: 0.865, openingAngleDeg: 90, measurementLine: 'A-01', sourceReference: '测量记录 DW1' },
+    } };
+    const document = { version: 1, modelRevision: JSON.parse(f.data.raw[0]!).engineering_revision,
+      observations: [observation], measurements: [], applicability: [] };
+    f.files.set(TOOL_EVIDENCE_PATH, JSON.stringify(document));
+    const evidence = await f.read();
+    expect(doorClearWidthCandidate(evidence, f.target)).toMatchObject({ width: '0.865', unit: 'm',
+      openingAngle: '90', measurementLine: 'A-01', widthSource: expect.stringContaining('DW1') });
+    expect(doorClearWidthCandidate(evidence, f.target)).not.toHaveProperty('decision');
+    expect(evidence.parsed.facts.size).toBe(0);
+    observation.modelFacts.doorClearWidthSample.ownerRevitUniqueId = 'another-door';
+    f.files.set(TOOL_EVIDENCE_PATH, JSON.stringify(document));
+    expect(doorClearWidthCandidate(await f.read(), f.target)).toBeUndefined();
+  });
+
   it('applies four frozen branches only to version-matched reviews and replays their evidence', async () => {
     const f = await fixture();
     const input = { id: f.rule.id, applicability: f.rule.applicability,

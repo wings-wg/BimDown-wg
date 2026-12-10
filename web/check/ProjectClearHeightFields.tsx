@@ -3,7 +3,8 @@ import { useDataSource } from 'bimdown-editor';
 import type { readCheckLevels, readCheckRooms } from './check-model.js';
 import type { ClearHeightRule } from './core/clear-height.js';
 import { blankClearHeightDraft, clearHeightReviewDraft, clearHeightReviewKey, clearHeightRoomFingerprint,
-  readClearHeightReviews, resolveClearHeightReview, saveClearHeightReview, type ClearHeightDraft } from './clear-height-review.js';
+  readClearHeightReviews, readRevitClearHeightDraft, resolveClearHeightReview, saveClearHeightReview,
+  type ClearHeightDraft } from './clear-height-review.js';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 type Floor = Awaited<ReturnType<typeof readCheckRooms>>['data'][number];
@@ -22,7 +23,8 @@ export function ProjectClearHeightFields({ id, floor, levelData, revision, model
   const object = { scope: floor.level.id, table: 'space' as const, id };
   const key = clearHeightReviewKey(object, rule);
   const [draft, setDraft] = useState(blankClearHeightDraft);
-  const [loaded, setLoaded] = useState<{ raw: string | null; digest: string; saved: boolean; stale: boolean }>();
+  const [loaded, setLoaded] = useState<{ raw: string | null; digest: string; saved: boolean; stale: boolean;
+    revitDraft: ReturnType<typeof readRevitClearHeightDraft> }>();
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -43,11 +45,12 @@ export function ProjectClearHeightFields({ id, floor, levelData, revision, model
       const resolved = await resolveClearHeightReview(evidence, key, async () => digest);
       if (load.signal.aborted) return;
       if (resolved.status === 'duplicate') throw new Error(resolved.reason);
-      setLoaded({ raw: evidence.raw, digest, saved: resolved.status === 'verified', stale: resolved.status === 'stale' });
+      setLoaded({ raw: evidence.raw, digest, saved: resolved.status === 'verified', stale: resolved.status === 'stale',
+        revitDraft: readRevitClearHeightDraft(evidence, object, rule.nominalHeight) });
       if (resolved.status === 'verified') setDraft(clearHeightReviewDraft(resolved.review));
     }).catch(reason => { if (!load.signal.aborted) setError(message(reason)); });
     return () => load.abort();
-  }, [ds, floor, id, levelData, key, modelRevision, revision, reload]);
+  }, [ds, floor, id, levelData, key, modelRevision, rule.nominalHeight, revision, reload]);
 
   function update(patch: Partial<ClearHeightDraft>) {
     setDraft(previous => ({ ...previous, ...patch }));
@@ -97,6 +100,9 @@ export function ProjectClearHeightFields({ id, floor, levelData, revision, model
       {!!draft.decision && <label>适用性依据<input value={draft.applicabilitySource} placeholder="如建筑平面及房间用途确认记录"
         onChange={event => update({ applicabilitySource: event.target.value })} /></label>}
       {draft.decision === 'applies' && <>
+        {rule.reviewed && loaded.revitDraft && !loaded.saved &&
+          ![draft.minimumHeight, draft.usableArea, draft.lowArea, draft.boundaryRef, draft.source].some(Boolean) &&
+          <button type="button" onClick={() => update(loaded.revitDraft!)}>带入 Revit 净高分析待复核</button>}
         <label>使用面积边界编号<input value={draft.boundaryRef} placeholder="填写已复核的净高分析边界编号"
           onChange={event => update({ boundaryRef: event.target.value })} /></label>
         <label>最低完成面净高（m）<input type="number" step="any" min="0" value={draft.minimumHeight}

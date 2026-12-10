@@ -5,7 +5,7 @@ import type { ConditionalRequirementRule } from './conditional-requirement.js';
 import { readScopedObjectRows, type ScopedObjectRow } from './tool-evidence.js';
 import { sillBases, windowKinds, windowReviewFingerprint, windowSillBasis } from './window-sill-protection.js';
 import { blankWindowSillReview, getWindowSillReview, readWindowSillReviewEvidence, saveWindowSillReview,
-  triggersWindowGuard, type WindowSillReview } from './window-sill-review.js';
+  triggersWindowGuard, windowSillCandidate, type WindowSillReview } from './window-sill-review.js';
 
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 
@@ -36,6 +36,8 @@ export function WindowSillReviewFields({ levelData, currentLevel, rules, busy, l
   const level = levelData?.levels.find(entry => entry.id === (floor ?? currentLevel));
   const rule = rules.find(item => item.id === ruleId) ?? rules[0];
   const window = snapshot?.inventory.objects.get(selected);
+  const candidate = snapshot && window && draft.kind && level?.id === window.object.scope && !snapshot.inventory.ambiguous.has(selected)
+    ? windowSillCandidate(snapshot.evidence, window, draft.kind) : undefined;
 
   useEffect(() => {
     const load = new AbortController();
@@ -138,6 +140,8 @@ export function WindowSillReviewFields({ levelData, currentLevel, rules, busy, l
           {Object.entries(windowKinds).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
         </select></label>
         {draft.kind && <small>由已复核的{sillBases[windowSillBasis(draft.kind)]}起算。净高低于 {rule.sillThreshold} m 时复核同部位的防护。</small>}
+        {candidate && <button type="button" disabled={!!(draft.height || draft.location || draft.sillSource || draft.guard)}
+          onClick={() => update(candidate)}>带入 Revit 窗台净高及量测部位</button>}
         <label>最低窗台净高<input type="number" min="0" step="any" value={draft.height} onChange={event => update({ height: event.target.value })} /></label>
         <label>窗台净高单位<select value={draft.unit} onChange={event => update({ unit: event.target.value as WindowSillReview['unit'] })}>
           <option value="m">m</option><option value="mm">mm</option>

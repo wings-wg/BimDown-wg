@@ -25,9 +25,18 @@ it('仅从相同投影的恒厚单一结构层提取顶底面候选', () => {
   const facts = { layers: [{ function: 'Structure', typeLayerWidthM: 0.1 }], variableLayerIndex: -1, physicalSurfaces };
   expect(slabModelCandidate(facts)).toMatchObject({ status: 'candidate', upper: 0.1, lower: 0 });
   expect(slabModelCandidate(undefined)).toEqual({ status: 'missing' });
-  expect(slabModelCandidate({ ...facts, variableLayerIndex: 0 })).toEqual({ status: 'ambiguous' });
+  expect(slabModelCandidate({ ...facts, variableLayerIndex: 0 })).toEqual({ status: 'ambiguous', reason: 'structure-layer' });
   expect(slabModelCandidate({ ...facts, physicalSurfaces: { ...physicalSurfaces, bottom: side(face(0, 1)) } }))
-    .toEqual({ status: 'ambiguous' });
+    .toEqual({ status: 'ambiguous', reason: 'projection' });
+  const sample = { status: 'unreviewed', unit: 'm', frame: 'revit-host-internal-xyz',
+    method: 'vertical-segment-through-single-fixed-structural-layer', continuousSolid: true,
+    pointXYM: [0.5, 0.5], upperM: 0.1, lowerM: 0, sampledThicknessM: 0.1, typeLayerWidthM: 0.1,
+    measurementGroup: 'XY 0.5,0.5', source: 'Revit cut test' };
+  const differentProjection = { ...facts, physicalSurfaces: { ...physicalSurfaces, bottom: side(face(0, 1)) } };
+  expect(slabModelCandidate({ ...differentProjection, structuralThicknessSample: sample }))
+    .toMatchObject({ status: 'candidate', upper: 0.1, lower: 0, sample: { group: sample.measurementGroup } });
+  expect(slabModelCandidate({ ...differentProjection, structuralThicknessSample: { ...sample, continuousSolid: false } }))
+    .toEqual({ status: 'ambiguous', reason: 'projection' });
 });
 const roomKey = objectId({ scope: 'lv-1', table: 'space', id: 'r-1' });
 const draft = (concept = slab, value = '100'): MeasurementReview => ({ ...blankMeasurementReview, decision: 'applies',

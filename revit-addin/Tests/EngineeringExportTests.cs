@@ -12,6 +12,148 @@ public class EngineeringExportTests : RevitApiTest
 {
     [Test]
     [Explicit]
+    public async Task Export_WindowSillSampleKeepsZeroAndWalkableSurfaceBasis()
+    {
+        var input = Environment.GetEnvironmentVariable("BIMDOWN_EXPORT_TEST_MODEL") ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+                $"Revit {Application.VersionNumber}", "Samples", "Snowdon Towers Sample Facades.rvt");
+        var doc = Application.OpenDocumentFile(input);
+        var directory = Directory.CreateTempSubdirectory("bimdown-window-sill-");
+        var previousParameters = Application.SharedParametersFilename;
+        try
+        {
+            var windows = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Windows)
+                .OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().Take(2).ToArray();
+            var parameterFile = Path.Combine(directory.FullName, "shared-parameters.txt");
+            File.WriteAllText(parameterFile, "");
+            Application.SharedParametersFilename = parameterFile;
+            var group = Application.OpenSharedParameterFile().Groups.Create("Window sill test");
+            using (var tx = new Transaction(doc, "Set unsaved window sill evidence"))
+            {
+                tx.Start();
+                var definitions = new[]
+                {
+                    ("BIMDown_WindowSillClearHeight", SpecTypeId.Length),
+                    ("BIMDown_WindowSillBasis", SpecTypeId.String.Text),
+                    ("BIMDown_WindowSillLocation", SpecTypeId.String.Text),
+                    ("BIMDown_WindowSillSource", SpecTypeId.String.Text)
+                }.Select(field =>
+                {
+                    using var options = new ExternalDefinitionCreationOptions(field.Item1, field.Item2);
+                    var definition = (ExternalDefinition)group.Definitions.Create(options);
+                    var categories = Application.Create.NewCategorySet();
+                    categories.Insert(doc.Settings.Categories.get_Item(BuiltInCategory.OST_Windows));
+                    if (!doc.ParameterBindings.Insert(definition, Application.Create.NewInstanceBinding(categories), GroupTypeId.IdentityData))
+                        throw new InvalidOperationException("Could not bind a test shared parameter.");
+                    return definition;
+                }).ToArray();
+                doc.Regenerate();
+                var window = windows[0];
+                if (!window.get_Parameter(definitions[0].GUID).Set(0d) ||
+                    !window.get_Parameter(definitions[1].GUID).Set("walkable-surface") ||
+                    !window.get_Parameter(definitions[2].GUID).Set("W-A01") ||
+                    !window.get_Parameter(definitions[3].GUID).Set("Unsaved test measurement"))
+                    throw new InvalidOperationException("Could not set the test sill parameters.");
+                tx.Commit();
+            }
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "window"], ExportMesh = false, WriteIdsToModel = false
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
+            using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory.FullName, "engineering_evidence.json")));
+            var root = evidence.RootElement;
+            JsonElement Sample(FamilyInstance window) => root.GetProperty("observations").EnumerateArray()
+                .Single(row => row.GetProperty("revitUniqueId").GetString() == window.UniqueId)
+                .GetProperty("modelFacts").GetProperty("windowSillClearanceSample");
+            var sample = Sample(windows[0]);
+            await Assert.That(sample.GetProperty("status").GetString()).IsEqualTo("unreviewed");
+            await Assert.That(sample.GetProperty("heightM").GetDouble()).IsEqualTo(0d);
+            await Assert.That(sample.GetProperty("measurementBasis").GetString()).IsEqualTo("walkable-surface");
+            await Assert.That(sample.GetProperty("measurementLocation").GetString()).IsEqualTo("W-A01");
+            await Assert.That(sample.GetProperty("sourceReference").GetString()).IsEqualTo("Unsaved test measurement");
+            await Assert.That(Sample(windows[1]).GetProperty("status").GetString()).IsEqualTo("missing-or-unusable-parameters");
+            await Assert.That(root.GetProperty("measurements").GetArrayLength()).IsEqualTo(0);
+        }
+        finally
+        {
+            Application.SharedParametersFilename = previousParameters;
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
+    public async Task Export_StructuralSlabSamplesShareARevitMeasurementPoint()
+    {
+        var workspace = Environment.GetEnvironmentVariable("BIMDOWN_SLAB_SAMPLE_WORKSPACE");
+        var temporary = workspace is null ? Directory.CreateTempSubdirectory("bimdown-slab-samples-") : null;
+        var inputs = workspace is null
+            ? new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+                $"Revit {Application.VersionNumber}", "Samples", "Snowdon Towers Sample Structural.rvt") }
+            : Directory.GetFiles(workspace, "source-*.rvt");
+        await Assert.That(inputs.Length).IsGreaterThanOrEqualTo(1);
+        try
+        {
+            foreach (var input in inputs)
+            {
+                var output = Path.Combine(workspace ?? temporary!.FullName, Path.GetFileNameWithoutExtension(input));
+                Directory.CreateDirectory(output);
+                var doc = Application.OpenDocumentFile(input);
+                try
+                {
+                    var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+                    {
+                        EnabledTables = ["level", "structure_slab"], ExportMesh = false, WriteIdsToModel = false
+                    }, output);
+                    if (errors.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
+                    using var evidence = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "engineering_evidence.json")));
+                    var root = evidence.RootElement;
+                    await Assert.That(root.GetProperty("measurements").GetArrayLength()).IsEqualTo(0);
+                    await Assert.That(root.GetProperty("applicability").GetArrayLength()).IsEqualTo(0);
+                    var samples = 0;
+                    foreach (var observation in root.GetProperty("observations").EnumerateArray())
+                    {
+                        if (observation.GetProperty("object").GetProperty("table").GetString() != "structure_slab") continue;
+                        var sample = observation.GetProperty("modelFacts").GetProperty("structuralThicknessSample");
+                        if (sample.GetProperty("status").GetString() != "unreviewed") continue;
+                        var floor = (Floor)doc.GetElement(observation.GetProperty("revitUniqueId").GetString());
+                        using var top = (PlanarFace)floor.GetGeometryObjectFromReference(HostObjectUtils.GetTopFaces(floor).Single());
+                        using var bottom = (PlanarFace)floor.GetGeometryObjectFromReference(HostObjectUtils.GetBottomFaces(floor).Single());
+                        var xy = sample.GetProperty("pointXYM");
+                        var x = UnitConverter.LengthToFeet(xy[0].GetDouble());
+                        var y = UnitConverter.LengthToFeet(xy[1].GetDouble());
+                        CheckPoint(top, "upperM");
+                        CheckPoint(bottom, "lowerM");
+                        samples++;
+
+                        void CheckPoint(PlanarFace face, string field)
+                        {
+                            var point = new XYZ(x, y, UnitConverter.LengthToFeet(sample.GetProperty(field).GetDouble()));
+                            using var projected = face.Project(point) ?? throw new InvalidOperationException("Sample is outside its Revit face.");
+                            RevitTestHelper.AssertClose(0, projected.XYZPoint.DistanceTo(point));
+                            if (!face.IsInside(projected.UVPoint))
+                                throw new InvalidOperationException("Sample is outside the trimmed Revit face.");
+                        }
+                    }
+                    await Assert.That(samples).IsGreaterThanOrEqualTo(1);
+                    Console.WriteLine($"{Path.GetFileName(input)}: {samples} matching same-point structural slab samples.");
+                }
+                finally
+                {
+                    doc.Close(false);
+                }
+            }
+        }
+        finally
+        {
+            temporary?.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
     public async Task Export_DoorFireProtectionAndScopedRoomsMatchRevit()
     {
         var model = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
@@ -34,16 +176,30 @@ public class EngineeringExportTests : RevitApiTest
             var group = Application.OpenSharedParameterFile().Groups.Create("BIMDown test");
             using var options = new ExternalDefinitionCreationOptions(closingName, SpecTypeId.Boolean.YesNo);
             var definition = (ExternalDefinition)group.Definitions.Create(options);
+            var measuredWidth = AddDefinition("BIMDown_DoorEffectiveClearWidth", SpecTypeId.Length);
+            var openingAngle = AddDefinition("BIMDown_DoorMeasuredOpeningAngle", SpecTypeId.Angle);
+            var measurementLine = AddDefinition("BIMDown_DoorClearWidthLine", SpecTypeId.String.Text);
+            var measurementSource = AddDefinition("BIMDown_DoorClearWidthSource", SpecTypeId.String.Text);
+            ExternalDefinition AddDefinition(string name, ForgeTypeId spec)
+            {
+                using var definitionOptions = new ExternalDefinitionCreationOptions(name, spec);
+                return (ExternalDefinition)group.Definitions.Create(definitionOptions);
+            }
             using (var tx = new Transaction(doc, "Set unsaved door evidence for export testing"))
             {
                 tx.Start();
                 var categories = Application.Create.NewCategorySet();
                 categories.Insert(doc.Settings.Categories.get_Item(BuiltInCategory.OST_Doors));
-                if (!doc.ParameterBindings.Insert(definition, Application.Create.NewInstanceBinding(categories), GroupTypeId.IdentityData))
-                    throw new InvalidOperationException("Could not bind the test shared parameter.");
+                foreach (var field in new[] { definition, measuredWidth, openingAngle, measurementLine, measurementSource })
+                    if (!doc.ParameterBindings.Insert(field, Application.Create.NewInstanceBinding(categories), GroupTypeId.IdentityData))
+                        throw new InvalidOperationException("Could not bind the test shared parameter.");
                 doc.Regenerate();
                 if (!rated.Symbol.get_Parameter(BuiltInParameter.FIRE_RATING).Set(rating) ||
-                    !rated.get_Parameter(definition.GUID).Set(1) || !other.get_Parameter(definition.GUID).Set(0))
+                    !rated.get_Parameter(definition.GUID).Set(1) || !other.get_Parameter(definition.GUID).Set(0) ||
+                    !rated.get_Parameter(measuredWidth.GUID).Set(UnitUtils.ConvertToInternalUnits(0.865, UnitTypeId.Meters)) ||
+                    !rated.get_Parameter(openingAngle.GUID).Set(UnitUtils.ConvertToInternalUnits(90, UnitTypeId.Degrees)) ||
+                    !rated.get_Parameter(measurementLine.GUID).Set("A-01") ||
+                    !rated.get_Parameter(measurementSource.GUID).Set("Unsaved test measurement"))
                     throw new InvalidOperationException("Could not set the door test values.");
                 tx.Commit();
             }
@@ -63,6 +219,14 @@ public class EngineeringExportTests : RevitApiTest
                 .GetProperty("selfClosing").GetProperty("instance");
             await Assert.That(explicitFalse.GetProperty("status").GetString()).IsEqualTo("observed");
             await Assert.That(explicitFalse.GetProperty("value").GetBoolean()).IsFalse();
+            var widthSample = exportedDoors[rated.UniqueId].GetProperty("doorClearWidthSample");
+            await Assert.That(widthSample.GetProperty("status").GetString()).IsEqualTo("unreviewed");
+            RevitTestHelper.AssertClose(0.865, widthSample.GetProperty("widthM").GetDouble());
+            RevitTestHelper.AssertClose(90, widthSample.GetProperty("openingAngleDeg").GetDouble());
+            await Assert.That(widthSample.GetProperty("measurementLine").GetString()).IsEqualTo("A-01");
+            await Assert.That(widthSample.GetProperty("sourceReference").GetString()).IsEqualTo("Unsaved test measurement");
+            await Assert.That(exportedDoors[other.UniqueId].GetProperty("doorClearWidthSample")
+                .GetProperty("status").GetString()).IsEqualTo("missing-or-unusable-parameters");
 
             var boundSides = 0;
             foreach (var (uid, facts) in exportedDoors)
@@ -652,8 +816,13 @@ public class EngineeringExportTests : RevitApiTest
         var directory = Directory.CreateTempSubdirectory("bimdown-engineering-");
         var archive = Path.Combine(directory.FullName, "export.bimdown");
         var model = directory.CreateSubdirectory("model");
+        var previousParameters = Application.SharedParametersFilename;
         try
         {
+            var parameterFile = Path.Combine(directory.FullName, "shared-parameters.txt");
+            File.WriteAllText(parameterFile, "");
+            Application.SharedParametersFilename = parameterFile;
+            var group = Application.OpenSharedParameterFile().Groups.Create("Room clear height test");
             var level = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>()
                 .OrderBy(item => item.Elevation).First();
             var planType = new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
@@ -667,7 +836,30 @@ public class EngineeringExportTests : RevitApiTest
                 doc.Create.NewRoomBoundaryLines(sketch, Rectangle(0, 0, 10, 10, level.Elevation), view);
                 doc.Create.NewRoomBoundaryLines(sketch, Rectangle(2, 2, 4, 4, level.Elevation), view);
                 doc.Regenerate();
-                roomUid = doc.Create.NewRoom(level, new UV(1, 1)).UniqueId;
+                var room = doc.Create.NewRoom(level, new UV(1, 1));
+                roomUid = room.UniqueId;
+                var fields = new (string Name, ForgeTypeId Spec, object Value)[]
+                {
+                    ("BIMDown_RoomMinimumFinishedClearHeight", SpecTypeId.Length, UnitConverter.LengthToFeet(2.6)),
+                    ("BIMDown_RoomUsableArea", SpecTypeId.Area, UnitConverter.AreaToSqFeet(9.21)),
+                    ("BIMDown_RoomLowClearanceArea", SpecTypeId.Area, 0d),
+                    ("BIMDown_RoomLowClearanceThreshold", SpecTypeId.Length, UnitConverter.LengthToFeet(2.6)),
+                    ("BIMDown_RoomClearHeightBoundary", SpecTypeId.String.Text, "CH-01"),
+                    ("BIMDown_RoomClearHeightSource", SpecTypeId.String.Text, "Test analysis Q-01")
+                };
+                var categories = Application.Create.NewCategorySet();
+                categories.Insert(doc.Settings.Categories.get_Item(BuiltInCategory.OST_Rooms));
+                foreach (var field in fields)
+                {
+                    using var options = new ExternalDefinitionCreationOptions(field.Name, field.Spec);
+                    var definition = (ExternalDefinition)group.Definitions.Create(options);
+                    if (!doc.ParameterBindings.Insert(definition, Application.Create.NewInstanceBinding(categories), GroupTypeId.IdentityData))
+                        throw new InvalidOperationException($"Could not bind {field.Name}.");
+                    doc.Regenerate();
+                    var parameter = room.get_Parameter(definition.GUID);
+                    var set = field.Value is double number ? parameter.Set(number) : parameter.Set((string)field.Value);
+                    if (!set) throw new InvalidOperationException($"Could not set {field.Name}.");
+                }
                 tx.Commit();
             }
 
@@ -685,10 +877,20 @@ public class EngineeringExportTests : RevitApiTest
             await Assert.That(root.GetProperty("applicability").GetArrayLength()).IsEqualTo(0);
             await Assert.That(roomExport!.Status).IsEqualTo("complete");
             await Assert.That(root.GetProperty("roomExport").GetProperty("footprints").GetInt32()).IsEqualTo(1);
-            var room = root.GetProperty("observations").EnumerateArray()
+            var observation = root.GetProperty("observations").EnumerateArray()
                 .Single(item => item.GetProperty("revitUniqueId").GetString() == roomUid);
-            var scope = room.GetProperty("object").GetProperty("scope").GetString()!;
-            var id = room.GetProperty("object").GetProperty("id").GetString();
+            var sample = observation.GetProperty("modelFacts").GetProperty("roomClearHeightSample");
+            await Assert.That(sample.GetProperty("status").GetString()).IsEqualTo("unreviewed");
+            await Assert.That(sample.GetProperty("ownerRevitUniqueId").GetString()).IsEqualTo(roomUid);
+            await Assert.That(sample.GetProperty("minimumHeightM").GetDouble()).IsEqualTo(2.6);
+            await Assert.That(sample.GetProperty("usableAreaM2").GetDouble()).IsEqualTo(9.21);
+            await Assert.That(sample.GetProperty("lowAreaM2").GetDouble()).IsEqualTo(0);
+            await Assert.That(sample.GetProperty("belowHeightMetres").GetDouble()).IsEqualTo(2.6);
+            await Assert.That(sample.GetProperty("boundaryRef").GetString()).IsEqualTo("CH-01");
+            await Assert.That(sample.GetProperty("sourceReference").GetString()).IsEqualTo("Test analysis Q-01");
+            await Assert.That(sample.GetProperty("parameterGuids").EnumerateObject().Count()).IsEqualTo(6);
+            var scope = observation.GetProperty("object").GetProperty("scope").GetString()!;
+            var id = observation.GetProperty("object").GetProperty("id").GetString();
             ZipFile.CreateFromDirectory(model.FullName, archive);
             using var package = ZipFile.OpenRead(archive);
             using var geometry = JsonDocument.Parse(package.GetEntry($"{scope}/space.geojson")!.Open());
@@ -707,6 +909,7 @@ public class EngineeringExportTests : RevitApiTest
         }
         finally
         {
+            Application.SharedParametersFilename = previousParameters;
             doc.Close(false);
             directory.Delete(true);
         }

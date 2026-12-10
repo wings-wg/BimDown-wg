@@ -66,7 +66,7 @@ export function buildExportFeedback(items: CheckItem[], report: FeasibilityRepor
         ...(item.clearHeightRule.semantics ? ['roomClearHeightReviews.ruleVersion', 'roomClearHeightReviews.measurement.boundaryRef']
           : ['measurements.boundaryRef', 'clearHeightAreas.boundaryRef']),
         '净高分析来源', '逐对象适用性'],
-      advice: item.clearHeightRule.semantics ? '按当前规则版本在网页保存逐房间复核，确认适用性及共同使用面积边界。梁下、吊顶或包封限制留来源。'
+      advice: item.clearHeightRule.semantics ? '在 Revit 补齐适用房间及净高分析实例参数后重导。按当前规则版本在网页带入匹配阈值的候选或手工录入，再确认逐房间适用性及共同使用面积边界。梁下、吊顶或包封限制留来源。'
         : '最低完成面净高和面积分析须引用同一已复核使用面积边界。梁下、吊顶或包封限制留来源。也可在网页保存同一边界下的逐房间净高复核。',
       scope: { ruleId: item.clearHeightRule.id, ruleVersion: item.clearHeightRule.version, applicability: item.clearHeightRule.applicability } }];
     if (item.overlapRule) return [{ ...base, files: ['global/level.csv', '<楼层>/space.csv', '<楼层>/space.geojson',

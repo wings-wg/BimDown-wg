@@ -106,6 +106,14 @@ node cli/dist/cli.js area-survey-replay replay.zip -o replay-check.json
 
 ### 多幢调查成果汇编
 
+跨幢共有试算与对账使用：
+
+```powershell
+node cli/dist/cli.js area-parcel-allocate parcel-allocation-plan.json building-a.zip building-b.zip -o parcel-allocation-report.json
+```
+
+清单模板及字段见[宗地级共有分摊](../../../web/area/README.md#宗地级共有分摊)。输出按共有部位列出受益幢、分母及份额，并按物理幢汇总应回填清单。输入回填金额和来源后可重新对账。待回填或金额不一致时返回 2，输入不合格时返回 1。将符合当前宗地、物理幢及模型版本的已对账报告放到单幢证据的 `parcelTransfer.report`，另填写 `parcelTransfer.review` 和逐部位的 `parcelTransfer.scopes`，即可用原单幢 CLI 复算及导出分户报告。
+
 ```bash
 node cli/dist/cli.js area-survey-assemble parcel-roster.json building-1.zip building-2.zip -o parcel-survey-draft.zip
 ```

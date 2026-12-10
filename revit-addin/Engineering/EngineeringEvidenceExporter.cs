@@ -191,6 +191,7 @@ internal static class EngineeringEvidenceExporter
             source = "Revit Room.Area, Room.UnboundedHeight and room Finish boundary",
             revitRoomAreaM2 = room.Area * UnitConverter.Length(1) * UnitConverter.Length(1),
             revitUnboundedHeightM = UnitConverter.Length(room.UnboundedHeight),
+            roomClearHeightSample = RoomClearHeightEvidence.Read(room),
             footprintPath,
             boundaryRevitUniqueIds = boundaryUids.OrderBy(id => id, StringComparer.Ordinal)
         }, [.. review]);
@@ -261,7 +262,8 @@ internal static class EngineeringEvidenceExporter
             layers,
             structuralConcreteGrade = ReadLayerConcreteGrade(floor.Document, compound),
             reinforcementCover = ReadReinforcementCover(floor),
-            physicalSurfaces = PhysicalSurfaceEvidence.Read(floor)
+            physicalSurfaces = PhysicalSurfaceEvidence.Read(floor),
+            structuralThicknessSample = entry.Object.Table == "structure_slab" ? SlabThicknessEvidence.Read(floor, compound) : null
         }, ["Confirm construction type, cast-in-place solid and cantilever status, and measure effective structural thickness."]);
     }
 
@@ -370,7 +372,8 @@ internal static class EngineeringEvidenceExporter
             nominalWidthM = Number(entry.Row, "width"), nominalHeightM = Number(entry.Row, "height"),
             operation = entry.Row.GetValueOrDefault("operation"),
             doorFireProtection = ReadDoorFireProtection(door),
-            doorRoomRelation = ReadDoorRoomRelation(door, phases, roomRefs)
+            doorRoomRelation = ReadDoorRoomRelation(door, phases, roomRefs),
+            doorClearWidthSample = DoorClearWidthEvidence.Read(door)
         }, [
             "Confirm door use and effective clear passage at the reviewed leaf angle and measurement line, accounting for frame and hardware.",
             "Confirm the applicable phase, adjacent space use and fire protection requirements. Fire protection parameters describe model settings."
@@ -502,6 +505,7 @@ internal static class EngineeringEvidenceExporter
             nominalHeightM = Number(entry.Row, "height"),
             operation = entry.Row.GetValueOrDefault("operation"),
             windowAirtightness = ReadWindowAirtightness(window),
+            windowSillClearanceSample = WindowSillClearanceEvidence.Read(window),
             windowPlacement = new
             {
                 status = "unreviewed",

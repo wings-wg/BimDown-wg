@@ -75,11 +75,11 @@ export function MeasurementReviewFields({ item, revision, currentLevel, busy, lo
         {draft.decision === 'applies' && <>
           <small>{difference ? '由两份已复核高程计算差值。' : '读取已复核量测。'}</small>
           {slabCandidate?.status === 'candidate' && <p>
-            BIMDown 实体面候选：顶面 {slabCandidate.upper} m，底面 {slabCandidate.lower} m。
+            {slabCandidate.sample ? 'Revit 同测点候选' : 'BIMDown 实体面候选'}：顶面 {slabCandidate.upper} m，底面 {slabCandidate.lower} m。
             <button type="button" disabled={contract.recipe.inputs.some(input => !!draft.measurements[input]?.value.trim())}
               onClick={() => {
-                const source = `BIMDown engineering_evidence.json · ${target.object.scope}/${target.object.table}/${target.object.id} · 单结构层实体面`;
-                update({ group: draft.group || 'Revit 宿主内部坐标 · 同投影的水平顶底面',
+                const source = `BIMDown engineering_evidence.json · ${target.object.scope}/${target.object.table}/${target.object.id} · ${slabCandidate.sample?.source ?? '单结构层实体面'}`;
+                update({ group: slabCandidate.sample?.group ?? (draft.group || 'Revit 宿主内部坐标 · 同投影的水平顶底面'),
                   measurements: Object.fromEntries(contract.recipe.inputs.map((input, i) => [input, {
                     value: String(i === 0 ? slabCandidate.upper : slabCandidate.lower), unit: 'm', source,
                   }])) });
@@ -88,7 +88,14 @@ export function MeasurementReviewFields({ item, revision, currentLevel, busy, lo
           {slabCandidate?.status === 'missing' && (slabCandidate.diagnostics?.length
             ? <p>Revit 实体面提取诊断：{slabCandidate.diagnostics.join(' · ')}。可录入该板已有量测。</p>
             : <p>BIMDown 缺少可用的结构板实体面观测。请检查是否导出结构板及顶底面，或录入已有量测。</p>)}
-          {slabCandidate?.status === 'ambiguous' && <p>当前模型已含实体面，但无法确认是同投影的单一水平结构层。请核对结构分层或录入已有量测。</p>}
+          {slabCandidate?.status === 'ambiguous' && <p>{{
+            'frame-or-unit': '实体面的坐标基准或单位需复核。',
+            'structure-layer': '类型分层无法绑定到单一、定厚的结构层，请核对构造。',
+            'face-count-or-status': '顶面或底面有多个面，或提取不完整，请选择量测部位。',
+            'horizontal-elevation': '顶面或底面缺少可采用的水平面高程，请核对量测截面。',
+            projection: '顶底面投影未能对应，请核对同一测点。',
+            thickness: '顶底高程差与结构层配置厚度不一致，请核对量测口径。',
+          }[slabCandidate.reason]} 有已复核的量测时，可在下方录入。</p>}
           {contract.recipe.inputs.map((input, index) => {
             const entry = draft.measurements[input] ?? { value: '', unit: 'm' as const, source: '' };
             const edit = (patch: Partial<typeof entry>) => update({ measurements: { ...draft.measurements, [input]: { ...entry, ...patch } } });

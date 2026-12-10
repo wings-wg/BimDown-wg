@@ -25,6 +25,13 @@ describe('storey-height defaults', () => {
     expect(suggestions.size).toBe(0);
   });
 
+  it('pairs consecutive A-F datums without treating interleaved S-F or S-RF records as architectural levels', () => {
+    const mixed = levels([['A-F1（0.000）', 0], ['S-F2(2.730)', 2.73], ['A-F2（2.800）', 2.8], ['S-RF(5.600)', 5.6]]);
+    expect([...suggestStoreyChoices(mixed)]).toEqual([['A-F1（0.000）', { mode: 'upper', id: 'A-F2（2.800）' }]]);
+    expect(suggestStoreyChoices([...mixed, ...levels([['夹层', 1.4]])]).size).toBe(0);
+    expect(suggestStoreyChoices([...mixed, ...levels([['A-F2(2.900)', 2.9]])]).size).toBe(0);
+  });
+
   it('uses a roof datum as an upper reference without treating it as a residential floor', () => {
     const choices = suggestStoreyChoices(levels([['F17', 49.6], ['屋顶', 52.7], ['机房顶', 57.2]]));
     expect([...choices]).toEqual([['F17', { mode: 'upper', id: '屋顶' }]]);

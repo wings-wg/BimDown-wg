@@ -2,7 +2,7 @@ import type { DataSource } from 'bimdown-editor';
 import { validateRule, type EngineeringRule } from './core/index.js';
 import { fingerprint } from './fingerprint.js';
 import { readCheckLevels } from './check-room-model.js';
-import { isStoreyPair, manualHeightMetres, storeyHeightMetres, suggestStoreyChoices } from './storey-height.js';
+import { architecturalStoreyNumber, hasInterveningStoreyDatum, isStoreyPair, manualHeightMetres, storeyHeightMetres, suggestStoreyChoices } from './storey-height.js';
 import { parseEvidence, readEngineeringEvidenceText, TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 
 export type StoreyHeightReview = { object: { scope: 'global'; table: 'level'; id: string }; ruleId: string; ruleVersion: string;
@@ -72,7 +72,7 @@ export async function getStoreyHeightDraft(snapshot: Snapshot, id: string, rule:
 export function consecutiveStoreyPairs(snapshot: Snapshot, rule: Rule) {
   const { levels, scale } = snapshot.levelData;
   const suggestions = suggestStoreyChoices(levels);
-  const floorNumber = (name: string) => Number(/^F([1-9]\d*)$/i.exec(name.trim())?.[1]);
+  const floorNumber = (name: string) => architecturalStoreyNumber(name) ?? Number(/^F([1-9]\d*)$/i.exec(name.trim())?.[1]);
   return levels.flatMap(lower => {
     const n = floorNumber(lower.name);
     const key = storeyHeightReviewKey(lower.id, rule);
@@ -82,8 +82,7 @@ export function consecutiveStoreyPairs(snapshot: Snapshot, rule: Rule) {
     if (!upper || floorNumber(upper.name) !== n + 1 ||
       levels.filter(row => floorNumber(row.name) === n || floorNumber(row.name) === n + 1).length !== 2) return [];
     const heightM = storeyHeightMetres(lower.elevation, upper.elevation, scale);
-    if (heightM === undefined || levels.some(row => row.id !== lower.id && row.id !== upper.id &&
-      row.elevation !== undefined && row.elevation >= lower.elevation! && row.elevation <= upper.elevation!)) return [];
+    if (heightM === undefined || hasInterveningStoreyDatum(levels, lower, upper)) return [];
     return [{ lower, upper, heightM }];
   });
 }

@@ -3,7 +3,7 @@ import { importJsonRules, type CheckItem } from './check-import.js';
 import { readCheckLevels, readCheckRooms, runModelCheck } from './check-model.js';
 import { replayModelCheck, runModelCheckWithReplay } from './check-replay.js';
 import { blankClearHeightDraft, clearHeightReviewDraft, clearHeightReviewKey, clearHeightRoomFingerprint,
-  readClearHeightReviews, saveClearHeightReview } from './clear-height-review.js';
+  readClearHeightReviews, readRevitClearHeightDraft, saveClearHeightReview } from './clear-height-review.js';
 import { compileClearHeightRuleV1, type ClearHeightRule } from './core/clear-height.js';
 import { TOOL_EVIDENCE_PATH } from './tool-evidence.js';
 
@@ -47,6 +47,31 @@ async function fixture() {
 }
 
 describe('project room clear-height review', () => {
+  it('prefills matching Revit analysis and keeps it out of execution until the user saves a review', async () => {
+    const { ds, files, writes, sidecar, run, save } = await fixture();
+    const revitUniqueId = 'revit-room-1';
+    const sample = { status: 'unreviewed', ownerRevitUniqueId: revitUniqueId, belowHeightMetres: 2.6,
+      minimumHeightM: 2.6, usableAreaM2: 12, lowAreaM2: 0, boundaryRef: 'CH-01', sourceReference: 'Q-01' };
+    const observation = { object, revitUniqueId, modelFacts: { roomClearHeightSample: sample, revitUnboundedHeightM: 3 } };
+    const load = (observations: unknown[]) => {
+      files.set(TOOL_EVIDENCE_PATH, JSON.stringify({ ...sidecar, observations }));
+      return readClearHeightReviews(ds, sidecar.modelRevision);
+    };
+    const evidence = await load([observation]);
+    const candidate = readRevitClearHeightDraft(evidence, object, 2.6);
+    expect(candidate).toEqual({ minimumHeight: '2.6', usableArea: '12', lowArea: '0', boundaryRef: 'CH-01', source: 'Q-01' });
+    expect(readRevitClearHeightDraft(evidence, object, 2.7)).toBeUndefined();
+    expect(readRevitClearHeightDraft(evidence, { ...object, scope: 'lv-2' }, 2.6)).toBeUndefined();
+    expect((await run()).results[0].status).toBe('indeterminate');
+    expect(writes).toEqual([]);
+    await save({ ...draft, ...candidate });
+    expect((await run()).results[0]).toMatchObject({ status: 'pass', clearHeightEvidence: { lowArea: 0 } });
+    for (const invalid of [undefined, { ...sample, ownerRevitUniqueId: 'other-room' }, { ...sample, lowAreaM2: 1 }]) {
+      const untrusted = await load([{ ...observation, modelFacts: { ...observation.modelFacts, roomClearHeightSample: invalid } }]);
+      expect(readRevitClearHeightDraft(untrusted, object, 2.6)).toBeUndefined();
+    }
+    expect(readRevitClearHeightDraft(await load([observation, observation]), object, 2.6)).toBeUndefined();
+  });
   it('imports a source-bound ruleset and requires a review bound to the exact rule version and usage boundary', async () => {
     const { ds, load, save, run } = await fixture();
     const source = { ...rule.source, edition: 'synthetic-v1', text: '普通卧室和起居室的完成面净高不应低于2.60m。局部净高不应低于2.20m，净高低于2.60m的面积不应超过该房间使用面积的1/3。坡屋顶房间另行核查。' };

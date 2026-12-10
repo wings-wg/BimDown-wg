@@ -17,6 +17,22 @@ export function isRoofDatum(level: ModelLevel) {
   return level.usage === 'roof-datum' || !level.usage && /^(?:屋顶|屋面|机房顶|roof)$/i.test(level.name.trim());
 }
 
+export function architecturalStoreyNumber(name: string) {
+  const match = /^A-F([1-9]\d*)(?:\([+-]?\d+(?:\.\d+)?\))?$/i.exec(name.normalize('NFKC').trim());
+  const number = Number(match?.[1]);
+  return Number.isSafeInteger(number) ? number : undefined;
+}
+
+export function isStructuralStoreyDatum(level: ModelLevel) {
+  return level.elevationBasis === 'structural' || !level.elevationBasis &&
+    /^S-(?:[FB][1-9]\d*|RRF|RF)(?:\([+-]?\d+(?:\.\d+)?\))?$/i.test(level.name.normalize('NFKC').trim());
+}
+
+export function hasInterveningStoreyDatum(levels: ModelLevel[], lower: ModelLevel, upper: ModelLevel) {
+  return levels.some(row => row.id !== lower.id && row.id !== upper.id && !isStructuralStoreyDatum(row) &&
+    row.elevation !== undefined && row.elevation >= lower.elevation! && row.elevation <= upper.elevation!);
+}
+
 export function suggestStoreyChoices(levels: ModelLevel[]): Map<string, StoreyChoice> {
   const byElevation = new Map<number, string[]>();
   const byId = new Map(levels.map(level => [level.id, level]));
@@ -28,6 +44,27 @@ export function suggestStoreyChoices(levels: ModelLevel[]): Map<string, StoreyCh
   }
   const elevations = [...byElevation.keys()].sort((a, b) => a - b);
   const suggestions = new Map<string, StoreyChoice>();
+  if (levels.some(level => architecturalStoreyNumber(level.name) !== undefined)) {
+    const byFloor = new Map<number, ModelLevel[]>();
+    for (const level of levels) {
+      const number = architecturalStoreyNumber(level.name);
+      if (number === undefined) continue;
+      const group = byFloor.get(number) ?? [];
+      group.push(level);
+      byFloor.set(number, group);
+    }
+    for (const level of levels) {
+      if (isRoofDatum(level) || isStructuralStoreyDatum(level)) continue;
+      const number = architecturalStoreyNumber(level.name);
+      const group = number === undefined ? undefined : byFloor.get(number + 1);
+      const upper = level.upperLevelId ? byId.get(level.upperLevelId) :
+        number !== undefined && byFloor.get(number)?.length === 1 && group?.length === 1 ? group[0] : undefined;
+      if (upper && isStoreyPair(level, upper) &&
+          (level.upperLevelId || !hasInterveningStoreyDatum(levels, level, upper)))
+        suggestions.set(level.id, { mode: 'upper', id: upper.id });
+    }
+    return suggestions;
+  }
   for (let i = 0; i + 1 < elevations.length; i++) {
     const lower = byElevation.get(elevations[i])!;
     const upper = byElevation.get(elevations[i + 1])!;
@@ -42,8 +79,10 @@ export function suggestStoreyChoices(levels: ModelLevel[]): Map<string, StoreyCh
 }
 
 export function isStoreyPair(lower: ModelLevel, upper: ModelLevel) {
-  const compatible = (level: ModelLevel) => !level.elevationBasis || level.elevationBasis === 'architectural-finish';
-  return lower.elevation !== undefined && upper.elevation !== undefined && lower.elevation < upper.elevation &&
+  const compatible = (level: ModelLevel) => !isStructuralStoreyDatum(level) &&
+    (!level.elevationBasis || level.elevationBasis === 'architectural-finish');
+  return lower.elevation !== undefined && upper.elevation !== undefined && Number.isFinite(lower.elevation) &&
+    Number.isFinite(upper.elevation) && lower.elevation < upper.elevation &&
     compatible(lower) && compatible(upper);
 }
 

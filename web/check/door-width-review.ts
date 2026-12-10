@@ -34,6 +34,24 @@ export async function readDoorWidthReviewEvidence(ds: Pick<ProjectFiles, 'fetchT
 }
 type ReviewEvidence = Awaited<ReturnType<typeof readDoorWidthReviewEvidence>>;
 
+export function doorClearWidthCandidate(evidence: ReviewEvidence, door: ScopedObjectRow): Partial<DoorWidthReview> | undefined {
+  const observation = evidence.parsed.observations.get(objectId(door.object));
+  const sample = observation?.modelFacts?.doorClearWidthSample as {
+    status?: string; ownerRevitUniqueId?: string; widthM?: number; openingAngleDeg?: number;
+    measurementLine?: string; sourceReference?: string;
+  } | undefined;
+  if (sample?.status !== 'unreviewed' || !sample.ownerRevitUniqueId ||
+      sample.ownerRevitUniqueId !== observation?.revitUniqueId ||
+      typeof sample.widthM !== 'number' || !Number.isFinite(sample.widthM) || sample.widthM <= 0 ||
+      typeof sample.openingAngleDeg !== 'number' || !Number.isFinite(sample.openingAngleDeg) ||
+      sample.openingAngleDeg <= 0 || sample.openingAngleDeg > 180 ||
+      typeof sample.measurementLine !== 'string' || !sample.measurementLine.trim() ||
+      typeof sample.sourceReference !== 'string' || !sample.sourceReference.trim()) return undefined;
+  const source = `Revit 工程证据 · ${door.object.scope}/door/${door.object.id} · ${sample.sourceReference}`;
+  return { width: String(sample.widthM), unit: 'm', openingAngle: String(sample.openingAngleDeg),
+    measurementLine: sample.measurementLine, setupSource: source, widthSource: source };
+}
+
 export function getDoorWidthReview(evidence: ReviewEvidence, door: ScopedObjectRow, rule: DoorWidthRule, digest: string):
   { draft: DoorWidthReview; saved: boolean; stale: boolean } {
   const key = objectId(door.object);

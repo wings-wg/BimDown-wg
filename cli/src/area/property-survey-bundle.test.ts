@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { expect, it } from 'vitest';
-import { assembleParcelSurveys, packageParcelSurveys, packagePropertySurvey, SURVEY_INDEX, SURVEY_REPORT } from './property-survey-bundle.js';
+import { assembleParcelSurveys, packageParcelSurveys, packagePropertySurvey, readBuildingSurvey,
+  SURVEY_INDEX, SURVEY_REPORT } from './property-survey-bundle.js';
 import { propertySurveyScope, renderPropertySurveyDraft } from './property-survey-draft.js';
 import { executeShanghaiPropertyArea, type ShanghaiPropertyPlan } from './shanghai-property.js';
+import { allocateParcelCommonArea, type ParcelAllocationPlan } from './parcel-allocation.js';
+import { capturePropertySurveyReplay, replayPropertySurvey } from './property-survey-replay.js';
 
 const fixture = new URL('../../../sample_data/shanghai-property-entrance-example/', import.meta.url);
 const planText = readFileSync(new URL('property_area.json', fixture), 'utf8');
@@ -23,6 +26,57 @@ async function getBuilding(name: string, parcel = 'P1', confirmed = true) {
   const html = renderPropertySurveyDraft(result, undefined, { attachments, scope });
   return { name: `${name}.zip`, archive: packagePropertySurvey(result, scope, html, attachments) };
 }
+
+it('allocates parcel shares to verified buildings, conserves cents and reconciles posted amounts by part', async () => {
+  const files = await Promise.all(['B1', 'B2', 'B3'].map(id => getBuilding(id)));
+  const buildings = files.map(file => {
+    const { buildingId, modelRevision } = readBuildingSurvey(file.archive).manifest;
+    return { buildingId: buildingId!, modelRevision: modelRevision! };
+  });
+  const plan: ParcelAllocationPlan = {
+    version: 1, parcelId: 'P1', source: '合成幢清单', buildings, review: { confirmed: true, source: '合成审核' },
+    parts: [{ id: 'pump', areaM2: 10.01, areaSource: '合成测绘', serviceSource: '服务 B1、B2', allocationSource: '等权',
+      excludedFromBuildingBase: true, recipients: [{ buildingId: 'B2', weight: 1 }, { buildingId: 'B1', weight: 1 }] }],
+  };
+  const preview = allocateParcelCommonArea(plan, files);
+  expect(preview).toMatchObject({
+    status: 'pending-posting', total: { sourceM2: 10.01, allocatedM2: 10.01, differenceM2: 0, missingCount: 2 },
+    backfill: [
+      { buildingId: 'B1', incomingM2: 5.01 }, { buildingId: 'B2', incomingM2: 5 }, { buildingId: 'B3', incomingM2: 0, items: [] },
+    ],
+  });
+  const postings = buildings.slice(0, 2).map((building, index) =>
+    ({ ...building, partId: 'pump', areaM2: index ? 5 : 5.01, source: '已回填台账' }));
+  const reconciled = allocateParcelCommonArea({ ...plan, postings }, files);
+  expect(reconciled.status).toBe('reconciled');
+  expect(allocateParcelCommonArea({ ...plan, postings: [{ ...postings[0], areaM2: 5 }, postings[1]] }, files))
+    .toMatchObject({ status: 'mismatch', total: { mismatchCount: 1 } });
+  expect(() => allocateParcelCommonArea({ ...plan, postings: [{ ...postings[0], modelRevision: 'old' }] }, files)).toThrow('版本');
+  expect(() => allocateParcelCommonArea(plan, [files[0], files[0], files[2]])).toThrow('需要同一宗地');
+  expect(() => allocateParcelCommonArea({ ...plan, parts: [{ ...plan.parts[0], excludedFromBuildingBase: false }] }, files)).toThrow('去重');
+
+  const single: ShanghaiPropertyPlan = JSON.parse(planText);
+  const read = (path: string) => path === 'project_metadata.json' ? metadata : undefined;
+  single.parcelTransfer = { report: reconciled, review: { confirmed: true, source: '合成转入审核' },
+    scopes: [{ partId: 'pump', beneficiaryUnitIds: ['A/201', 'A/202'], source: '仅服务 A 门栋' }] };
+  const { result, replay } = await capturePropertySurveyReplay('calculate', read, JSON.stringify(single));
+  expect(result).toMatchObject({ status: 'success', reconciliation: { adoptedGross: 260 },
+    parcelTransfer: { incomingM2: 5.01, distributedM2: 5.01, differenceM2: 0 } });
+  if (result.status !== 'success') throw new Error('Expected successful unit allocation');
+  expect(result.units.map(unit => unit.parcelSharedArea)).toEqual([3.01, 2, 0, 0]);
+  expect(result.units[0]).toMatchObject({ buildingSharedArea: 19.2, sharedArea: 22.21, totalArea: 82.21 });
+  const html = renderPropertySurveyDraft(result);
+  expect(html).toContain('本幢共有（m²）');
+  expect(html).toContain('跨幢转入（m²）');
+  expect(html).toContain('82.21');
+  expect((await replayPropertySurvey(JSON.stringify({ ...result, replay }))).status).toBe('matched');
+  const finalBundle = packagePropertySurvey(result, propertySurveyScope(result), html, attachments);
+  expect(() => allocateParcelCommonArea(plan, [{ name: 'B1-final.zip', archive: finalBundle }, ...files.slice(1)]))
+    .toThrow('转入前');
+  single.parcelTransfer.scopes[0].beneficiaryUnitIds = ['A/201', '未知户'];
+  expect(await executeShanghaiPropertyArea(read, JSON.stringify(single))).toMatchObject({ status: 'input-incomplete',
+    diagnostics: [expect.objectContaining({ field: 'parcelTransfer' })] });
+});
 
 it('按独立幢清单汇编原始单幢包和总目录，保留公布差额和待核事项', async () => {
   const b1 = await getBuilding('B1');

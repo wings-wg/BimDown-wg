@@ -22,6 +22,18 @@ async function fixture() {
 }
 
 describe('project storey height review', () => {
+  it('previews the A-F pair across an S-F datum and does not use it until reviewed', async () => {
+    const f = await fixture();
+    f.files.set('global/level.csv', 'id,name,elevation\nlv-1,A-F1（0.000）,0\nstructure,S-F2（2.730）,2.73\nlv-2,A-F2（2.800）,2.8\nroof,S-RF（5.000）,5');
+    const snapshot = await f.read();
+    expect(consecutiveStoreyPairs(snapshot, rule).map(({ lower, upper, heightM }) =>
+      [lower.id, upper.id, heightM])).toEqual([['lv-1', 'lv-2', 2.8]]);
+    expect(await f.finding()).toMatchObject({ status: 'indeterminate' });
+    await saveConsecutiveStoreyReviews(f.ds, snapshot, rule, '合成建筑标高剖面复核');
+    expect(await f.finding()).toMatchObject({ status: 'fail', evidence: { normalizedValue: 2.8 } });
+    expect(await f.finding('structure')).toMatchObject({ status: 'indeterminate' });
+  });
+
   it('批量保存明确的连续楼层，保留人工记录及中间标高待核', async () => {
     const f = await fixture();
     f.files.set('global/level.csv', 'id,name,elevation\nlv-1,F1,0\nlv-2,F2,3\nlv-3,F3,6\naux,夹层,7\nlv-4,F4,9\nlv-5,F5,12\nroof,屋顶,15');

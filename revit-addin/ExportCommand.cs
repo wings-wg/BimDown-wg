@@ -26,7 +26,7 @@ public class ExportCommand : IExternalCommand
             Directory.CreateDirectory(tempDir);
             var (tableCount, errors, rooms) = ExportPipeline.RunExport(doc, settings, tempDir);
 
-            // Pack to .bimdown zip
+            // Pack the BIMDown project as a ZIP archive.
             if (File.Exists(settings.OutputFile))
                 File.Delete(settings.OutputFile);
             ZipFile.CreateFromDirectory(tempDir, settings.OutputFile);

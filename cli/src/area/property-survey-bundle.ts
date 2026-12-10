@@ -19,6 +19,7 @@ type Manifest = {
   kind: 'bimdown.property-survey'; version: 1;
   parcelId?: string; buildingId?: string; modelRevision?: string;
   status: AreaResult['status']; grossM2?: number;
+  parcelTransferIncluded?: true;
   pending: string[];
   attachments: string[];
 };
@@ -29,6 +30,7 @@ export function packagePropertySurvey(result: AreaResult, scope: Scope, html: st
   const index: Manifest = {
     kind: 'bimdown.property-survey', version: 1, ...scope, status: result.status,
     ...(result.status === 'success' && { grossM2: result.reconciliation.adoptedGross }),
+    ...(result.status === 'success' && result.parcelTransfer && { parcelTransferIncluded: true as const }),
     pending: [...new Set(propertySurveyPending(result, attachments).map(([field]) => field.slice(0, 256)))],
     attachments: [...attachments.files.keys()],
   };
@@ -66,6 +68,7 @@ export function readBuildingSurvey(archive: Uint8Array, includeCalculation = fal
     !hasText(data.parcelId) || !hasText(data.buildingId) || !hasText(data.modelRevision) ||
     !['success', 'input-incomplete', 'ready-for-review'].includes(data.status) ||
     (data.status === 'success' ? !validArea(data.grossM2) : data.grossM2 !== undefined) ||
+    (data.parcelTransferIncluded !== undefined && (data.parcelTransferIncluded !== true || data.status !== 'success')) ||
     !Array.isArray(data.pending) || data.pending.length > 20 || !data.pending.every(hasText) ||
     !Array.isArray(data.attachments) || data.attachments.length > SURVEY_ATTACHMENT_COUNT ||
     new Set(data.attachments).size !== data.attachments.length ||
@@ -83,6 +86,11 @@ export type ParcelSurveyRoster = {
 };
 type BuildingInput = { name: string; archive: Uint8Array };
 type BuildingStatus = 'ready' | 'review' | 'pending' | 'missing' | 'duplicate';
+type ParcelBuildingRow = {
+  buildingId: string; status: BuildingStatus; inputFiles: string[];
+  modelRevision?: string; grossM2?: number; attachments?: number; pending?: string[];
+  path?: string; parcelTransferIncluded?: true;
+};
 export const parcelSurveyStatusLabels: Record<BuildingStatus, string> = {
   ready: '已复算', review: '已复算 · 待复核', pending: '待复算', missing: '缺单幢包', duplicate: '重复单幢包',
 };
@@ -113,7 +121,7 @@ export function assembleParcelSurveys(roster: ParcelSurveyRoster, inputs: Buildi
   }
 
   const files = new Map<string, Uint8Array>();
-  const buildings = roster.buildingIds.map((buildingId, i) => {
+  const buildings = roster.buildingIds.map<ParcelBuildingRow>((buildingId, i) => {
     const matches = accepted.get(buildingId) ?? [];
     if (matches.length !== 1) {
       return { buildingId, status: (matches.length ? 'duplicate' : 'missing') as BuildingStatus,
@@ -125,6 +133,7 @@ export function assembleParcelSurveys(roster: ParcelSurveyRoster, inputs: Buildi
     const { index } = file;
     const status: BuildingStatus = index.status !== 'success' ? 'pending' : index.pending.length ? 'review' : 'ready';
     return { buildingId, status, inputFiles: [file.name], modelRevision: index.modelRevision, grossM2: index.grossM2,
+      ...(index.parcelTransferIncluded && { parcelTransferIncluded: true as const }),
       attachments: index.attachments.length, pending: index.pending, path };
   });
   const listed = buildings.flatMap(row => row.grossM2 === undefined ? [] : [row.grossM2]);

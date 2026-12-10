@@ -96,6 +96,7 @@ export { inspectPropertyFloorCoverage, type PropertyFloorCoverage } from './area
 export { comparePropertyBalances } from './area/property-balance-comparison.js';
 export { renderPropertySurveyDraft } from './area/property-survey-draft.js';
 export { assembleParcelSurveys, packageParcelSurveys, type ParcelSurveyRoster } from './area/property-survey-bundle.js';
+export { allocateParcelCommonArea, type ParcelAllocationPlan } from './area/parcel-allocation.js';
 export { compareSurveyVersions, inspectSurveyVersion, parseSurveyHistory, type SurveyHistory } from './area/property-survey-history.js';
 export { previewPropertyMeasurementImport, propertyMeasurementHeaders } from './area/property-measurement-import.js';
 export { inspectPropertyModelEvidence, type PropertyModelEvidence } from './area/property-model-evidence.js';
@@ -134,4 +135,5 @@ export { checkInventoryCount, countClassifiedMembers } from './engineering/inven
 
 export { diagnoseDependencies, type FeasibilityNode, type DependencyIssue } from './engineering/feasibility-graph.js';
 export { diagnoseSlabThickness, runSlabThicknessPlan, type SlabThicknessInput } from './engineering/slab-thickness-plan.js';
+export { slabModelCandidate } from './engineering/slab-model-candidate.js';
 export { compileSlabThicknessRuleV1, validateSlabThicknessRuleVersion, type SlabThicknessRuleV1 } from './engineering/slab-thickness-rule.js';

@@ -19,6 +19,7 @@ import { inspectSurveyAttachments, SURVEY_ATTACHMENTS_PATH } from './core/proper
 import { PropertySurveyAttachments, surveyAttachmentDigest } from './PropertySurveyAttachments.tsx';
 import { PropertyMeasurementImport } from './PropertyMeasurementImport.tsx';
 import { ParcelSurveyAssembly } from './ParcelSurveyAssembly.tsx';
+import { ParcelAllocationPanel } from './ParcelAllocationPanel.tsx';
 import { packagePropertySurvey } from './core/property-survey-bundle.js';
 import { PropertySurveyHistory } from './PropertySurveyHistory.tsx';
 import { capturePropertySurveyReplay } from './core/property-survey-replay.js';
@@ -711,6 +712,48 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
     }} linked={report?.commonFloorReconciliation ?? readiness?.commonFloorReconciliation}
       onAttach={input => parsedDraft && edit(JSON.stringify({ ...parsedDraft, commonFloorCoverage: input }, null, 2))}
       onRemove={() => parsedDraft && edit(JSON.stringify({ ...parsedDraft, commonFloorCoverage: undefined }, null, 2))} />
+    {expanded && <ParcelAllocationPanel download={download} />}
+    {expanded && parsedDraft?.building && <details>
+      <summary>复核跨幢转入及逐户分摊</summary>
+      <p>用已对账的宗地报告生成本幢模板。逐部位填写受益权属单元及来源，确认后导回本幢草稿。</p>
+      <div className="area-actions">
+        <label className="area-file">选宗地报告生成模板<input type="file" accept=".json" disabled={busy} onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (file) void run(async current => {
+            if (file.size > 8 * 1024 * 1024) throw new Error('宗地报告不能超过 8 MiB。');
+            const report = JSON.parse(await file.text());
+            const building = Array.isArray(report?.backfill) && report.backfill.find((row: { buildingId: string; modelRevision: string }) =>
+              row?.buildingId === parsedDraft.building.id && row.modelRevision === parsedDraft.modelRevision);
+            if (report?.kind !== 'bimdown.parcel-allocation' || report.status !== 'reconciled' || !report.inputs ||
+                report.parcelId !== parsedDraft.building.parcelId || !building || !Array.isArray(building.items))
+              throw new Error('请选择同宗地、同物理幢和模型版本的新版已对账报告。');
+            const scopes = building.items.filter((item: { expectedM2: number }) => item.expectedM2 > 0)
+              .map((item: { partId: string }) => ({ partId: item.partId, beneficiaryUnitIds: [], source: '' }));
+            if (current()) download('parcel-unit-transfer.json', JSON.stringify({ report, scopes,
+              review: { confirmed: false, source: '' } }, null, 2));
+          });
+        }} /></label>
+        <label className="area-file">导入已复核的转入模板<input type="file" accept=".json" disabled={busy} onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (file) void run(async current => {
+            if (file.size > 8 * 1024 * 1024) throw new Error('转入模板不能超过 8 MiB。');
+            const parcelTransfer = JSON.parse(await file.text());
+            if (parcelTransfer?.review?.confirmed !== true) throw new Error('请先确认模板中的转入复核。');
+            const candidate = JSON.stringify({ ...parsedDraft, parcelTransfer }, null, 2);
+            const inspection = await inspectShanghaiPropertyArea(read, candidate);
+            if (!current()) return;
+            const issue = inspection.status === 'input-incomplete' && inspection.diagnostics.find(row => row.field === 'parcelTransfer');
+            if (issue) throw new Error(issue.message);
+            edit(candidate);
+            setReadiness(inspection);
+          });
+        }} /></label>
+        {parsedDraft.parcelTransfer !== undefined && <button type="button" disabled={busy} onClick={() =>
+          edit(JSON.stringify({ ...parsedDraft, parcelTransfer: undefined }, null, 2))}>移除跨幢转入</button>}
+      </div>
+    </details>}
     {expanded && <ParcelSurveyAssembly download={download} />}
     <PropertySpecialUsePanel busy={busy} draft={parsedDraft?.building && {
       buildingId: parsedDraft.building.id, parcelId: parsedDraft.building.parcelId, hasLedger: parsedDraft.specialUseLedger !== undefined,
@@ -792,6 +835,8 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
         <p>幢总量来自 {report.gross.areaPlan.parts.length} 个已复核的 Revit 面积对象 · {report.gross.areaPlan.path}</p>}
       <p>{report.reconciliation.coefficient !== null && `分摊系数 ${report.reconciliation.coefficient.toPrecision(8)} · `}
         报表尾差 {area.format(report.reconciliation.reportRoundingDifference)} m²</p>
+      {report.parcelTransfer && <p>跨幢转入 {area.format(report.parcelTransfer.incomingM2)} m² ·
+        已分至户 {area.format(report.parcelTransfer.distributedM2)} m² · 尾差 {area.format(report.parcelTransfer.differenceM2)} m²</p>}
       {report.surveyVerification && <PropertySurveyResult verification={report.surveyVerification} />}
       {report.boundaryLengths && <PropertyBoundaryLengthsView lengths={report.boundaryLengths} />}
       {report.tieredPools && <details open><summary>逐级分母与系数</summary>
@@ -812,11 +857,15 @@ export function ShanghaiPropertyArea({ locate, outlineRevision, command, configT
         {report.wholeBuildingPool && <p>全幢共有 {area.format(report.wholeBuildingPool.areaM2)} m² ·
           套内分母 {area.format(report.wholeBuildingPool.denominatorM2)} m² · 系数 {report.wholeBuildingPool.coefficient.toPrecision(8)}</p>}
       </details>}
-      <table><thead><tr><th>权属单元</th><th>套内（m²）</th><th>分摊（m²）</th><th>套建筑面积（m²）</th>
+      <table><thead><tr><th>权属单元</th><th>套内（m²）</th>
+        {report.parcelTransfer && <><th>本幢共有（m²）</th><th>跨幢转入（m²）</th></>}
+        <th>分摊（m²）</th><th>套建筑面积（m²）</th>
         {report.tieredPools && <th>分摊系数与路径</th>}
         {report.localEqualPools && <th>局部与全幢分摊原值（m²）</th>}</tr></thead>
         <tbody>{report.units.map(unit => <tr key={unit.id}><th>{unit.id}</th>
-          <td>{area.format(unit.internalArea)}</td><td>{area.format(unit.sharedArea)}</td><td>{area.format(unit.totalArea)}</td>
+          <td>{area.format(unit.internalArea)}</td>
+          {report.parcelTransfer && <><td>{area.format(unit.buildingSharedArea ?? 0)}</td><td>{area.format(unit.parcelSharedArea ?? 0)}</td></>}
+          <td>{area.format(unit.sharedArea)}</td><td>{area.format(unit.totalArea)}</td>
           {unit.allocation && <td>{unit.entranceId && `门栋 ${unit.entranceId} · `}{unit.allocation.coefficient.toPrecision(8)} · {unit.allocation.groupIds.join(' → ')}</td>}
           {unit.localAllocation && <td>{unit.localAllocation.localRawM2.toPrecision(8)} + {unit.localAllocation.wholeBuildingRawM2.toPrecision(8)}</td>}
         </tr>)}</tbody>

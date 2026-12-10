@@ -4,7 +4,7 @@ import type { readCheckLevels } from './check-room-model.js';
 import { doorUses, type DoorWidthRule } from './door-width.js';
 import { readScopedObjectRows, type ScopedObjectRow } from './tool-evidence.js';
 import { blankDoorWidthReview, getDoorWidthReview, readDoorWidthReviewEvidence, saveDoorWidthReview,
-  doorReviewFingerprint, type DoorWidthReview } from './door-width-review.js';
+  doorClearWidthCandidate, doorReviewFingerprint, type DoorWidthReview } from './door-width-review.js';
 
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 
@@ -35,6 +35,8 @@ export function DoorWidthReviewFields({ levelData, currentLevel, rules, busy, lo
   const level = levelData?.levels.find(entry => entry.id === (floor ?? currentLevel));
   const rule = rules.find(item => item.id === ruleId) ?? rules[0];
   const door = snapshot?.inventory.objects.get(selected);
+  const candidate = snapshot && door && level?.id === door.object.scope && !snapshot.inventory.ambiguous.has(selected)
+    ? doorClearWidthCandidate(snapshot.evidence, door) : undefined;
 
   useEffect(() => {
     const load = new AbortController();
@@ -131,6 +133,8 @@ export function DoorWidthReviewFields({ levelData, currentLevel, rules, busy, lo
       {!!draft.decision && <label>门适用性依据<input value={draft.applicabilitySource} placeholder="如建筑门表、平面及条款适用范围"
         onChange={event => update({ applicabilitySource: event.target.value })} /></label>}
       {draft.decision === 'applies' && <>
+        {candidate && <button type="button" disabled={!!(draft.width || draft.openingAngle || draft.measurementLine ||
+          draft.setupSource || draft.widthSource)} onClick={() => update(candidate)}>带入 Revit 净宽、开启角及测线</button>}
         <label>复核门用途<select value={draft.use} onChange={event => update({ use: event.target.value as DoorWidthReview['use'] })}>
           <option value="">请选择门用途</option>
           {Object.entries(doorUses).map(([use, label]) => <option key={use} value={use}>{label}</option>)}

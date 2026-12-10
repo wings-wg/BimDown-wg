@@ -85,6 +85,21 @@ export function clearHeightReviewDraft(review: SavedClearHeightReview): ClearHei
     lowArea: String(measurement.lowAreaM2), boundaryRef: measurement.boundaryRef, source: measurement.source };
 }
 
+export function readRevitClearHeightDraft(evidence: Pick<ReturnType<typeof parseEvidence>, 'observations'>,
+  object: RoomRef, nominalHeight: number) {
+  const observation = evidence.observations.get(objectId(object));
+  const value = observation?.modelFacts?.roomClearHeightSample as Record<string, unknown> | undefined;
+  if (value?.status !== 'unreviewed' || !textPresent(observation?.revitUniqueId) ||
+      value.ownerRevitUniqueId !== observation.revitUniqueId || value.belowHeightMetres !== nominalHeight) return;
+  const { minimumHeightM, usableAreaM2, lowAreaM2, boundaryRef, sourceReference } = value;
+  if (typeof minimumHeightM !== 'number' || !Number.isFinite(minimumHeightM) || minimumHeightM <= 0 ||
+      typeof usableAreaM2 !== 'number' || !Number.isFinite(usableAreaM2) || usableAreaM2 <= 0 ||
+      typeof lowAreaM2 !== 'number' || !Number.isFinite(lowAreaM2) || lowAreaM2 < 0 || lowAreaM2 > usableAreaM2 ||
+      (minimumHeightM >= nominalHeight && lowAreaM2 > 0) || !textPresent(boundaryRef) || !textPresent(sourceReference)) return;
+  return { minimumHeight: String(minimumHeightM), usableArea: String(usableAreaM2), lowArea: String(lowAreaM2),
+    boundaryRef: boundaryRef.trim(), source: sourceReference.trim() };
+}
+
 function makeReview(object: RoomRef, rule: ClearHeightRule, roomFingerprint: string, draft: ClearHeightDraft): SavedClearHeightReview {
   const applicabilitySource = draft.applicabilitySource.trim();
   if (!draft.decision || !applicabilitySource) throw new Error('请选择适用性并填写复核依据。');
@@ -106,9 +121,10 @@ function makeReview(object: RoomRef, rule: ClearHeightRule, roomFingerprint: str
 
 export async function readClearHeightReviews(ds: Pick<DataSource, 'fetchText' | 'listFiles'>, modelRevision: string) {
   const raw = await readEngineeringEvidenceText(ds);
-  const indexed = indexClearHeightReviews(parseEvidence(raw, modelRevision).roomClearHeightReviews);
+  const evidence = parseEvidence(raw, modelRevision);
+  const indexed = indexClearHeightReviews(evidence.roomClearHeightReviews);
   if (indexed.invalid) throw new Error('房间净高复核记录格式无效，请检查工程证据文件。');
-  return { raw, ...indexed };
+  return { raw, observations: evidence.observations, ...indexed };
 }
 
 /** Read saved reviews through the same scoped fingerprint and evidence gate used by model checking. */

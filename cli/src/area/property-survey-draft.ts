@@ -77,7 +77,11 @@ export function renderPropertySurveyDraft(result: SurveyResult, projectName?: st
     ['已复核套数', execution.units.length, execution.plan.building.source],
     ['套内建筑面积合计（m²）', area(execution.reconciliation.denominator), execution.plan.review.source],
     ['扣除项合计（m²）', area(execution.reconciliation.adoptedDeductions), execution.deductions.map(part => part.id).join('、')],
-    ['分户分摊合计（m²）', area(execution.reconciliation.distributed), execution.plan.common.source],
+    [execution.parcelTransfer ? '本幢共有分摊合计（m²）' : '分户分摊合计（m²）', area(execution.reconciliation.distributed), execution.plan.common.source],
+    ...(execution.parcelTransfer ? [
+      ['跨幢转入分摊合计（m²）', area(execution.parcelTransfer.distributedM2), execution.parcelTransfer.reviewSource],
+      ['跨幢转入尾差（m²）', area(execution.parcelTransfer.differenceM2), '转入逐户取位合计减核定转入份额'],
+    ] : []),
     ['分摊尾差（m²）', area(execution.reconciliation.reportRoundingDifference), '逐户取位合计减待分摊面积'],
   ]) : '<p>房屋状况成果待复算。</p>';
   const auditLabels: Record<string, string> = { gross: '幢总建筑面积', units: '套内合计', deductions: '扣除项合计',
@@ -95,9 +99,16 @@ export function renderPropertySurveyDraft(result: SurveyResult, projectName?: st
   const attachments = execution?.specialUseReconciliation;
   const local = execution?.localEqualPools?.length ? table(['局部共有范围', '受益权属单元', '面积（m²）'],
     execution.localEqualPools.map(pool => [pool.id, pool.beneficiaryUnitIds.join('、'), area(pool.areaM2)])) : '';
-  const units = execution ? table(['权属单元', '门栋', '套内（m²）', '分摊系数', '分摊（m²）', '建筑面积（m²）', '权属来源'],
+  const transfer = execution?.parcelTransfer;
+  const transferParts = transfer?.parts.length ? '<h2>跨幢转入共有分项</h2>' +
+    table(['部位', '转入份额（m²）', '套内分母（m²）', '受益户及份额（m²）', '受益依据', '入账来源'],
+      transfer.parts.map(part => [part.partId, area(part.incomingM2), area(part.denominatorM2),
+        part.units.map(unit => `${unit.unitId} ${area(unit.areaM2)}`).join('、'), part.source, part.postingSource])) : '';
+  const units = execution ? table(['权属单元', '门栋', '套内（m²）', transfer ? '本幢分摊系数' : '分摊系数',
+    ...(transfer ? ['本幢共有（m²）', '跨幢转入（m²）'] : []), '分摊（m²）', '建筑面积（m²）', '权属来源'],
     execution.units.map(unit => [unit.id, unit.entranceId ?? '—', area(unit.internalArea),
-      (unit.allocation?.coefficient ?? execution.reconciliation.coefficient)?.toPrecision(10) ?? '—', area(unit.sharedArea),
+      (unit.allocation?.coefficient ?? execution.reconciliation.coefficient)?.toPrecision(10) ?? '—',
+      ...(transfer ? [area(unit.buildingSharedArea ?? 0), area(unit.parcelSharedArea ?? 0)] : []), area(unit.sharedArea),
       area(unit.totalArea), unit.ownershipSource])) : '<p>分套建筑面积待复算。</p>';
   const underground = attachments && 'unitAttachments' in attachments && attachments.unitAttachments.length
     ? '<h2>套属独用地下列示</h2>' + table(['权属单元', '套属独用地下（m²）'],
@@ -123,7 +134,7 @@ export function renderPropertySurveyDraft(result: SurveyResult, projectName?: st
   </style></head><body><h1>房屋土地权属调查报告草稿</h1>
   <p>${execution ? '本幢面积已复算。' : '本幢分摊成果待复算。'}</p>
   ${identity}<h2>房屋状况汇总</h2>${summary}${reconciliation}
-  <h2>共有部位建筑面积分摊说明</h2>${common}${tierDetails}${local}
+  <h2>共有部位建筑面积分摊说明</h2>${common}${tierDetails}${local}${transferParts}
   <h2>房屋分套建筑面积成果表</h2>${units}${underground}
   <h2>调查与图件附件目录</h2>${scopeNote}${directory}${attachmentLinks ? `<ul>${attachmentLinks}</ul>` : ''}
   <h2>待补资料与复核事项</h2>${table(['项目', '待办内容'], pending)}

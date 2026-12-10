@@ -97,7 +97,9 @@ sealed class ExportSettingsForm : BaseForm
             using var dlg = new SaveFileDialog
             {
                 Filter = L.BimDownFileFilter,
-                DefaultExt = ".zip",
+                DefaultExt = "zip",
+                AddExtension = true,
+                OverwritePrompt = false,
                 FileName = Path.GetFileName(_pathBox.Text),
                 InitialDirectory = Path.GetDirectoryName(_pathBox.Text) ?? "",
             };
@@ -237,14 +239,21 @@ sealed class ExportSettingsForm : BaseForm
 
     void OnExportClick(object? sender, EventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(_pathBox.Text))
+        var path = _pathBox.Text.Trim();
+        if (string.IsNullOrEmpty(Path.GetFileName(path)) || Directory.Exists(path))
         {
             MessageBox.Show(L.S("Please select an output file.", "请选择输出文件。"),
                 L.ExportSettingsTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        Result.OutputFile = _pathBox.Text;
+        var outputFile = Path.HasExtension(path) ? path : path.TrimEnd('.') + ".zip";
+        if (File.Exists(outputFile) && MessageBox.Show(
+            L.S($"Replace the existing file?\n{outputFile}", $"是否覆盖已有文件？\n{outputFile}"),
+            L.ExportSettingsTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        Result.OutputFile = outputFile;
         Result.ExportMesh = _meshCheck.Checked;
         Result.WriteIdsToModel = _writeIdsCheck.Checked;
 

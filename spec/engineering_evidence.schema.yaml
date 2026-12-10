@@ -87,6 +87,12 @@ fields:
       ifcSourceObjects: "Source entities as expressId, ifcClass and available globalId. A merged level can have multiple storeys. Express IDs are local to the source file."
       modelFacts: "observed values and source API, specific to the table"
       reviewRequired: "open confirmations and extraction diagnostics"
+      roomClearHeightSample:
+        path: "modelFacts.roomClearHeightSample on Revit space observations"
+        statuses: [unreviewed, missing-or-unusable-parameters, invalid-value]
+        values: "minimumHeightM and belowHeightMetres in metres; usableAreaM2 and lowAreaM2 in square metres. The latter measures the area strictly below belowHeightMetres within boundaryRef."
+        provenance: "Exact typed shared instance parameters, ownerRevitUniqueId, parameterGuids, boundaryRef and sourceReference."
+        limitation: "An existing finished-surface analysis remains a draft. It does not establish applicability or substitute a room height or wall-centre area for the analysis."
       ifcSpaceFootprint:
         path: "modelFacts.footprintPath on an IfcSpace observation"
         basis: "Largest planar component of the body-derived or FootPrint representation, including holes retained by the converter."
@@ -112,6 +118,13 @@ fields:
         observed: "status observed, source parameter, coverTypeUniqueId, coverTypeName and distanceMm rounded to six decimal places."
         unavailable: "status missing for an unset parameter, unresolved for an invalid type reference or distance."
         limitation: "Configured design cover. Applies to a reviewed model check and does not establish the placement of individual bars or installed cover."
+      structuralThicknessSample:
+        path: "modelFacts.structuralThicknessSample on structure_slab observations"
+        status: "unreviewed when a sample was found, otherwise unavailable with reason"
+        method: "vertical-segment-through-single-fixed-structural-layer"
+        provenance: "Revit HostObjectUtils, Face.Project and Solid.IntersectWithCurve. One horizontal top face, one horizontal bottom face and one fixed structural layer whose design width matches the measured difference."
+        coordinates: "pointXYM, upperM and lowerM in metres, frame revit-host-internal-xyz. measurementGroup names the common XY and datum."
+        limitation: "One sampled vertical section. Both endpoints must be inside the trimmed faces and the segment continuous inside one solid. The observation does not confirm project applicability, minimum thickness everywhere or field-measured thickness."
       physicalSurfaces:
         path: "modelFacts.physicalSurfaces on slab, structure_slab and roof observations"
         status: "unreviewed"
@@ -143,6 +156,12 @@ fields:
         downward: "Horizontal planar faces with negative Z normals, in the format of physicalSurfaces.bottom."
         context: "The column family type UniqueId is recorded in modelFacts.columnTypeRevitUniqueId when available."
         limitation: "The directions describe face normals. Steps and separate solids may contribute different elevations. The faces require review for a section at a specified measurement elevation."
+      doorClearWidthSample:
+        path: "modelFacts.doorClearWidthSample on door observations"
+        status: "unreviewed, missing-or-unusable-parameters, or invalid-value"
+        source: "Four explicit Revit instance shared parameters typed as length, angle and text. Keep ownerRevitUniqueId and parameter GUIDs."
+        values: "widthM, openingAngleDeg, measurementLine and sourceReference"
+        limitation: "Prefill for review. The observed declaration requires confirmation with door use, applicability, opening state and source. Nominal width and opening geometry do not substitute."
       doorFireProtection:
         path: "modelFacts.doorFireProtection on door observations"
         fireRating: "Raw designation from Revit FIRE_RATING. No class or duration is inferred."
@@ -156,6 +175,12 @@ fields:
         phases: "Each phase where the door is New, Existing or Temporary records Revit phase identity, name, doorPhaseStatus and separate from and to records."
         side: "bound includes the scoped space object reference. not-exported, missing-level-scope and ambiguous preserve the Revit room identity without a scoped reference. no-room means Revit returned no room for that phase and side."
         limitation: "No-room does not determine exterior space. Side labels do not establish travel direction, door use or traversability. Linked-model and Web-created rooms are outside this lookup."
+      windowSillClearanceSample:
+        path: "modelFacts.windowSillClearanceSample on window observations"
+        status: "unreviewed, missing-or-unusable-parameters, or invalid-value"
+        values: "heightM (including zero), measurementBasis (finished-floor or walkable-surface), measurementLocation, sourceReference"
+        provenance: "Typed Revit instance shared parameters, ownerRevitUniqueId and parameter GUIDs."
+        limitation: "Window type review must agree with the recorded measurement basis. Applicability and same-location protection are independently reviewed."
       windowPlacement:
         path: "modelFacts.windowPlacement on window observations"
         status: "unreviewed"

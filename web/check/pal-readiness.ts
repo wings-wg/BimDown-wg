@@ -4,7 +4,7 @@ import { feasibilityBlocker, type FeasibilityReport, type FeasibilityFinding, ty
 import type { CheckItem } from './check-import.js';
 import { checkRule } from './check-run-fingerprint.js';
 import { HEIGHT, ROOM_NET_AREA } from './pal-plan.js';
-import { isStoreyPair, storeyHeightMetres, suggestStoreyChoices, type ModelLevel } from './storey-height.js';
+import { architecturalStoreyNumber, isStoreyPair, storeyHeightMetres, suggestStoreyChoices, type ModelLevel } from './storey-height.js';
 import { objectId, type parseEvidence } from './tool-evidence.js';
 
 type ObjectRef = EngineeringDatum['object'];
@@ -120,10 +120,16 @@ export function diagnosePalResults<T extends Finding>(items: CheckItem[], rows: 
       const upper = suggestion?.mode === 'upper' ? levels.get(suggestion.id) : undefined;
       // Export candidates agree with the unique pair in the CSV, which owns the
       // elevations and units used for the displayed delta.
-      if (!facts || !lower || !upper || facts.candidateUpperLevelId !== upper.id ||
-          facts.exportedElevationM !== lower.elevation || input.scale !== 1 || !isStoreyPair(lower, upper)) return;
+      if (!facts || !lower || !upper || facts.exportedElevationM !== lower.elevation ||
+          input.scale !== 1 || !isStoreyPair(lower, upper)) return;
+      const lowerNumber = architecturalStoreyNumber(lower.name);
+      const upperObservation = input.evidence?.observations.get(objectId({ scope: 'global', table: 'level', id: upper.id }));
+      const namedPair = !lower.upperLevelId && lowerNumber !== undefined && architecturalStoreyNumber(upper.name) === lowerNumber + 1 &&
+        upperObservation?.modelFacts?.exportedElevationM === upper.elevation;
+      if (!namedPair && facts.candidateUpperLevelId !== upper.id) return;
       const value = storeyHeightMetres(lower.elevation, upper.elevation, input.scale);
-      if (value !== undefined) return { label: '候选标高差', value, unit: 'm', source: `global/level.csv · ${source}`,
+      if (value !== undefined) return { label: '候选标高差', value, unit: 'm',
+        source: `global/level.csv${namedPair ? ' · A-F 连续编号' : ''} · ${source}`,
         relatedObject: { scope: 'global', table: 'level', id: upper.id } };
     }
     if (object.table === 'structure_slab' && positive(facts?.nominalThicknessM))

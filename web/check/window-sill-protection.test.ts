@@ -15,7 +15,7 @@ import { windowReviewFingerprint } from './window-sill-protection.js';
 import { replayModelCheck, runModelCheckWithReplay } from './check-replay.js';
 import { fingerprint } from './fingerprint.js';
 import { blankWindowSillReview, getWindowSillReview, readWindowSillReviewEvidence, saveWindowSillReview,
-  type WindowSillReview } from './window-sill-review.js';
+  windowSillCandidate, type WindowSillReview } from './window-sill-review.js';
 
 const clause: PalClause = {
   id: 'JT-11', target: '外窗', attribute: '窗台净高 + 防护措施属性',
@@ -88,6 +88,24 @@ async function reviewFixture() {
 }
 
 describe('conditional sill protection', () => {
+  it('prefills a zero Revit sill sample only for a matching window and measurement basis', async () => {
+    const { files, original, target, read } = await reviewFixture();
+    const sample = { status: 'unreviewed', ownerRevitUniqueId: 'test-window', heightM: 0, measurementBasis: 'walkable-surface',
+      measurementLocation: 'W-A01', sourceReference: '窗台测量记录' };
+    const observation = { object: target.object, revitUniqueId: 'test-window', modelFacts: {
+      windowPlacement: { sillParameterM: 0.9 }, windowSillClearanceSample: sample,
+    } };
+    files.set(TOOL_EVIDENCE_PATH, JSON.stringify({ ...original, observations: [observation] }));
+    const evidence = await read();
+    const candidate = windowSillCandidate(evidence, target, 'bay');
+    expect(candidate).toMatchObject({ height: '0', unit: 'm', location: 'W-A01' });
+    expect(candidate).not.toHaveProperty('guard');
+    expect(windowSillCandidate(evidence, target, 'ordinary')).toBeUndefined();
+    sample.ownerRevitUniqueId = 'other-window';
+    files.set(TOOL_EVIDENCE_PATH, JSON.stringify({ ...original, observations: [observation] }));
+    expect(windowSillCandidate(await read(), target, 'bay')).toBeUndefined();
+  });
+
   it('imports the source-bound package, withholds old review evidence and replays the newly bound report', async () => {
     const { evidence, files } = fixture();
     const ds = { fetchText: async (path: string) => path === TOOL_EVIDENCE_PATH ? JSON.stringify(evidence) : files.get(path) ?? null };

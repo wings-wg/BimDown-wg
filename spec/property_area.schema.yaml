@@ -33,6 +33,11 @@ fields:
   publishedResults: "Optional published unit figures scoped to the same physical building. See published_comparison."
   specialUseLedger: "Optional underground and special-use register, scoped to the same parcel and physical building. See special_use_ledger."
   includeBoundaryLengths: "Optional boolean to include the audit described in boundary_lengths."
+  parcelTransfer:
+    report: "Reconciled parcel allocation report with replayable allocation inputs, matching the parcel, building and export version."
+    review: "confirmed true and source are required to adopt incoming shares."
+    scopes: "One reviewed partId, beneficiaryUnitIds and source per nonzero incoming part. IDs must be present in the building unit roster."
+    calculation: "Distribute each incoming part on adopted internal areas of its reviewed beneficiaries. Report building-common and parcel-common columns separately."
 boundary_lengths:
   source: "沪房市场〔2022〕49号附件 1.2.1"
   version: "Uses the plan's model revision and approved measurement bindings."
