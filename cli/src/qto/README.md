@@ -41,6 +41,15 @@ node cli/dist/cli.js qto-replay /tmp/qto-replay.json
 node cli/dist/cli.js qto-diff /tmp/qto-base.json /tmp/qto-cand.json -f markdown
 ```
 
+## Revit 与 IFC 取量
+
+CLI 和网页读取同一版本的 `engineering_evidence.json`，按目录、表和 ID 关联 `observations[].qto`。支持楼层目录和 `global` 跨层构件，跨层构件按底层归集一次。兼容 `types` 与 `global` 中的类型表。
+
+- 实体量对账。墙、板、梁、柱几何公式保留推导量。展开清单可查看原生量、差额及超过容差的复核提示。默认绝对容差为 0.000001，按清单输出单位比较。柱毛体积和净体积可能存在口径差异。经审核选用 `model.net-volume` 时直接读取原生体积，适用于基础等主体，禁止重复设置洞口扣减。
+- 装修。规则的 `match.finishIn` 按公式匹配地面、踢脚、墙面或天棚做法。新版房间观测缺对应做法时阻断，墙面还要求有来源的装修高度。已填写的房间扣减量优先。自动扣减须有房间门窗总数，且与同层绑定的不同门窗数量一致。各门窗须有有效尺寸和来源，踢脚只扣门宽。跨阶段关系冲突时需人工复核。
+- 分类。使用 `functionIn`、`zoneIn`、`pourIn` 筛选，JSON 的 `byConstructionSection` 按区和浇筑段汇总。对 `mep_node` 用 `mep.unit-count`，可组合 `subTypeIn`、`specificationIn`、`connectionIn`、`pressureClassIn`、`materialIn`、`systemTypeIn`。IFC 转换生成的拓扑连接点排除在实物计数外。
+- IFC 读取实例 BaseQuantities 或 Qto_*BaseQuantities 的 NetVolume、NetSideArea、NetArea、NetSurfaceArea，优先使用量的显式单位，缺省按项目对应维度的 SI 单位。缺单位、重复量或未支持的单位保留缺项。墙属性读取 Pset_WallCommon.IsExternal，装修读取 Pset_SpaceCoveringRequirements 或 BIMDown_ 前缀实例属性。与 Revit 同名的扩展属性需使用 IfcLengthMeasure、IfcAreaMeasure、IfcPlaneAngleMeasure 或文本类型。JT-02、JT-11、JT-12 的 IFC 候选按单个源 Express ID 绑定，仍需复核。
+
 ## 边界与限制
 
 - 仓库内置的 `sample_data/qto-example/qto-rules.json` 为验证计算与扣减链路的合成规则，不代表对任何现行国家清单或地方定额规范效力的确认。

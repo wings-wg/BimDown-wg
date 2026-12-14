@@ -36,6 +36,7 @@ export async function loadQtoSnapshotFromDataSource(
   };
 
   await capture('project_metadata.json');
+  await capture('engineering_evidence.json');
   const levelText = await capture('global/level.csv');
   await Promise.all(QTO_TYPE_FILES.map(p => capture(p)));
 
@@ -45,7 +46,7 @@ export async function loadQtoSnapshotFromDataSource(
         .filter((id): id is string => Boolean(id))
     : [];
 
-  for (const scope of scopes) {
+  for (const scope of new Set([...scopes, 'global'])) {
     for (const table of [...QTO_ELEMENT_TABLES, ...QTO_OPENING_TABLES]) {
       const csv = await capture(`${scope}/${table}.csv`);
       if (csv !== null) await capture(`${scope}/${table}.geojson`);
@@ -188,6 +189,16 @@ export const DEFAULT_WEB_QTO_RULES: QtoRuleSet = {
       quantityKind: 'area',
       outputUnit: 'm2',
       formulaId: 'mep.duct-surface-area',
+    },
+    {
+      ruleId: 'mep-accessory-count',
+      boqCode: 'MEP-ACCESSORY',
+      boqName: '机电管件与附件',
+      exclusiveGroup: 'mep-unit',
+      targetTables: ['mep_node'],
+      quantityKind: 'count',
+      outputUnit: 'count',
+      formulaId: 'mep.unit-count',
     },
     {
       ruleId: 'mep-equip-count',

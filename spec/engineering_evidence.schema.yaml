@@ -87,11 +87,19 @@ fields:
       ifcSourceObjects: "Source entities as expressId, ifcClass and available globalId. A merged level can have multiple storeys. Express IDs are local to the source file."
       modelFacts: "observed values and source API, specific to the table"
       reviewRequired: "open confirmations and extraction diagnostics"
+      qto:
+        path: "observations[].qto, keyed by object.scope/table/id within the same engineering revision"
+        native: "area {value, unit: m2, source}, volume {value, unit: m3, source}. Revit HOST_AREA_COMPUTED and HOST_VOLUME_COMPUTED or IFC occurrence NetSideArea, NetArea, NetSurfaceArea and NetVolume with quantity Express IDs."
+        body: "family, type, materials, function, zone, pour when available"
+        space: "floorFinish, baseFinish, wallFinish, ceilingFinish, finishHeightM, finishHeightSource and openingInventory (text count of distinct physical doors and windows)"
+        opening: "roomRelation.phases for Revit or unsigned adjacentSpaces for IFC. deductionWidthM, deductionHeightM and deductionSource refer to effective finish deductions."
+        mep: "subType, specification, materials, connection, pressureClass, system. synthetic=true identifies generated topology without a physical product."
+        limitation: "Native quantities are observations. Rule-specific derived values and discrepancies are recorded separately."
       roomClearHeightSample:
-        path: "modelFacts.roomClearHeightSample on Revit space observations"
+        path: "modelFacts.roomClearHeightSample on Revit or IFC space observations"
         statuses: [unreviewed, missing-or-unusable-parameters, invalid-value]
         values: "minimumHeightM and belowHeightMetres in metres; usableAreaM2 and lowAreaM2 in square metres. The latter measures the area strictly below belowHeightMetres within boundaryRef."
-        provenance: "Exact typed shared instance parameters, ownerRevitUniqueId, parameterGuids, boundaryRef and sourceReference."
+        provenance: "Exact typed shared instance parameters, ownerRevitUniqueId, parameterGuids, boundaryRef and sourceReference. IFC uses ownerExpressId and typed occurrence properties."
         limitation: "An existing finished-surface analysis remains a draft. It does not establish applicability or substitute a room height or wall-centre area for the analysis."
       ifcSpaceFootprint:
         path: "modelFacts.footprintPath on an IfcSpace observation"

@@ -55,6 +55,13 @@ describe('importIfc', () => {
     const door = room.match(/(#\d+)=IFCDOOR\(/)?.[1];
     const space = room.match(/(#\d+)=IFCSPACE\(/)?.[1];
     const psets = [
+      "#910=IFCSIUNIT(*,.VOLUMEUNIT.,.MILLI.,.CUBIC_METRE.);",
+      "#911=IFCQUANTITYVOLUME('NetVolume',$,#910,1250000000.);",
+      "#912=IFCELEMENTQUANTITY('3F50$QAN91ABHjCwQMHa8B',$,'BaseQuantities',$,$,(#911));",
+      `#913=IFCRELDEFINESBYPROPERTIES('3F50$QAN91ABHjCwQMHa8C',$,$,$,(${room.match(/(#\d+)=IFCSLAB\(/)?.[1]}),#912);`,
+      "#914=IFCPROPERTYSINGLEVALUE('BIMDown_RoomFinishHeight',$,IFCLENGTHMEASURE(2650.),$);",
+      "#915=IFCPROPERTYSET('3F50$QAN91ABHjCwQMHa8D',$,'BIMDown',$,(#914));",
+      `#916=IFCRELDEFINESBYPROPERTIES('3F50$QAN91ABHjCwQMHa8E',$,$,$,(${space}),#915);`,
       "#901=IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('EI30'),$);",
       "#902=IFCPROPERTYSINGLEVALUE('SelfClosing',$,IFCBOOLEAN(.F.),$);",
       "#903=IFCPROPERTYSET('3F50$QAN91ABHjCwQMHa85',$,'Pset_DoorCommon',$,(#901,#902));",
@@ -76,6 +83,9 @@ describe('importIfc', () => {
       observation.object.table === table);
     expect(byTable('level').object).toEqual({ scope: 'global', table: 'level', id: 'lv-1' });
     expect(byTable('slab').modelFacts).toMatchObject({ nominalThicknessM: 0.2 });
+    expect(byTable('slab').qto.volume.value).toBeCloseTo(1.25);
+    expect(byTable('space').qto.finishHeightM).toBeCloseTo(2.65);
+    expect(byTable('door').qto.adjacentSpaces[0].object).toEqual(byTable('space').object);
     expect(byTable('door')).not.toHaveProperty('revitUniqueId');
     expect(byTable('door').modelFacts).toMatchObject({
       nominalWidthM: 0.9,

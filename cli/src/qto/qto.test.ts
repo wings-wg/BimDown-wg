@@ -36,6 +36,63 @@ function baseRuleSet(): QtoRuleSet {
 }
 
 describe('QTO / BOQ Phase 1', () => {
+  it('binds global bodies, explicit opening deductions on both sides and physical accessories', () => {
+    const files = new Map([
+      ['project_metadata.json', JSON.stringify({ engineering_revision: 'r1', units: 'm' })],
+      ['global/level.csv', 'id,elevation\nL1,0\nL2,3'],
+      ['global/wall.csv', 'id,type_id,base_level_id,top_level_id,length\nw,t,L1,L2,5'],
+      ['global/wall_type.csv', 'id,thickness\nt,0.2'],
+      ['L1/space.csv', 'id,name\na,A\nb,B'],
+      ['L1/space.geojson', JSON.stringify({ features: ['a','b'].map(id => ({ properties: { id },
+        geometry: { type: 'Polygon', coordinates: [[[0,0],[4,0],[4,3],[0,3],[0,0]]] } })) })],
+      ['L1/door.csv', 'id,host_id,width,height\nd,w,1,2.2'],
+      ['L1/mep_node.csv', 'id,kind,system_type\nv,valve,WS\nj,,WS'],
+    ]);
+    const roomRefs = ['a','b'].map(id => ({ scope: 'L1', table: 'space', id }));
+    const observations = [
+      { object: { scope: 'global', table: 'wall', id: 'w' }, qto: { function: 'exterior', zone: 'A',
+        volume: { value: 2.5, unit: 'm3', source: 'HOST_VOLUME_COMPUTED' } } },
+      ...roomRefs.map(object => ({ object, qto: { wallFinish: 'F', finishHeightM: 2.7,
+        finishHeightSource: 'plan', openingInventory: '1' } })),
+      { object: { scope: 'L1', table: 'door', id: 'd' }, qto: { deductionWidthM: 0.9, deductionHeightM: 2,
+        deductionSource: 'D1', adjacentSpaces: roomRefs.map(object => ({ object, status: 'bound' })) } },
+      { object: { scope: 'L1', table: 'mep_node', id: 'v' }, qto: { connection: 'flange', system: 'WS' } },
+      { object: { scope: 'L1', table: 'mep_node', id: 'j' }, qto: { synthetic: true } },
+    ];
+    const load = (revision: string) => {
+      files.set('engineering_evidence.json', JSON.stringify({ version: 1, modelRevision: revision, observations }));
+      return buildQtoSnapshotFromFiles(files, 'fixture');
+    };
+    expect(() => load('old')).toThrow('版本');
+    const snapshot = load('r1');
+    expect(snapshot.openings[0].hostRef).toBe('global/wall/w');
+    const rules = baseRuleSet();
+    rules.rules = [
+      { ruleId: 'w', boqCode: 'W', boqName: 'Wall', exclusiveGroup: 'body', targetTables: ['wall'],
+        match: { functionIn: ['exterior'], zoneIn: ['A'] }, formulaId: 'wall.net-volume', outputUnit: 'm3', quantityKind: 'volume' },
+      { ruleId: 'f', boqCode: 'F', boqName: 'Finish', exclusiveGroup: 'finish', targetTables: ['space'],
+        match: { finishIn: ['F'] }, formulaId: 'space.wall-finish-area', outputUnit: 'm2', quantityKind: 'area' },
+      { ruleId: 'v', boqCode: 'V', boqName: 'Valve', exclusiveGroup: 'accessory', targetTables: ['mep_node'],
+        match: { connectionIn: ['flange'] }, formulaId: 'mep.unit-count', outputUnit: 'count', quantityKind: 'count' },
+    ];
+    const report = runQto(snapshot, rules);
+    expect(report.status).toBe('success');
+    expect(report.byLevelSummary.L1).toHaveLength(3);
+    expect(report.feasibility.results.find(f => f.ruleId === 'w')?.comparison?.reviewRequired).toBe(true);
+    expect(report.elementTraces.find(t => t.ruleId === 'w')).toMatchObject({ netValue: 3, difference: 0.5, reviewRequired: true });
+    expect(report.elementTraces.filter(t => t.ruleId === 'v')).toHaveLength(1);
+    const finishes = report.elementTraces.filter(t => t.ruleId === 'f');
+    expect(finishes).toHaveLength(2);
+    for (const trace of finishes) {
+      expect(trace.netValue).toBeCloseTo(36);
+      expect(trace.deductions[0].openingRef).toBe('L1/door/d');
+    }
+    rules.rules[0].formulaId = 'model.net-volume';
+    expect(runQto(snapshot, rules).elementTraces.find(t => t.ruleId === 'w')?.netValue).toBe(2.5);
+    observations.splice(3, 1);
+    expect(runQto(load('r1'), rules).status).toBe('input-incomplete');
+  });
+
   it('validates rule set schema and rejects invalid unit/formula combinations or duplicate ruleIds', () => {
     const valid = validateQtoRuleSet(baseRuleSet());
     expect(valid.ruleSetId).toBe('synthetic-qto-phase1');

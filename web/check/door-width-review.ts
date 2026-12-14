@@ -1,3 +1,4 @@
+import { matchesObservationOwner } from './tool-evidence.js';
 import type { DataSource } from 'bimdown-editor';
 import { DOOR_WIDTH, doorUses, doorReviewFingerprint, validateDoorWidthRuleVersion, type DoorUse, type DoorWidthRule } from './door-width.js';
 import type { ModelLevel } from './storey-height.js';
@@ -37,17 +38,16 @@ type ReviewEvidence = Awaited<ReturnType<typeof readDoorWidthReviewEvidence>>;
 export function doorClearWidthCandidate(evidence: ReviewEvidence, door: ScopedObjectRow): Partial<DoorWidthReview> | undefined {
   const observation = evidence.parsed.observations.get(objectId(door.object));
   const sample = observation?.modelFacts?.doorClearWidthSample as {
-    status?: string; ownerRevitUniqueId?: string; widthM?: number; openingAngleDeg?: number;
+    status?: string; ownerRevitUniqueId?: string; ownerExpressId?: number; widthM?: number; openingAngleDeg?: number;
     measurementLine?: string; sourceReference?: string;
   } | undefined;
-  if (sample?.status !== 'unreviewed' || !sample.ownerRevitUniqueId ||
-      sample.ownerRevitUniqueId !== observation?.revitUniqueId ||
+  if (sample?.status !== 'unreviewed' || !matchesObservationOwner(observation, sample) ||
       typeof sample.widthM !== 'number' || !Number.isFinite(sample.widthM) || sample.widthM <= 0 ||
       typeof sample.openingAngleDeg !== 'number' || !Number.isFinite(sample.openingAngleDeg) ||
       sample.openingAngleDeg <= 0 || sample.openingAngleDeg > 180 ||
       typeof sample.measurementLine !== 'string' || !sample.measurementLine.trim() ||
       typeof sample.sourceReference !== 'string' || !sample.sourceReference.trim()) return undefined;
-  const source = `Revit 工程证据 · ${door.object.scope}/door/${door.object.id} · ${sample.sourceReference}`;
+  const source = `${observation?.revitUniqueId ? 'Revit' : 'IFC'} 工程证据 · ${door.object.scope}/door/${door.object.id} · ${sample.sourceReference}`;
   return { width: String(sample.widthM), unit: 'm', openingAngle: String(sample.openingAngleDeg),
     measurementLine: sample.measurementLine, setupSource: source, widthSource: source };
 }

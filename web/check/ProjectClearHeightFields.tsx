@@ -102,7 +102,7 @@ export function ProjectClearHeightFields({ id, floor, levelData, revision, model
       {draft.decision === 'applies' && <>
         {rule.reviewed && loaded.revitDraft && !loaded.saved &&
           ![draft.minimumHeight, draft.usableArea, draft.lowArea, draft.boundaryRef, draft.source].some(Boolean) &&
-          <button type="button" onClick={() => update(loaded.revitDraft!)}>带入 Revit 净高分析待复核</button>}
+          <button type="button" onClick={() => update(loaded.revitDraft!)}>带入模型净高分析待复核</button>}
         <label>使用面积边界编号<input value={draft.boundaryRef} placeholder="填写已复核的净高分析边界编号"
           onChange={event => update({ boundaryRef: event.target.value })} /></label>
         <label>最低完成面净高（m）<input type="number" step="any" min="0" value={draft.minimumHeight}

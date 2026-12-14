@@ -26,6 +26,9 @@ const VALID_TABLES = new Set([
   'conduit',
   'equipment',
   'terminal',
+  'mep_node',
+  'foundation',
+  'column',
   'door',
   'window',
   'opening',
@@ -34,6 +37,7 @@ const VALID_TABLES = new Set([
 const VALID_OPENING_TABLES = new Set(['door', 'window', 'opening']);
 
 const FORMULA_OUTPUT_UNIT: Record<QtoFormulaId, readonly QtoOutputUnit[]> = {
+  'model.net-volume': ['m3'],
   'wall.net-volume': ['m3'],
   'wall.net-area': ['m2'],
   'slab.net-volume': ['m3'],
@@ -54,6 +58,7 @@ const FORMULA_OUTPUT_UNIT: Record<QtoFormulaId, readonly QtoOutputUnit[]> = {
 };
 
 const FORMULA_QUANTITY_KIND: Record<QtoFormulaId, QtoQuantityKind> = {
+  'model.net-volume': 'volume',
   'wall.net-volume': 'volume',
   'wall.net-area': 'area',
   'slab.net-volume': 'volume',
@@ -139,6 +144,16 @@ function validateItemRule(rule: QtoItemRule, seenRuleIds: Set<string>): void {
     }
   }
 
+  for (const key of ['zoneIn', 'pourIn', 'connectionIn', 'pressureClassIn', 'specificationIn', 'finishIn'] as const) {
+    const filter = rule.match?.[key];
+    if (filter !== undefined && (!Array.isArray(filter) || !filter.length || !filter.every(hasText)))
+      throw new Error(`Invalid ${key} in QTO rule ${rule.ruleId}`);
+  }
+  if (rule.targetTables.includes('mep_node') && rule.formulaId !== 'mep.unit-count')
+    throw new Error('Physical fittings and accessories require mep.unit-count');
+  if (rule.formulaId === 'model.net-volume' && (rule.deductionPolicy ||
+      rule.targetTables.some(table => !['wall','structure_wall','slab','structure_slab','column','structure_column','beam','foundation'].includes(table))))
+    throw new Error('Native net volume requires a body element and no additional deductions');
   const allowedUnits = FORMULA_OUTPUT_UNIT[rule.formulaId];
   if (!allowedUnits) {
     throw new Error(`QTO rule ${rule.ruleId} references unsupported formulaId: ${String(rule.formulaId)}`);
@@ -215,10 +230,20 @@ function matchesFilter(
     systemType?: string;
     subType?: string;
     sizeXM?: number;
+    zone?: string;
+    pour?: string;
+    specification?: string;
+    connection?: string;
+    pressureClass?: string;
+    finish?: string;
   },
   match?: QtoRuleMatch,
 ): boolean {
   if (!match) return true;
+  for (const field of ['zone', 'pour', 'connection', 'specification', 'pressureClass', 'finish'] as const) {
+    const allowed = match[`${field}In`];
+    if (allowed?.length && (!record[field] || !allowed.includes(record[field]))) return false;
+  }
   if (match.scopeIn?.length && !match.scopeIn.includes(record.scope)) return false;
   if (match.materialIn?.length) {
     const mat = record.material?.trim().toLowerCase();
@@ -257,20 +282,21 @@ function matchesFilter(
   return true;
 }
 
+export function finishKey(formula: QtoFormulaId) {
+  if (formula === 'space.wall-finish-area') return 'wall';
+  if (formula === 'space.skirting-length') return 'base';
+  if (formula === 'space.ceiling-area') return 'ceiling';
+  return 'floor';
+}
+
 export function matchElementRules(
   element: QtoElementRecord,
   ruleSet: QtoRuleSet,
   projectUnit: QtoLengthUnit = 'm',
 ): { matchedRules: QtoItemRule[]; matchedExclusion?: QtoExclusionRule } {
   const proxy = {
-    scope: element.scope,
-    typeId: element.typeId,
-    material: element.material,
-    materialGrade: element.materialGrade,
-    function: element.function,
-    name: element.name,
-    systemType: element.systemType,
-    subType: element.subType,
+    ...element,
+    scope: element.baseScope ?? element.scope,
     sizeXM: toMetres(element.sizeX, projectUnit),
   };
   const matchedExclusion = (ruleSet.exclusions ?? []).find(
@@ -280,7 +306,9 @@ export function matchElementRules(
     return { matchedRules: [], matchedExclusion };
   }
   const matchedRules = ruleSet.rules.filter(
-    rule => rule.targetTables.includes(element.table) && matchesFilter(proxy, rule.match),
+    rule => rule.targetTables.includes(element.table) && matchesFilter({
+      ...proxy, finish: element.finishes?.[finishKey(rule.formulaId)],
+    }, rule.match),
   );
   return { matchedRules };
 }

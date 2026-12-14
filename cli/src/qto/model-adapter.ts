@@ -24,6 +24,7 @@ export function loadQtoModelSnapshot(projectPath: string): QtoModelSnapshot {
   };
 
   capture('project_metadata.json');
+  capture('engineering_evidence.json');
   const levelText = capture('global/level.csv');
   for (const typePath of QTO_TYPE_FILES) capture(typePath);
 
@@ -33,7 +34,7 @@ export function loadQtoModelSnapshot(projectPath: string): QtoModelSnapshot {
         .filter((id): id is string => Boolean(id))
     : [];
 
-  for (const scope of scopes) {
+  for (const scope of new Set([...scopes, 'global'])) {
     for (const table of [...QTO_ELEMENT_TABLES, ...QTO_OPENING_TABLES]) {
       const csv = capture(`${scope}/${table}.csv`);
       if (csv !== undefined) capture(`${scope}/${table}.geojson`);

@@ -63,6 +63,18 @@ class ShortIdGenerator
     // claimed (e.g. seeded from stale BimDown_Id tags) while staying idempotent for
     // repeat calls with the same uid.
     readonly Dictionary<string, Dictionary<string, string>> _usedByDir = new();
+    internal static bool KnowsTable(string table) => PrefixMap.ContainsKey(table);
+
+    readonly Dictionary<(string Directory, string Owner), string> _reserved = new();
+
+    internal void Reserve(string directory, string id, string? owner)
+    {
+        if (!_usedByDir.TryGetValue(directory, out var used))
+            _usedByDir[directory] = used = new();
+        if (!used.TryAdd(id, owner ?? "") && used[id] != owner)
+            throw new InvalidDataException($"Conflicting ID: {directory}/{id}");
+        if (owner != null) _reserved[(directory, owner)] = id;
+    }
 
     internal void SeedFromModel(IList<Element> elements)
     {
@@ -88,6 +100,13 @@ class ShortIdGenerator
             _usedByDir[directory] = used;
         }
 
+        if (_reserved.TryGetValue((directory, uniqueId), out var reserved))
+        {
+            _uidToShort[uniqueId] = reserved;
+            _uidToDir[uniqueId] = directory;
+            return reserved;
+        }
+
         // Reuse a previously assigned/seeded id: claim it if free here, return it if we
         // already own it (idempotent), or fall through to reassign if another element in
         // this directory already took it (e.g. a stale duplicate BimDown_Id tag).
@@ -100,7 +119,10 @@ class ShortIdGenerator
                 return existing;
             }
             if (owner == uniqueId)
+            {
+                _uidToDir[uniqueId] = directory;
                 return existing;
+            }
         }
 
         var prefix = PrefixMap[tableName];
@@ -231,6 +253,9 @@ class ShortIdGenerator
     /// </summary>
     internal IReadOnlyDictionary<string, string> Mappings => _derivedPlacementKeys.Count == 0 ? _uidToShort
         : _uidToShort.Where(entry => !_derivedPlacementKeys.Contains(entry.Key)).ToDictionary(entry => entry.Key, entry => entry.Value);
+
+    internal IEnumerable<KeyValuePair<string, string>> Placements =>
+        _derivedPlacementKeys.Select(uid => KeyValuePair.Create(uid, _uidToShort[uid]));
 
     internal string? GetDirectory(string uniqueId) =>
         _uidToDir.GetValueOrDefault(uniqueId);

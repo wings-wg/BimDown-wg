@@ -103,6 +103,7 @@ function buildEvidenceGraph(params: {
         overlapAdjustment: trace.overlapAdjustment,
         netValue: trace.netValue,
         unit: trace.unit,
+        ...(trace.observed && { observed: trace.observed, difference: trace.difference, reviewRequired: trace.reviewRequired }),
       },
     });
 
@@ -155,7 +156,7 @@ export function runQto(
 ): QtoReport {
   const ruleSet = validateQtoRuleSet(rawRuleSet);
   const allowPartial = Boolean(options.allowPartial);
-  const feasibility = diagnoseQto(snapshot, ruleSet);
+  const feasibility = diagnoseQto(snapshot, ruleSet, options.tolerance);
 
   const elementByRef = new Map(snapshot.elements.map(e => [e.ref, e]));
   const openingByRef = new Map(snapshot.openings.map(o => [o.ref, o]));
@@ -191,7 +192,26 @@ export function runQto(
       const element = elementByRef.get(ref);
       if (element) {
         if (blockedElementRefs.has(ref)) continue;
-        traces.push(computeElementTrace(element, rule, snapshot.openings, snapshot.projectUnit));
+        const trace = computeElementTrace(element, rule, snapshot.openings, snapshot.projectUnit);
+        if (element.scope === 'global' && element.baseScope) trace.baseScope = element.baseScope;
+        if (element.zone) trace.zone = element.zone;
+        if (element.pour) trace.pour = element.pour;
+        if (element.system) trace.system = element.system;
+        if (finding.comparison) {
+          Object.assign(trace, finding.comparison);
+          trace.sources.push(finding.comparison.observed.sourceRef);
+        }
+        const skirting = rule.formulaId === 'space.skirting-length';
+        const deduction = skirting ? element.skirtingDeductLength : element.openingDeductAreaM2;
+        if ((skirting || rule.formulaId === 'space.wall-finish-area') && deduction?.provenance === 'derived' && element.openingLinks) {
+          trace.deductions = element.openingLinks.filter(link => !skirting || link.ref.split('/')[1] === 'door').map(link => {
+            const value = skirting ? link.width! : link.width! * link.height!;
+            trace.sources.push(link.ref + ':' + link.source);
+            return { openingRef: link.ref, rawAreaM2: skirting ? 0 : value, applied: true,
+              reason: link.source!, deductedValue: value * (rule.conversionFactor ?? 1) };
+          });
+        }
+        traces.push(trace);
         countedElementRefs.add(ref);
         continue;
       }
@@ -211,6 +231,15 @@ export function runQto(
 
   const boqSummary = aggregateBoqLines(traces);
   const byLevelSummary = aggregateByLevel(traces);
+  const sections = new Map<string, QtoElementTrace[]>();
+  for (const trace of traces) {
+    const key = JSON.stringify([trace.zone, trace.pour]);
+    if (!sections.has(key)) sections.set(key, []);
+    sections.get(key)!.push(trace);
+  }
+  const byConstructionSection = [...sections.values()].map(group => ({
+    zone: group[0].zone, pour: group[0].pour, lines: aggregateBoqLines(group),
+  }));
   const conservation = verifyQtoConservation({
     traces,
     boqSummary,
@@ -249,6 +278,7 @@ export function runQto(
     feasibility,
     boqSummary,
     byLevelSummary,
+    ...(traces.some(trace => trace.zone || trace.pour) && { byConstructionSection }),
     elementTraces: traces,
     conservation,
     evidenceGraph,

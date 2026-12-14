@@ -33,6 +33,12 @@ export function formatQtoReportMarkdown(report: QtoReport): string {
       `| ${item.boqCode} | ${item.boqName} | ${item.unit} | ${item.elementCount} | ${item.grossTotal.toFixed(4)} | ${item.deductedTotal.toFixed(4)} | ${item.netTotal.toFixed(4)} |`,
     );
   }
+  const discrepancies = report.elementTraces.filter(trace => trace.reviewRequired);
+  if (discrepancies.length) {
+    lines.push('', '## Native quantity differences requiring review', '');
+    for (const trace of discrepancies)
+      lines.push(`- ${trace.elementRef} (${trace.ruleId}) Δ ${trace.difference} ${trace.unit} · ${trace.observed?.sourceRef}`);
+  }
   if (report.feasibility.worklist.tasks.length) {
     lines.push('', '## Diagnostic Blockers', '');
     for (const task of report.feasibility.worklist.tasks) {

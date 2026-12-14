@@ -141,7 +141,7 @@ export function WindowSillReviewFields({ levelData, currentLevel, rules, busy, l
         </select></label>
         {draft.kind && <small>由已复核的{sillBases[windowSillBasis(draft.kind)]}起算。净高低于 {rule.sillThreshold} m 时复核同部位的防护。</small>}
         {candidate && <button type="button" disabled={!!(draft.height || draft.location || draft.sillSource || draft.guard)}
-          onClick={() => update(candidate)}>带入 Revit 窗台净高及量测部位</button>}
+          onClick={() => update(candidate)}>带入模型窗台净高及量测部位</button>}
         <label>最低窗台净高<input type="number" min="0" step="any" value={draft.height} onChange={event => update({ height: event.target.value })} /></label>
         <label>窗台净高单位<select value={draft.unit} onChange={event => update({ unit: event.target.value as WindowSillReview['unit'] })}>
           <option value="m">m</option><option value="mm">mm</option>

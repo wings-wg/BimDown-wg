@@ -107,6 +107,14 @@ export function computeElementTrace(
   };
 
   switch (rule.formulaId) {
+    case 'model.net-volume': {
+      const observed = element.observedVolume!;
+      const netValue = observed.value * factor;
+      return { elementRef: element.ref, scope: element.scope, table: element.table, ruleId: rule.ruleId,
+        exclusiveGroup: rule.exclusiveGroup, boqCode: rule.boqCode, boqName: rule.boqName,
+        formulaId: rule.formulaId, unit: rule.outputUnit, grossValue: netValue, netValue,
+        observed, deductions: [], overlapAdjustment: 0, sources: [observed.sourceRef] };
+    }
     case 'wall.net-volume':
     case 'wall.net-area': {
       const lengthM = toMetres(element.length, projectUnit)!;

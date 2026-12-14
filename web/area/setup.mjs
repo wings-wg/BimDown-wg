@@ -96,7 +96,7 @@ for (const file of ['QtoPanel.tsx', 'qto-browser-adapter.ts', 'qto.css', 'qto-br
   const from = join(root, 'web', 'qto', file);
   if (existsSync(from)) copyChanged(from, join(qto, file));
 }
-for (const file of ['types.ts', 'rule-schema.ts', 'clause-compiler.ts', 'snapshot-builder.ts', 'deduction-core.ts', 'slab-deduction.ts', 'quantity-core.ts', 'conservation.ts', 'diagnose.ts', 'execute.ts', 'diff.ts']) {
+for (const file of ['types.ts', 'rule-schema.ts', 'clause-compiler.ts', 'snapshot-builder.ts', 'quantity-evidence.ts', 'deduction-core.ts', 'slab-deduction.ts', 'quantity-core.ts', 'conservation.ts', 'diagnose.ts', 'execute.ts', 'diff.ts']) {
   const next = readFileSync(join(root, 'cli', 'src', 'qto', file), 'utf8')
     .replaceAll("'../engineering/", "'../../check/core/")
     .replaceAll("'../geo/", "'../../check/geo/")

@@ -370,6 +370,9 @@ export function QtoPanel({ open, close }: { open: boolean; close: () => void }) 
                                 <span>
                                   毛 {t.grossValue.toFixed(3)} → 净 <strong>{t.netValue.toFixed(3)}</strong> {t.unit}
                                 </span>
+                                {t.observed && <small>原生量 {t.observed.value.toFixed(4)} {t.observed.unit}
+                                   {t.difference !== undefined && '· 差额 ' + t.difference.toFixed(4)} {t.reviewRequired && '· 需复核'}</small>}
+                                {(t.zone || t.pour || t.system) && <small>{[t.zone, t.pour, t.system].filter(Boolean).join(' / ')}</small>}
                                 {t.deductions.length > 0 && (
                                   <small className="qto-ded-note">
                                     扣减：{t.deductions.map(d =>

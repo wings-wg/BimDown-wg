@@ -5,6 +5,7 @@ record ExportCategory(string TableName, string DisplayName, string Group);
 sealed class ExportSettings
 {
     public string OutputFile { get; set; } = "";
+    public SupplementExport? Supplement { get; set; }
     public HashSet<string> EnabledTables { get; set; } = [];
     public bool ExportMesh { get; set; } = true;
     public bool WriteIdsToModel { get; set; } = true;
@@ -52,6 +53,7 @@ sealed class ExportSettingsForm : BaseForm
     ];
 
     readonly TextBox _pathBox;
+    readonly CheckBox _supplement;
     readonly CheckedListBox _categoryList;
     readonly CheckBox _meshCheck;
     readonly CheckBox _writeIdsCheck;
@@ -61,12 +63,18 @@ sealed class ExportSettingsForm : BaseForm
     public ExportSettingsForm()
     {
         Text = L.ExportSettingsTitle;
-        Size = new Size(520, 620);
+        Size = new Size(520, 660);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
 
         var y = 15;
+        _supplement = new CheckBox
+        {
+            Text = L.S("Update existing project folder and keep Web edits", "补充导出到已有项目文件夹（保留 Web 编辑并备份原目录）"),
+            Location = new Point(15, y), Size = new Size(475, 26)
+        };
+        y += 33;
 
         // ── Output folder ──
         var folderLabel = new Label
@@ -94,6 +102,16 @@ sealed class ExportSettingsForm : BaseForm
         };
         browseBtn.Click += (_, _) =>
         {
+            if (_supplement.Checked)
+            {
+                using var folder = new FolderBrowserDialog
+                {
+                    Description = L.S("Select an existing Revit BIMDown project", "选择包含 _IdMap.csv 的原 Revit 导出目录"),
+                    UseDescriptionForTitle = true, ShowNewFolderButton = false, SelectedPath = _pathBox.Text
+                };
+                if (folder.ShowDialog() == DialogResult.OK) _pathBox.Text = folder.SelectedPath;
+                return;
+            }
             using var dlg = new SaveFileDialog
             {
                 Filter = L.BimDownFileFilter,
@@ -223,7 +241,20 @@ sealed class ExportSettingsForm : BaseForm
         };
         cancelBtn.Click += (_, _) => Close();
 
-        Controls.AddRange([folderLabel, _pathBox, browseBtn, catLabel, selectAllBtn, deselectAllBtn,
+        var zipPath = _pathBox.Text;
+        var projectPath = "";
+        _supplement.CheckedChanged += (_, _) =>
+        {
+            var update = _supplement.Checked;
+            if (update) zipPath = _pathBox.Text;
+            else projectPath = _pathBox.Text;
+            _pathBox.Text = update ? projectPath : zipPath;
+            folderLabel.Text = update ? L.S("Existing project folder", "已有项目文件夹") : L.SelectOutputFolder;
+            _writeIdsCheck.Enabled = !update;
+            _writeIdsCheck.Checked = !update && UserSettings.GetBool("WriteIdsToModel", true);
+            exportBtn.Text = update ? L.S("Update", "补充导出") : L.Export;
+        };
+        Controls.AddRange([_supplement, folderLabel, _pathBox, browseBtn, catLabel, selectAllBtn, deselectAllBtn,
             _categoryList, _meshCheck, _writeIdsCheck, exportBtn, cancelBtn]);
     }
 
@@ -240,14 +271,27 @@ sealed class ExportSettingsForm : BaseForm
     void OnExportClick(object? sender, EventArgs e)
     {
         var path = _pathBox.Text.Trim();
-        if (string.IsNullOrEmpty(Path.GetFileName(path)) || Directory.Exists(path))
+        if (_supplement.Checked)
+        {
+            if (MessageBox.Show(L.S(
+                "Save and close the Web project before updating. Existing tables and meshes will also refresh. Continue?",
+                "请先在 Web 中保存并关闭项目。将刷新已有 Revit 类别和网格，并补充所选类别。是否继续？"),
+                L.ExportSettingsTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
+            try { Result.Supplement = new SupplementExport(path); }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.Message, L.ExportSettingsTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+        }
+        else if (string.IsNullOrEmpty(Path.GetFileName(path)) || Directory.Exists(path))
         {
             MessageBox.Show(L.S("Please select an output file.", "请选择输出文件。"),
                 L.ExportSettingsTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        var outputFile = Path.HasExtension(path) ? path : path.TrimEnd('.') + ".zip";
+        var outputFile = _supplement.Checked || Path.HasExtension(path) ? path : path.TrimEnd('.') + ".zip";
         if (File.Exists(outputFile) && MessageBox.Show(
             L.S($"Replace the existing file?\n{outputFile}", $"是否覆盖已有文件？\n{outputFile}"),
             L.ExportSettingsTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -271,6 +315,15 @@ sealed class ExportSettingsForm : BaseForm
         }
 
         // Save to user settings
+        if (_supplement.Checked)
+        {
+            Result.EnabledTables.Add("level");
+            Result.EnabledTables.UnionWith(Result.Supplement!.ExistingTables);
+            Result.ExportMesh |= Result.Supplement.HasMesh;
+            Result.Confirmed = true;
+            Close();
+            return;
+        }
         UserSettings.LastExportPath = Result.OutputFile;
         UserSettings.SetList("EnabledTables", [.. Result.EnabledTables]);
         UserSettings.SetBool("ExportMesh", Result.ExportMesh);

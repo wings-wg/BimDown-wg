@@ -78,8 +78,13 @@ internal static class ExportPipeline
                 te.MeshFallback = meshFallback;
         }
 
-        EnsureParameter(doc, errors);
-        SeedIds(doc, idGen, errors);
+        if (settings.Supplement != null)
+            settings.Supplement.Seed(idGen);
+        else
+        {
+            EnsureParameter(doc, errors);
+            SeedIds(doc, idGen, errors);
+        }
         var exported = ExportTables(doc, withMesh, errors);
         RunStep("Stair placements", errors, () => StairPlacementExporter.Expand(doc, exported));
 
@@ -119,7 +124,7 @@ internal static class ExportPipeline
                 enabled.Contains("space"), enabled.Contains("level")));
         WriteGeometry(outputDir, exported, levelIndex, errors);
         WriteMetadata(outputDir, doc, engineeringRevision, errors);
-        if (settings.WriteIdsToModel)
+        if (settings.WriteIdsToModel && settings.Supplement == null)
             WriteIdsToModel(doc, idGen, errors);
 
         return (exported.Count, errors, roomExport);
@@ -166,7 +171,7 @@ internal static class ExportPipeline
                 var rows = exporter.Export(doc);
                 if (exporter.TableName is "level" or "space" or "slab" or "structure_slab" or "roof" or "door" or "window"
                     or "stair" or "stair_run" or "stair_landing" or "railing" or "wall" or "structure_wall" or "curtain_wall"
-                    or "column" or "structure_column" or "beam")
+                    or "column" or "structure_column" or "beam" or "foundation" or "mep_node")
                     foreach (var row in rows)
                         if (row.GetValueOrDefault("id") is { Length: > 0 } uid) row["_engineering_uid"] = uid;
                 if (rows.Count > 0)
@@ -324,13 +329,20 @@ internal static class ExportPipeline
 
     static void WriteIdMap(string outputDir, ShortIdGenerator idGen)
     {
-        var idMapRows = idGen.Mappings.Select(kvp => new Dictionary<string, string?>
+        Write("_IdMap.csv", idGen.Mappings);
+        // Derived stair placements have no Revit element of their own. Keep them out of the import map.
+        if (idGen.Placements.Any()) Write("_PlacementMap.csv", idGen.Placements);
+
+        void Write(string name, IEnumerable<KeyValuePair<string, string>> mappings)
         {
-            ["id"] = kvp.Value,
-            ["uuid"] = kvp.Key,
-            ["directory"] = idGen.GetDirectory(kvp.Key)
-        }).Where(row => row["directory"] is not null).ToList();
-        CsvWriter.Write(Path.Combine(outputDir, "_IdMap.csv"), ["id", "uuid", "directory"], idMapRows);
+            var idMapRows = mappings.Select(kvp => new Dictionary<string, string?>
+            {
+                ["id"] = kvp.Value,
+                ["uuid"] = kvp.Key,
+                ["directory"] = idGen.GetDirectory(kvp.Key)
+            }).Where(row => row["directory"] is not null).ToList();
+            CsvWriter.Write(Path.Combine(outputDir, name), ["id", "uuid", "directory"], idMapRows);
+        }
     }
 
     static void ExportMeshFiles(string outputDir,
@@ -474,6 +486,7 @@ internal static class ExportPipeline
             {
                 ["format_version"] = "2",
                 ["project_name"] = doc.Title ?? "",
+                ["revit_project_uid"] = doc.ProjectInformation.UniqueId,
                 ["units"] = "m",
                 ["engineering_revision"] = engineeringRevision,
                 ["source"] = $"Revit {doc.Application.VersionNumber}"

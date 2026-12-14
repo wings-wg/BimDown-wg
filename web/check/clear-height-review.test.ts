@@ -57,6 +57,10 @@ describe('project room clear-height review', () => {
       files.set(TOOL_EVIDENCE_PATH, JSON.stringify({ ...sidecar, observations }));
       return readClearHeightReviews(ds, sidecar.modelRevision);
     };
+    const ifc = await load([{ object, ifcSourceObjects: [{ expressId: 17 }], modelFacts: {
+      roomClearHeightSample: { ...sample, ownerRevitUniqueId: undefined, ownerExpressId: 17 },
+    } }]);
+    expect(readRevitClearHeightDraft(ifc, object, 2.6)?.lowArea).toBe('0');
     const evidence = await load([observation]);
     const candidate = readRevitClearHeightDraft(evidence, object, 2.6);
     expect(candidate).toEqual({ minimumHeight: '2.6', usableArea: '12', lowArea: '0', boundaryRef: 'CH-01', source: 'Q-01' });

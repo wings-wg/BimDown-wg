@@ -1,3 +1,4 @@
+import { matchesObservationOwner } from './tool-evidence.js';
 import type { DataSource } from 'bimdown-editor';
 import { checkClearHeight, validateClearHeightRuleVersion, type ClearHeightRule } from './core/clear-height.js';
 import { textPresent } from './core/tool-recipes.js';
@@ -89,8 +90,8 @@ export function readRevitClearHeightDraft(evidence: Pick<ReturnType<typeof parse
   object: RoomRef, nominalHeight: number) {
   const observation = evidence.observations.get(objectId(object));
   const value = observation?.modelFacts?.roomClearHeightSample as Record<string, unknown> | undefined;
-  if (value?.status !== 'unreviewed' || !textPresent(observation?.revitUniqueId) ||
-      value.ownerRevitUniqueId !== observation.revitUniqueId || value.belowHeightMetres !== nominalHeight) return;
+  if (value?.status !== 'unreviewed' || value.belowHeightMetres !== nominalHeight) return;
+  if (!matchesObservationOwner(observation, value)) return;
   const { minimumHeightM, usableAreaM2, lowAreaM2, boundaryRef, sourceReference } = value;
   if (typeof minimumHeightM !== 'number' || !Number.isFinite(minimumHeightM) || minimumHeightM <= 0 ||
       typeof usableAreaM2 !== 'number' || !Number.isFinite(usableAreaM2) || usableAreaM2 <= 0 ||

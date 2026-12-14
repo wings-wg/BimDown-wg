@@ -29,6 +29,14 @@ type ClearHeightAreas = { object: ObjectRef; belowHeightMetres: number; usableAr
   boundaryRef: string; source: string; confirmed: boolean };
 type Observation = { object: ObjectRef; revitUniqueId?: string;
   ifcSourceObjects?: { expressId: number; globalId?: string | null }[]; modelFacts: Record<string, unknown> | null };
+export function matchesObservationOwner(observation: Observation | undefined, sample: {
+  ownerRevitUniqueId?: unknown; ownerExpressId?: unknown;
+}) {
+  if (textPresent(observation?.revitUniqueId)) return sample.ownerRevitUniqueId === observation.revitUniqueId;
+  const owners = observation?.ifcSourceObjects;
+  return owners?.length === 1 && sample.ownerExpressId === owners[0].expressId;
+}
+
 export const roomExportLabels = {
   disabled: '导出时未勾选「房间」',
   'no-host-rooms': '宿主 Revit 模型没有建筑房间',

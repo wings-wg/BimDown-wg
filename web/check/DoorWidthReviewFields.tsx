@@ -134,7 +134,7 @@ export function DoorWidthReviewFields({ levelData, currentLevel, rules, busy, lo
         onChange={event => update({ applicabilitySource: event.target.value })} /></label>}
       {draft.decision === 'applies' && <>
         {candidate && <button type="button" disabled={!!(draft.width || draft.openingAngle || draft.measurementLine ||
-          draft.setupSource || draft.widthSource)} onClick={() => update(candidate)}>带入 Revit 净宽、开启角及测线</button>}
+          draft.setupSource || draft.widthSource)} onClick={() => update(candidate)}>带入模型净宽、开启角及测线</button>}
         <label>复核门用途<select value={draft.use} onChange={event => update({ use: event.target.value as DoorWidthReview['use'] })}>
           <option value="">请选择门用途</option>
           {Object.entries(doorUses).map(([use, label]) => <option key={use} value={use}>{label}</option>)}

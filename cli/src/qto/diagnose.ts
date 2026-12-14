@@ -5,8 +5,8 @@ import {
   type FeasibilityState,
 } from '../engineering/feasibility.js';
 import { analyzeWallOpenings, computeWallOpeningRawAreaM2, toMetres } from './deduction-core.js';
-import { computeExplicitSectionAreaM2, polygonPerimeterM } from './quantity-core.js';
-import { matchElementRules, matchOpeningRules, validateQtoRuleSet } from './rule-schema.js';
+import { computeElementTrace, computeExplicitSectionAreaM2, polygonPerimeterM } from './quantity-core.js';
+import { finishKey, matchElementRules, matchOpeningRules, validateQtoRuleSet } from './rule-schema.js';
 import { analyzeSlabOpenings, polygon2DToJsts } from './slab-deduction.js';
 import type {
   QtoDiagnosticCode,
@@ -71,6 +71,13 @@ function diagnoseElementRuleBinding(
   let usesDerived = false;
 
   switch (rule.formulaId) {
+    case 'model.net-volume':
+      if (!element.observedVolume) return makeFinding({
+        ruleId: rule.ruleId, ruleVersion: ruleSetVersion, object: obj, state: 'missing-data',
+        code: 'qto.missing-dimension', reason: `${element.ref} 缺少模型原生净体积`,
+        fields: ['qto.volume'], exclusiveGroup: rule.exclusiveGroup,
+      });
+      break;
     case 'wall.net-volume':
     case 'wall.net-area': {
       if (element.topAttachId?.trim()) {
@@ -287,6 +294,18 @@ function diagnoseElementRuleBinding(
     case 'space.ceiling-area':
     case 'space.skirting-length':
     case 'space.wall-finish-area': {
+      const finish = finishKey(rule.formulaId);
+      const missing = [];
+      if (element.finishes && !element.finishes[finish]) missing.push(finish + 'Finish');
+      if (element.finishes && rule.formulaId === 'space.skirting-length' && !element.skirtingDeductLength)
+        missing.push('skirting_deduct_length');
+      if (element.finishes && rule.formulaId === 'space.wall-finish-area' && !element.openingDeductAreaM2)
+        missing.push('opening_deduct_area');
+      if (missing.length) return makeFinding({
+        ruleId: rule.ruleId, ruleVersion: ruleSetVersion, object: obj, state: 'missing-data',
+        code: 'qto.missing-dimension', reason: `${element.ref} 缺少装修证据 ${missing.join(', ')}`,
+        fields: missing, exclusiveGroup: rule.exclusiveGroup,
+      });
       if (element.redundant) {
         return makeFinding({
           ruleId: rule.ruleId,
@@ -515,7 +534,8 @@ function diagnoseOpeningRuleBinding(
   });
 }
 
-export function diagnoseQto(snapshot: QtoModelSnapshot, rawRuleSet: QtoRuleSet): QtoFeasibilityReport {
+export function diagnoseQto(snapshot: QtoModelSnapshot, rawRuleSet: QtoRuleSet, tolerance = 1e-6): QtoFeasibilityReport {
+  if (!Number.isFinite(tolerance) || tolerance < 0) throw new Error('Invalid QTO tolerance');
   const ruleSet = validateQtoRuleSet(rawRuleSet);
   const results: QtoFeasibilityFinding[] = [];
   const elementRefSet = new Set(snapshot.elements.map(e => e.ref));
@@ -602,6 +622,15 @@ export function diagnoseQto(snapshot: QtoModelSnapshot, rawRuleSet: QtoRuleSet):
       continue;
     }
 
+    if (!element.function && (element.table === 'wall' || element.table === 'structure_wall') &&
+        ruleSet.rules.some(rule => rule.targetTables.includes(element.table) && rule.match?.functionIn?.length &&
+          !matchedRules.some(matched => matched.exclusiveGroup === rule.exclusiveGroup))) {
+      results.push(makeFinding({ ruleId: ruleSet.ruleSetId, ruleVersion: ruleSet.version, object: obj,
+        state: 'applicability-unconfirmed', code: 'qto.unmapped-element',
+        reason: `${element.ref} 缺少明确的内外墙属性`, fields: ['function'] }));
+      continue;
+    }
+
     // Group matched rules by exclusiveGroup to prevent double counting
     const byGroup = new Map<string, QtoItemRule[]>();
     for (const rule of matchedRules) {
@@ -626,7 +655,18 @@ export function diagnoseQto(snapshot: QtoModelSnapshot, rawRuleSet: QtoRuleSet):
         );
         continue;
       }
-      results.push(diagnoseElementRuleBinding(element, groupRules[0], snapshot, ruleSet.version));
+      const rule = groupRules[0];
+      const finding = diagnoseElementRuleBinding(element, rule, snapshot, ruleSet.version);
+      const observed = rule.outputUnit === 'm3' ? element.observedVolume : rule.outputUnit === 'm2' ? element.observedArea : undefined;
+      if (observed && permitsPlan(finding.state) && ruleSet.reviewStatus === 'reviewed' &&
+          /^(wall|slab|beam|column)\./.test(rule.formulaId)) {
+        const derived = computeElementTrace(element, rule, snapshot.openings, snapshot.projectUnit);
+        const difference = derived.netValue - observed.value * (rule.conversionFactor ?? 1);
+        finding.comparison = { observed, difference, reviewRequired: Math.abs(difference) > tolerance };
+        if (finding.comparison.reviewRequired)
+          finding.reason += `。推导量与原生量差额 ${difference} ${rule.outputUnit}，需复核计量口径。`;
+      }
+      results.push(finding);
     }
   }
 

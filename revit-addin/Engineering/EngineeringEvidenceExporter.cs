@@ -15,7 +15,8 @@ internal static class EngineeringEvidenceExporter
     static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     internal sealed record SourceRevision(string? VersionGuid, int? NumberOfSaves, bool HadUnsavedChanges);
-    sealed record Observation(ObjectRef Object, string RevitUniqueId, object? ModelFacts, string[] ReviewRequired);
+    sealed record Observation(ObjectRef Object, string RevitUniqueId, object? ModelFacts, string[] ReviewRequired,
+        object? Qto = null);
     sealed record RoomFeature(string Type, object Properties, object Geometry);
     internal sealed record RoomExportSummary(string Status, bool RoomTableRequested, bool LevelTableRequested,
         int HostRooms, int PlacedRooms, int RoomsWithPositiveArea, int CsvRows, int RowsWithLevel, int Footprints,
@@ -64,7 +65,7 @@ internal static class EngineeringEvidenceExporter
             try
             {
                 var element = doc.GetElement(entry.RevitUniqueId);
-                observations.Add((entry.Object.Table, element) switch
+                Observation observation = (entry.Object.Table, element) switch
                 {
                     ("level", Level level) => LevelEvidence(entry, level, candidates.GetValueOrDefault(entry.Object.Id)),
                     ("space", Room room) => RoomEvidence(entry, room, footprints.GetValueOrDefault(entry.Object.Scope)),
@@ -97,6 +98,7 @@ internal static class EngineeringEvidenceExporter
                     }, ["Confirm the structural material grade and applicable design requirements."]),
                     ("door", FamilyInstance door) => DoorEvidence(entry, door, phases, roomRefs),
                     ("window", FamilyInstance window) => WindowEvidence(entry, window),
+                    ("foundation" or "mep_node", not null) => new(entry.Object, entry.RevitUniqueId, null, []),
                     ("railing", Railing railing) => RailingEvidence(entry, railing),
                     ("stair", Stairs stair) => StairEvidence(entry, stair, stair, "container"),
                     ("stair_run", StairsRun run) => StairEvidence(entry, run, run.GetStairs(), "flight"),
@@ -104,7 +106,20 @@ internal static class EngineeringEvidenceExporter
                     ("stair", not null) => new(entry.Object, entry.RevitUniqueId, new { stairRole = "legacy" },
                         ["Confirm the physical stair part and its measurement basis; native run and landing references are unavailable."]),
                     _ => new(entry.Object, entry.RevitUniqueId, null, ["Revit object no longer resolves to the exported table."])
-                });
+                };
+                observations.Add(observation);
+                if (element != null)
+                {
+                    try
+                    {
+                        observations[^1] = observation with { Qto = QuantityEvidence.Read(entry, element,
+                            () => ReadDoorRoomRelation((FamilyInstance)element, phases, roomRefs)) };
+                    }
+                    catch (Exception ex)
+                    {
+                        observations[^1] = observation with { ReviewRequired = [.. observation.ReviewRequired, $"QTO: {ex.Message}"] };
+                    }
+                }
             }
             catch (Exception ex)
             {

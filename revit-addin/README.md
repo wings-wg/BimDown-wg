@@ -6,6 +6,16 @@ A Revit add-in for bidirectional BIM data exchange via CSV files. Export buildin
 
 ### Export
 
+#### 补充导出到已有项目文件夹
+
+1. 先在 Web 保存房间、轮廓和归户配置，关闭该项目。选择的是 Web 实际使用的解压目录。只有 ZIP 时先解压，勿把新 ZIP 直接解压覆盖已有工作目录。
+2. 打开原 Revit 项目，在 BimDown 导出对话框勾选 **补充导出到已有项目文件夹**，浏览并选择包含 `_IdMap.csv`、`project_metadata.json` 和 `global/level.csv` 的根目录。选择需要补充的类别，点 **补充导出**。已有类别和原有网格也会刷新。补导不向 RVT 回写编号。
+3. 完成后重新打开同一工作目录，复核墙线、门与房间的对应关系，按需重新提取轮廓并重算。原目录保留在同级 `<目录名>.backup-<时间>-<随机码>`，请预留磁盘空间。恢复时关闭项目，先把新目录改名留存，再将备份改回原目录名。
+
+按原始 UUID 和楼层保留 Revit 编号，预留 Web 新增对象的编号。Web 专有文件（含 `project-config.json`）按原内容复制。新 ZIP 与每次补导均保存 `_RevitBase.zip` 作为下次比较用的原始 CSV 与 GeoJSON 快照，请保留它和可能存在的派生楼梯映射 `_PlacementMap.csv`。已有基线时，保留 Web 改过的单元格和几何要素，未改部分由 Revit 更新。旧项目首次补导没有基线，按映射保护 Web 新增行、扩展列、入户门标记和 Web 房间轮廓，无法识别对原生字段的所有历史修改。人工核查证据按旧修订另存至 `review-history/`，新模型需要重新核查。
+
+只支持同名、同源、米制 Revit 项目。映射冲突、已映射楼层/房间/门消失或移层、导出报错、目录含链接或合并期间文件内容发生变化时停止更新。请先检查项目和归户关联。不同楼栋可能共享部分 UUID，请始终核对所选目录。补导成功后原 ZIP 不变。
+
 Exports Revit model elements to CSV files organized by category:
 
 | Category | Tables |
@@ -142,3 +152,16 @@ JT-02 可从 **房间** 类别的实例共享参数补导已有完成面净高�
 ## Installation
 
 Copy `BimDown.addin` to `%AppData%\Autodesk\Revit\Addins\{version}\` and update the `<Assembly>` path to point to the built DLL.
+
+## 工程量清单导出
+
+选中相应主体、房间、门窗及机电节点表。插件读取 Revit 实例计算面积、体积、墙类型功能、材质和房间四项装修做法。以下可选值使用同名实例共享参数，文本须填入可定位的来源或实际编码。
+
+| 类别 | 参数与口径 |
+|---|---|
+| 主体 | `BIMDown_Zone`、`BIMDown_Pour`（文字） |
+| 房间 | `BIMDown_RoomFinishHeight`（长度）、`BIMDown_RoomFinishHeightSource`（文字），用于墙面装修。另以 `BIMDown_RoomOpeningInventory`（文字）记录本房间不同门窗的核定总数，无门窗填 0 |
+| 门窗 | `BIMDown_DeductionWidth`、`BIMDown_DeductionHeight`（长度）和 `BIMDown_DeductionSource`（文字）。导出时同时勾选房间，保留各阶段两侧关联 |
+| 机电节点 | `BIMDown_AccessoryKind`、`BIMDown_Specification`、`BIMDown_Connection`、`BIMDown_PressureClass`（文字）。规格可取实例计算尺寸，类别可取族名 |
+
+IFC 自定义属性按相同名称映射。房间装修做法可用 `BIMDown_FloorFinish`、`BIMDown_BaseFinish`、`BIMDown_WallFinish`、`BIMDown_CeilingFinish`。 [算量规则及对账](../cli/src/qto/README.md#revit-与-ifc-取量)

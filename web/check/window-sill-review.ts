@@ -1,3 +1,4 @@
+import { matchesObservationOwner } from './tool-evidence.js';
 import type { DataSource } from 'bimdown-editor';
 import { WINDOW_SILL_HEIGHT, validateWindowRuleVersion, type ConditionalRequirementRule } from './conditional-requirement.js';
 import type { ModelLevel } from './storey-height.js';
@@ -41,16 +42,15 @@ type ReviewEvidence = Awaited<ReturnType<typeof readWindowSillReviewEvidence>>;
 export function windowSillCandidate(evidence: ReviewEvidence, window: ScopedObjectRow, kind: WindowKind) {
   const observation = evidence.parsed.observations.get(objectId(window.object));
   const sample = observation?.modelFacts?.windowSillClearanceSample as {
-    status?: string; ownerRevitUniqueId?: string; heightM?: number; measurementBasis?: string;
+    status?: string; ownerRevitUniqueId?: string; ownerExpressId?: number; heightM?: number; measurementBasis?: string;
     measurementLocation?: string; sourceReference?: string;
   } | undefined;
-  if (sample?.status !== 'unreviewed' || !sample.ownerRevitUniqueId ||
-      sample.ownerRevitUniqueId !== observation?.revitUniqueId || sample.measurementBasis !== windowSillBasis(kind) ||
+  if (sample?.status !== 'unreviewed' || !matchesObservationOwner(observation, sample) || sample.measurementBasis !== windowSillBasis(kind) ||
       typeof sample.heightM !== 'number' || !Number.isFinite(sample.heightM) || sample.heightM < 0 ||
       typeof sample.measurementLocation !== 'string' || !sample.measurementLocation.trim() ||
       typeof sample.sourceReference !== 'string' || !sample.sourceReference.trim()) return undefined;
   return { height: String(sample.heightM), unit: 'm' as const, location: sample.measurementLocation,
-    sillSource: `Revit 工程证据 · ${window.object.scope}/window/${window.object.id} · ${sample.sourceReference}` };
+    sillSource: `${observation?.revitUniqueId ? 'Revit' : 'IFC'} 工程证据 · ${window.object.scope}/window/${window.object.id} · ${sample.sourceReference}` };
 }
 
 export function getWindowSillReview(evidence: ReviewEvidence, window: ScopedObjectRow, rule: ConditionalRequirementRule, digest: string):

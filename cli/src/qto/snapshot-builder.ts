@@ -1,3 +1,4 @@
+import { applyQuantityEvidence } from './quantity-evidence.js';
 import { parseCsvText } from '../utils/csv-text.js';
 import type {
   Polygon2D,
@@ -25,11 +26,14 @@ export const QTO_ELEMENT_TABLES: readonly QtoElementTable[] = [
   'conduit',
   'equipment',
   'terminal',
+  'mep_node',
+  'foundation',
+  'column',
 ];
 
 export const QTO_OPENING_TABLES: readonly QtoOpeningTable[] = ['door', 'window', 'opening'];
 
-export const QTO_TYPE_FILES = [
+const TYPE_PATHS = [
   'types/wall_type.csv',
   'types/slab_type.csv',
   'types/beam_type.csv',
@@ -38,6 +42,8 @@ export const QTO_TYPE_FILES = [
   'types/window_type.csv',
   'types/type_layer.csv',
 ] as const;
+
+export const QTO_TYPE_FILES = TYPE_PATHS.flatMap(path => [path, path.replace('types/', 'global/')]);
 
 function parseNum(raw: unknown): number | undefined {
   if (raw === undefined || raw === null) return undefined;
@@ -276,6 +282,7 @@ export function buildQtoSnapshotFromFiles(
     nextScopeMap.set(scopes[i], scopes[i + 1]);
   }
 
+  const typePath = (path: string) => files.has(path) ? path : path.replace('types/', 'global/');
   const loadTypeMap = (path: string): Map<string, Record<string, string>> => {
     const map = new Map<string, Record<string, string>>();
     const text = read(path);
@@ -286,22 +293,22 @@ export function buildQtoSnapshotFromFiles(
     return map;
   };
 
-  const wallTypes = loadTypeMap('types/wall_type.csv');
-  const slabTypes = loadTypeMap('types/slab_type.csv');
-  const beamTypes = loadTypeMap('types/beam_type.csv');
-  const columnTypes = loadTypeMap('types/column_type.csv');
-  const doorTypes = loadTypeMap('types/door_type.csv');
-  const windowTypes = loadTypeMap('types/window_type.csv');
+  const wallTypes = loadTypeMap(typePath('types/wall_type.csv'));
+  const slabTypes = loadTypeMap(typePath('types/slab_type.csv'));
+  const beamTypes = loadTypeMap(typePath('types/beam_type.csv'));
+  const columnTypes = loadTypeMap(typePath('types/column_type.csv'));
+  const doorTypes = loadTypeMap(typePath('types/door_type.csv'));
+  const windowTypes = loadTypeMap(typePath('types/window_type.csv'));
 
   // Parse types/type_layer.csv grouped by type_id
   const layersByTypeId = new Map<string, QtoTypeLayer[]>();
-  const typeLayerText = read('types/type_layer.csv');
+  const typeLayerText = read(typePath('types/type_layer.csv'));
   if (typeLayerText) {
     const rows = parseCsvText(typeLayerText).rows;
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       const tid = r.type_id?.trim();
-      const th = makeSourced(r.thickness, projectUnit, 'observed', `types/type_layer.csv#row=${i + 2}:thickness`);
+      const th = makeSourced(r.thickness, projectUnit, 'observed', `${typePath('types/type_layer.csv')}#row=${i + 2}:thickness`);
       if (!tid || !th || th.value <= 0) continue;
       const layer: QtoTypeLayer = {
         seq: parseNum(r.seq) ?? i + 1,
@@ -340,10 +347,7 @@ export function buildQtoSnapshotFromFiles(
   const colFootprintsByScope = new Map<string, ColFootprint[]>();
   const beamGeomsByScope = new Map<string, { record: QtoElementRecord; seg: BeamSeg; fullLen: number; sourceRef: string }[]>();
 
-  for (const scope of scopes) {
-    const baseElev = levelElevations.get(scope);
-    const defaultTopScope = nextScopeMap.get(scope);
-
+  for (const scope of new Set([...scopes, 'global'])) {
     for (const table of QTO_ELEMENT_TABLES) {
       const csvPath = `${scope}/${table}.csv`;
       const csvText = read(csvPath);
@@ -358,7 +362,10 @@ export function buildQtoSnapshotFromFiles(
         if (!id) continue;
         const ref = `${scope}/${table}/${id}`;
         registerRef(ref);
-        addHost(scope, id, ref);
+        const baseScope = scope === 'global' ? row.base_level_id?.trim() : scope;
+        const baseElev = baseScope ? levelElevations.get(baseScope) : undefined;
+        const defaultTopScope = scope === 'global' ? undefined : nextScopeMap.get(scope);
+        if (['wall', 'structure_wall', 'structure_slab', 'slab'].includes(table)) addHost(scope, id, ref);
 
         const typeId = row.type_id?.trim() || undefined;
         const typeRec =
@@ -368,7 +375,7 @@ export function buildQtoSnapshotFromFiles(
               ? typeId ? slabTypes.get(typeId) : undefined
               : table === 'beam'
                 ? typeId ? beamTypes.get(typeId) : undefined
-                : table === 'structure_column'
+                : table === 'structure_column' || table === 'column'
                   ? typeId ? columnTypes.get(typeId) : undefined
                   : undefined;
 
@@ -397,7 +404,7 @@ export function buildQtoSnapshotFromFiles(
 
         // Height: CSV observed first, else vertical_span derivation using top_level_id (or next level) + CSV/GeoJSON offsets
         let height = makeSourced(row.height, projectUnit, 'observed', `${rowRef}:height`);
-        const isVerticalSpan = table === 'wall' || table === 'structure_wall' || table === 'structure_column';
+        const isVerticalSpan = table === 'wall' || table === 'structure_wall' || table === 'structure_column' || table === 'column';
         if (!height && isVerticalSpan && baseElev !== undefined) {
           const explicitTop = row.top_level_id?.trim();
           const topScope = explicitTop || defaultTopScope;
@@ -410,7 +417,7 @@ export function buildQtoSnapshotFromFiles(
                 value: derivedH,
                 unit: projectUnit,
                 provenance: 'derived',
-                sourceRef: `${rowRef}:vertical_span(${scope}..${topScope})`,
+                sourceRef: `${rowRef}:vertical_span(${baseScope}..${topScope})`,
               };
             }
           }
@@ -421,7 +428,7 @@ export function buildQtoSnapshotFromFiles(
         let thickness =
           makeSourced(row.thickness, projectUnit, 'observed', `${rowRef}:thickness`) ??
           (typeRec?.thickness
-            ? makeSourced(typeRec.thickness, projectUnit, 'derived', `${typeFile}#${typeId}:thickness`)
+            ? makeSourced(typeRec.thickness, projectUnit, 'derived', `${typePath(typeFile)}#${typeId}:thickness`)
             : undefined);
         if (!thickness && layers?.length && (table === 'wall' || table === 'structure_wall' || table === 'slab' || table === 'structure_slab')) {
           const sumThick = layers.reduce((acc, l) => acc + l.thickness.value, 0);
@@ -430,7 +437,7 @@ export function buildQtoSnapshotFromFiles(
               value: sumThick,
               unit: projectUnit,
               provenance: 'derived',
-              sourceRef: `types/type_layer.csv#${typeId}:sum(thickness)`,
+              sourceRef: `${typePath('types/type_layer.csv')}#${typeId}:sum(thickness)`,
             };
           }
         }
@@ -439,7 +446,7 @@ export function buildQtoSnapshotFromFiles(
         const inheritNum = (field: string) =>
           makeSourced(row[field], projectUnit, 'observed', `${rowRef}:${field}`) ??
           (typeRec?.[field]
-            ? makeSourced(typeRec[field], projectUnit, 'derived', `${typeFile}#${typeId}:${field}`)
+            ? makeSourced(typeRec[field], projectUnit, 'derived', `${typePath(typeFile)}#${typeId}:${field}`)
             : undefined);
 
         const sizeX = inheritNum('size_x');
@@ -460,9 +467,10 @@ export function buildQtoSnapshotFromFiles(
           table,
           id,
           typeId,
+          baseScope,
           material: row.material?.trim() || typeRec?.material?.trim() || undefined,
           materialGrade: row.material_grade?.trim() || typeRec?.material_grade?.trim() || undefined,
-          function: row.function?.trim() || undefined,
+          function: row.function?.trim() || typeRec?.function?.trim() || undefined,
           densityKgPerM3: row.density_kg_m3
             ? {
                 value: Number(row.density_kg_m3),
@@ -489,7 +497,7 @@ export function buildQtoSnapshotFromFiles(
                   value: baseElev + (parseNum(row.elevation_offset) ?? parseNum(feature?.properties?.elevation_offset) ?? 0),
                   unit: projectUnit,
                   provenance: 'observed',
-                  sourceRef: `global/level.csv#${scope}:elevation`,
+                  sourceRef: `global/level.csv#${baseScope}:elevation`,
                 }
               : undefined,
           topAttachId: row.top_attach_id?.trim() || undefined,
@@ -514,7 +522,7 @@ export function buildQtoSnapshotFromFiles(
                 }
               : undefined,
           systemType: row.system_type?.trim() || row.system_id?.trim() || undefined,
-          subType: row.equipment_type?.trim() || row.terminal_type?.trim() || undefined,
+          subType: row.kind?.trim() || row.fitting?.trim() || row.equipment_type?.trim() || row.terminal_type?.trim() || undefined,
           insulationThickness: makeSourced(
             row.insulation_thickness,
             projectUnit,
@@ -543,9 +551,9 @@ export function buildQtoSnapshotFromFiles(
               hh,
               round,
             };
-            const list = colFootprintsByScope.get(scope);
+            const list = colFootprintsByScope.get(baseScope ?? scope);
             if (list) list.push(fp);
-            else colFootprintsByScope.set(scope, [fp]);
+            else colFootprintsByScope.set(baseScope ?? scope, [fp]);
           }
         }
 
@@ -589,7 +597,7 @@ export function buildQtoSnapshotFromFiles(
   }
 
   // Second pass: load openings (door, window, opening) with door_type / window_type inheritance
-  for (const scope of scopes) {
+  for (const scope of new Set([...scopes, 'global'])) {
     const baseElev = levelElevations.get(scope);
     for (const table of QTO_OPENING_TABLES) {
       const csvPath = `${scope}/${table}.csv`;
@@ -621,7 +629,8 @@ export function buildQtoSnapshotFromFiles(
         if (rawHostId) {
           if (rawHostId.includes('/')) hostRef = rawHostId;
           else {
-            const candidates = hostIndex.get(`${scope}::${rawHostId}`) ?? [];
+            const candidates = [...(hostIndex.get(`${scope}::${rawHostId}`) ?? []),
+              ...(scope === 'global' ? [] : hostIndex.get(`global::${rawHostId}`) ?? [])];
             if (candidates.length === 1) hostRef = candidates[0];
           }
         }
@@ -661,12 +670,12 @@ export function buildQtoSnapshotFromFiles(
           width:
             makeSourced(row.width, projectUnit, 'observed', `${rowRef}:width`) ??
             (typeRec?.width
-              ? makeSourced(typeRec.width, projectUnit, 'derived', `${typeFile}#${typeId}:width`)
+              ? makeSourced(typeRec.width, projectUnit, 'derived', `${typePath(typeFile)}#${typeId}:width`)
               : undefined),
           height:
             makeSourced(row.height, projectUnit, 'observed', `${rowRef}:height`) ??
             (typeRec?.height
-              ? makeSourced(typeRec.height, projectUnit, 'derived', `${typeFile}#${typeId}:height`)
+              ? makeSourced(typeRec.height, projectUnit, 'derived', `${typePath(typeFile)}#${typeId}:height`)
               : undefined),
           polygon,
           topLevelScope,
@@ -693,6 +702,7 @@ export function buildQtoSnapshotFromFiles(
     }
   }
 
+  applyQuantityEvidence(read('engineering_evidence.json'), metadata.engineering_revision, elements, openings);
   return {
     modelVersion,
     modelDigest,

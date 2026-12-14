@@ -52,9 +52,10 @@ export function aggregateBoqLines(traces: readonly QtoElementTrace[]): QtoBoqLin
 export function aggregateByLevel(traces: readonly QtoElementTrace[]): Record<string, QtoBoqLine[]> {
   const byScope = new Map<string, QtoElementTrace[]>();
   for (const trace of traces) {
-    const list = byScope.get(trace.scope);
+    const scope = trace.baseScope ?? trace.scope;
+    const list = byScope.get(scope);
     if (list) list.push(trace);
-    else byScope.set(trace.scope, [trace]);
+    else byScope.set(scope, [trace]);
   }
   const result: Record<string, QtoBoqLine[]> = {};
   for (const scope of [...byScope.keys()].sort()) {

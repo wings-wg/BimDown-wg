@@ -11,6 +11,154 @@ namespace BimDown.RevitTests;
 public class EngineeringExportTests : RevitApiTest
 {
     [Test]
+    public async Task Supplement_PreservesWebRoomsAcrossRepeatedExports()
+    {
+        var doc = RevitTestHelper.CreateTempDocument(Application);
+        var directory = Directory.CreateTempSubdirectory("bimdown-update-");
+        try
+        {
+            var root = directory.CreateSubdirectory("project").FullName;
+            var level = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().OrderBy(l => l.Elevation).First();
+            var settings = new ExportSettings { EnabledTables = ["level", "space"], WriteIdsToModel = false, ExportMesh = false };
+            var (_, errors, _) = ExportPipeline.RunExport(doc, settings, root);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+            var scope = CsvReader.Read(Path.Combine(root, "_IdMap.csv")).Rows.Single(r => r["uuid"] == level.UniqueId)["id"]!;
+            var floor = Directory.CreateDirectory(Path.Combine(root, scope)).FullName;
+            var config = Path.Combine(root, "project-config.json");
+            var assignments = $$"""{"version":1,"ruleSource":"test","nodes":[{"id":"101"}],"groups":[],"selections":[{"id":"r1","level":"{{scope}}","table":"space","elementId":"sp-1","owner":"101"}]}""";
+            File.WriteAllText(config, assignments);
+            File.WriteAllText(Path.Combine(floor, "space.csv"), "id,name,x,y,unit_id\nsp-1,\"F1,room1\",1,2,101\n");
+            File.WriteAllText(Path.Combine(floor, "space.geojson"),
+                """{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":"sp-1","boundary_basis":"wall-centerline"},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[0,1],[0,0]]]}}]}""");
+            using (var tx = new Transaction(doc, "New Revit room"))
+            {
+                tx.Start();
+                var planType = new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+                    .First(type => type.ViewFamily == ViewFamily.FloorPlan);
+                var view = ViewPlan.Create(doc, planType.Id, level.Id);
+                var sketch = SketchPlane.Create(doc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, new XYZ(0, 0, level.Elevation)));
+                doc.Create.NewRoomBoundaryLines(sketch, Rectangle(0, 0, 10, 10, level.Elevation), view);
+                doc.Regenerate();
+                doc.Create.NewRoom(level, new UV(1, 1));
+                tx.Commit();
+            }
+            for (var i = 0; i < 2; i++)
+            {
+                var update = new SupplementExport(root);
+                settings.Supplement = update;
+                var fresh = directory.CreateSubdirectory($"fresh-{i}").FullName;
+                var (_, warnings, _) = ExportPipeline.RunExport(doc, settings, fresh);
+                if (warnings.Count > 0) throw new InvalidOperationException(string.Join("\n", warnings));
+                var spaces = Path.Combine(fresh, scope, "space.csv");
+                if (!File.Exists(spaces) || !File.ReadAllText(spaces).Contains("sp-2"))
+                    throw new InvalidDataException($"Round {i}, {scope}: " + File.ReadAllText(Path.Combine(fresh, "_IdMap.csv")));
+                var backup = update.Publish(fresh);
+                await Assert.That(File.ReadAllText(Path.Combine(backup, "project-config.json"))).IsEqualTo(assignments);
+                await Assert.That(File.ReadAllText(config)).IsEqualTo(assignments);
+                var rows = CsvReader.Read(Path.Combine(floor, "space.csv")).Rows;
+                await Assert.That(rows.Count).IsEqualTo(2);
+                await Assert.That(rows.Single(row => row["id"] == "sp-1")["unit_id"]).IsEqualTo("101");
+                await Assert.That(rows.Single(row => row["id"] == "sp-1")["name"]).IsEqualTo("F1,room1");
+                await Assert.That(rows.Single(row => row["id"] == "sp-2")["unit_id"]).IsNull();
+                await Assert.That(File.ReadAllText(Path.Combine(floor, "space.geojson"))).Contains("wall-centerline");
+            }
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    public async Task Supplement_ProtectsEntranceAndDetectsConcurrentSave()
+    {
+        var directory = Directory.CreateTempSubdirectory("bimdown-merge-");
+        try
+        {
+            string Project(string folder, string width)
+            {
+                var path = directory.CreateSubdirectory(folder).FullName;
+                Directory.CreateDirectory(Path.Combine(path, "global"));
+                Directory.CreateDirectory(Path.Combine(path, "lv-1"));
+                File.WriteAllText(Path.Combine(path, "project_metadata.json"), """{"source":"Revit 2026","units":"m"}""");
+                File.WriteAllText(Path.Combine(path, "_IdMap.csv"), "id,uuid,directory\nlv-1,L,global\nd-1,D,lv-1\n");
+                File.WriteAllText(Path.Combine(path, "global", "level.csv"), "id,name\nlv-1,F1\n");
+                File.WriteAllText(Path.Combine(path, "lv-1", "door.csv"), $"id,width\nd-1,{width}\n");
+                return path;
+            }
+            var root = Project("root", "1");
+            SupplementExport.SaveBaseline(root);
+            var door = Path.Combine(root, "lv-1", "door.csv");
+            File.WriteAllText(Path.Combine(root, "engineering_evidence.json"),
+                """{"modelRevision":"old","measurements":[{"confirmed":true}]}""");
+            File.WriteAllText(door, "id,width,is_unit_entrance\nd-1,1,true\n");
+            var fresh = Project("fresh", "1.2");
+            File.WriteAllText(Path.Combine(fresh, "engineering_evidence.json"),
+                """{"modelRevision":"new","measurements":[]}""");
+            new SupplementExport(root).Publish(fresh);
+            var archive = Directory.GetFiles(Path.Combine(root, "review-history")).Single();
+            await Assert.That(File.ReadAllText(archive)).Contains("confirmed");
+            await Assert.That(File.ReadAllText(Path.Combine(root, "engineering_evidence.json"))).DoesNotContain("confirmed");
+            var row = CsvReader.Read(door).Rows.Single();
+            await Assert.That(row["width"]).IsEqualTo("1.2");
+            await Assert.That(row["is_unit_entrance"]).IsEqualTo("true");
+            var pending = new SupplementExport(root);
+            File.WriteAllText(door, "id,width,is_unit_entrance\nd-1,1.2,false\n");
+            var blocked = false;
+            try { pending.Publish(Project("next", "1.3")); }
+            catch (IOException) { blocked = true; }
+            await Assert.That(blocked).IsTrue();
+            await Assert.That(CsvReader.Read(door).Rows.Single()["is_unit_entrance"]).IsEqualTo("false");
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Test]
+    public async Task Supplement_ChecksProjectAndScopesAndPreservesEdits()
+    {
+        var directory = Directory.CreateTempSubdirectory("bimdown-scopes-");
+        try
+        {
+            string Project(string name, string title)
+            {
+                var folder = directory.CreateSubdirectory(name);
+                File.WriteAllText(Path.Combine(folder.FullName, "project_metadata.json"),
+                    $$"""{"project_name":"{{title}}","source":"Revit 2026","units":"m"}""");
+                File.WriteAllText(Path.Combine(folder.FullName, "_IdMap.csv"),
+                    "id,uuid,directory\nlv-1,L1,global\nlv-2,L2,global\nsp-1,A,lv-1\nsp-1,B,lv-2\n");
+                File.WriteAllText(Path.Combine(folder.CreateSubdirectory("global").FullName, "level.csv"),
+                    "id,name\nlv-1,F1\nlv-2,F2\n");
+                foreach (var level in new[] { "lv-1", "lv-2" })
+                    File.WriteAllText(Path.Combine(folder.CreateSubdirectory(level).FullName, "space.csv"),
+                        $"id,name,x\nsp-1,{name},1\n");
+                return folder.FullName;
+            }
+            var root = Project("original", "12");
+            SupplementExport.SaveBaseline(root);
+            var first = Path.Combine(root, "lv-1", "space.csv");
+            File.WriteAllText(first, "id,name,x\nsp-1,\"Web, room\n101\",1\n");
+            var update = new SupplementExport(root);
+            var refused = false;
+            try { update.Publish(Project("wrong", "34")); }
+            catch (InvalidDataException) { refused = true; }
+            await Assert.That(refused).IsTrue();
+            var generator = new ShortIdGenerator();
+            update.Seed(generator);
+            await Assert.That(generator.Resolve("A")).IsNull();
+            await Assert.That(generator.GetOrAssign("space", "A", "lv-1")).IsEqualTo("sp-1");
+            await Assert.That(generator.GetOrAssign("space", "B", "lv-2")).IsEqualTo("sp-1");
+            foreach (var phase in new[] { "update1", "update2" })
+            {
+                new SupplementExport(root).Publish(Project(phase, "12"));
+                await Assert.That(CsvReader.Read(first).Rows.Single()["name"]).IsEqualTo("Web, room\n101");
+                await Assert.That(CsvReader.Read(Path.Combine(root, "lv-2", "space.csv")).Rows.Single()["name"]).IsEqualTo(phase);
+            }
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Test]
     [Explicit]
     public async Task Export_WindowSillSampleKeepsZeroAndWalkableSurfaceBasis()
     {
@@ -116,6 +264,12 @@ public class EngineeringExportTests : RevitApiTest
                     foreach (var observation in root.GetProperty("observations").EnumerateArray())
                     {
                         if (observation.GetProperty("object").GetProperty("table").GetString() != "structure_slab") continue;
+                        var quantities = observation.GetProperty("qto");
+                        var native = doc.GetElement(observation.GetProperty("revitUniqueId").GetString());
+                        RevitTestHelper.AssertClose(UnitConverter.Volume(native.get_Parameter(BuiltInParameter.HOST_VOLUME_COMPUTED).AsDouble()),
+                            quantities.GetProperty("volume").GetProperty("value").GetDouble());
+                        RevitTestHelper.AssertClose(UnitConverter.Area(native.get_Parameter(BuiltInParameter.HOST_AREA_COMPUTED).AsDouble()),
+                            quantities.GetProperty("area").GetProperty("value").GetDouble());
                         var sample = observation.GetProperty("modelFacts").GetProperty("structuralThicknessSample");
                         if (sample.GetProperty("status").GetString() != "unreviewed") continue;
                         var floor = (Floor)doc.GetElement(observation.GetProperty("revitUniqueId").GetString());

@@ -7,7 +7,13 @@ public static class CsvReader
 {
     public static (IReadOnlyList<string> Columns, List<Dictionary<string, string?>> Rows) Read(string filePath)
     {
-        using var reader = new StreamReader(filePath, Encoding.UTF8);
+        using var stream = File.OpenRead(filePath);
+        return Read(stream);
+    }
+
+    internal static (IReadOnlyList<string> Columns, List<Dictionary<string, string?>> Rows) Read(Stream stream)
+    {
+        using var reader = new StreamReader(stream, Encoding.UTF8);
 
         var headerLine = reader.ReadLine() ?? throw new InvalidOperationException("CSV file is empty");
         var columns = ParseLine(headerLine);
@@ -16,6 +22,17 @@ public static class CsvReader
         while (reader.ReadLine() is { } line)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
+            if (line.Count(c => c == '"') % 2 != 0)
+            {
+                var record = new StringBuilder(line);
+                string continuation;
+                do
+                {
+                    continuation = reader.ReadLine() ?? throw new InvalidDataException("Unclosed quoted CSV field");
+                    record.Append('\n').Append(continuation);
+                } while (continuation.Count(c => c == '"') % 2 == 0);
+                line = record.ToString();
+            }
             var values = ParseLine(line);
             var row = new Dictionary<string, string?>();
             for (var i = 0; i < columns.Count; i++)

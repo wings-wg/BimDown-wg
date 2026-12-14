@@ -21,7 +21,10 @@ export type QtoElementTable =
   | 'cable_tray'
   | 'conduit'
   | 'equipment'
-  | 'terminal';
+  | 'terminal'
+  | 'mep_node'
+  | 'foundation'
+  | 'column';
 
 export type QtoOpeningTable = 'door' | 'window' | 'opening';
 
@@ -57,8 +60,19 @@ export interface QtoElementRecord {
   table: QtoElementTable;
   id: string;
   typeId?: string;
+  baseScope?: string;
   material?: string;
   materialGrade?: string;
+  zone?: string;
+  pour?: string;
+  system?: string;
+  specification?: string;
+  connection?: string;
+  pressureClass?: string;
+  finishes?: Partial<Record<'floor' | 'base' | 'ceiling' | 'wall', string>>;
+  observedVolume?: SourcedNumber;
+  observedArea?: SourcedNumber;
+  openingLinks?: { ref: string; width?: number; height?: number; source?: string }[];
   function?: string;
   /** Optional explicit density in kg/m³ for steel/concrete weight calculations. */
   densityKgPerM3?: SourcedNumber;
@@ -137,6 +151,7 @@ export interface QtoModelSnapshot {
 }
 
 export type QtoFormulaId =
+  | 'model.net-volume'
   | 'wall.net-volume'
   | 'wall.net-area'
   | 'slab.net-volume'
@@ -167,6 +182,12 @@ export interface QtoRuleMatch {
   materialIn?: string[];
   materialGradeIn?: string[];
   functionIn?: string[];
+  zoneIn?: string[];
+  pourIn?: string[];
+  connectionIn?: string[];
+  pressureClassIn?: string[];
+  specificationIn?: string[];
+  finishIn?: string[];
   typeIdPattern?: string;
   scopeIn?: string[];
   namePattern?: string;
@@ -238,6 +259,7 @@ export type QtoDiagnosticCode =
   | 'qto.redundant-room';
 
 export interface QtoFeasibilityFinding extends FeasibilityFinding {
+  comparison?: { observed: SourcedNumber; difference: number; reviewRequired: boolean };
   code: QtoDiagnosticCode;
   exclusiveGroup?: string;
 }
@@ -260,6 +282,13 @@ export interface QtoDeductionDetail {
 }
 
 export interface QtoElementTrace {
+  baseScope?: string;
+  observed?: SourcedNumber;
+  difference?: number;
+  reviewRequired?: boolean;
+  zone?: string;
+  pour?: string;
+  system?: string;
   elementRef: string;
   scope: string;
   table: QtoElementTable | QtoOpeningTable;
@@ -328,6 +357,7 @@ export interface QtoReport {
   feasibility: QtoFeasibilityReport;
   boqSummary: QtoBoqLine[];
   byLevelSummary: Record<string, QtoBoqLine[]>;
+  byConstructionSection?: { zone?: string; pour?: string; lines: QtoBoqLine[] }[];
   elementTraces: QtoElementTrace[];
   conservation: QtoConservationResult;
   evidenceGraph: EvidenceGraph<QtoEvidenceNode>;

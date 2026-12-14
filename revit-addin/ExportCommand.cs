@@ -26,12 +26,21 @@ public class ExportCommand : IExternalCommand
             Directory.CreateDirectory(tempDir);
             var (tableCount, errors, rooms) = ExportPipeline.RunExport(doc, settings, tempDir);
 
-            // Pack the BIMDown project as a ZIP archive.
-            if (File.Exists(settings.OutputFile))
-                File.Delete(settings.OutputFile);
-            ZipFile.CreateFromDirectory(tempDir, settings.OutputFile);
-
-            var msg = $"Exported {tableCount} tables to:\n{settings.OutputFile}";
+            string msg;
+            if (settings.Supplement is { } update)
+            {
+                if (errors.Count > 0) throw new InvalidDataException(string.Join("\n", errors));
+                var backup = update.Publish(tempDir);
+                msg = $"补充导出完成，共 {tableCount} 张表。\n{settings.OutputFile}\n原项目备份：{backup}" +
+                    "\n请在 Web 中重新打开项目，复核已保存的房间轮廓与新墙线。旧版核查记录保留在备份中，人工证据另存至 review-history。下列房间统计只计 Revit。";
+            }
+            else
+            {
+                SupplementExport.SaveBaseline(tempDir);
+                if (File.Exists(settings.OutputFile)) File.Delete(settings.OutputFile);
+                ZipFile.CreateFromDirectory(tempDir, settings.OutputFile);
+                msg = $"Exported {tableCount} tables to:\n{settings.OutputFile}";
+            }
             if (rooms is not null)
             {
                 msg += "\n\n" + L.S($"Rooms: {rooms.HostRooms} in host, {rooms.CsvRows} rows, {rooms.Footprints} footprints.",
@@ -53,6 +62,11 @@ public class ExportCommand : IExternalCommand
                 msg += $"\n\nWarnings ({errors.Count}):\n" + string.Join("\n", errors);
 
             Autodesk.Revit.UI.TaskDialog.Show("BimDown Export", msg);
+        }
+        catch (Exception ex)
+        {
+            message = ex.Message;
+            return Result.Failed;
         }
         finally
         {
