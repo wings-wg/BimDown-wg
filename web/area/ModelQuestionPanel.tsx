@@ -168,7 +168,7 @@ export function ModelQuestionPanel({ report, areaDraft, onConnectionChange, open
       }
       case 'editor.open-panel': {
         openPanel(plan.panel);
-        const name = { area: '面积测算与分摊', check: '模型核查', feedback: '功能建议' } as const;
+        const name = { area: '面积测算与分摊', check: '模型核查', qto: '工程量清单', feedback: '功能建议' } as const;
         return `已打开${name[plan.panel]}。`;
       }
       case 'editor.delete': {

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { diagnoseDoorFireProjectText } from './door-fire-preflight.js';
 import { parseCsvText } from '../utils/csv-text.js';
 import { openProjectText } from '../utils/project-package.js';
 import { evidenceEnvelopeStatus, objectId, readModelCatalog, type ObjectRef } from './model-catalog.js';
@@ -8,6 +9,10 @@ import type { WindowAirtightnessScope } from './window-airtightness.js';
 const METADATA = 'project_metadata.json';
 const EVIDENCE = 'engineering_evidence.json';
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+
+export function diagnoseDoorFireProject(project: string) {
+  return diagnoseDoorFireProjectText(openProjectText(project));
+}
 
 export async function captureWindowAirtightnessProject(project: string, scope: WindowAirtightnessScope[]) {
   const result = await captureExportedObservations(project, scope.map(row => row.object.scope), 'window');

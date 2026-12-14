@@ -901,6 +901,69 @@ program.command('engineering-slab-cover <project> <input>')
     }
   }));
 
+program.command('engineering-door-fire-preflight <project>')
+  .description('Locate GG-12 fire door evidence gaps in a BIMDown directory or ZIP')
+  .option('-o, --output <file>', 'Write the feasibility report as JSON')
+  .action((project, opts) => engineeringAction(async () => {
+    const { diagnoseDoorFireProject } = await import('./engineering/project-catalog.js');
+    writeEngineeringJson(await diagnoseDoorFireProject(project), opts.output, true);
+  }));
+
+program.command('engineering-door-fire-rule <source>')
+  .description('Freeze project-specific GG-12 fire door criteria')
+  .option('--reviewer <name>', 'Record the reviewer of the project criteria and source')
+  .option('-o, --output <file>', 'Write the frozen rule as JSON')
+  .action((source, opts) => engineeringAction(async () => {
+    const { freezeDoorFireRule } = await import('./engineering/door-fire-check.js');
+    const criteria = JSON.parse(readFileSync(source, 'utf8'));
+    writeEngineeringJson(await freezeDoorFireRule(criteria, opts.reviewer), opts.output, true);
+  }));
+
+program.command('engineering-door-fire-check <project> <rule> [review]')
+  .description('Check reviewed GG-12 door design settings against frozen project criteria')
+  .option('-o, --output <file>', 'Write the design check report as JSON')
+  .option('--replay <file>', 'Write an offline replay bundle for this check')
+  .action((project, rule, review, opts) => engineeringAction(async () => {
+    const { captureDoorFireProjectText } = await import('./engineering/door-fire-preflight.js');
+    const { openProjectText } = await import('./utils/project-package.js');
+    const { evaluateDoorFireDesign } = await import('./engineering/door-fire-check.js');
+    const { DOOR_FIRE_REVIEW_PATH, findDoorFireProjectReview, parseDoorFireReviewStore } =
+      await import('./engineering/door-fire-review-store.js');
+    const frozen = JSON.parse(readFileSync(rule, 'utf8'));
+    const read = openProjectText(project);
+    const capture = await captureDoorFireProjectText(read);
+    const { preflight } = capture;
+    const packet = review ? JSON.parse(readFileSync(review, 'utf8')) : findDoorFireProjectReview(
+      parseDoorFireReviewStore(read(DOOR_FIRE_REVIEW_PATH) ?? null), preflight.modelVersion, frozen?.version);
+    if (!packet) throw new Error('项目中没有与当前模型快照和规则版本匹配的 GG-12 复核包。');
+    const report = await evaluateDoorFireDesign(frozen, packet, preflight);
+    writeEngineeringJson(report, opts.output, true);
+    if (opts.replay) {
+      const { createDoorFireReplay } = await import('./engineering/door-fire-replay.js');
+      writeEngineeringJson(await createDoorFireReplay(capture, packet, report), opts.replay, true);
+    }
+    if (report.rows.some(row => row.status === 'fail' || row.status === 'indeterminate')) process.exitCode = 1;
+  }));
+
+program.command('engineering-door-fire-replay <bundle>')
+  .description('Recompute a GG-12 report from frozen inputs alone')
+  .option('-o, --output <file>', 'Write the replay validation and recalculated design report')
+  .action((bundle, opts) => engineeringAction(async () => {
+    const { replayDoorFireDesign } = await import('./engineering/door-fire-replay.js');
+    const result = await replayDoorFireDesign(readFileSync(bundle, 'utf8'));
+    writeEngineeringJson(result, opts.output, true);
+    if (result.status !== 'match') process.exitCode = 1;
+  }));
+
+program.command('engineering-door-fire-compare <baseline> <candidate>')
+  .description('Compare verified GG-12 replay bundles by scoped door')
+  .option('-o, --output <file>', 'Write paired results and differences as JSON')
+  .action((baseline, candidate, opts) => engineeringAction(async () => {
+    const { compareDoorFireReplays } = await import('./engineering/door-fire-comparison.js');
+    const report = await compareDoorFireReplays(readFileSync(baseline, 'utf8'), readFileSync(candidate, 'utf8'));
+    writeEngineeringJson(report, opts.output, true);
+  }));
+
 program.command('engineering-window-airtightness <project> <input>')
   .description('Check reviewed JN-02 window airtightness grade or verify an export update')
   .option('--baseline <project>', 'Compare with a previous BIMDown export and produce update-ledger events')
@@ -931,6 +994,19 @@ update.command('window-guard <study> <supplement>')
     writeEngineeringJson(report, options.output, true);
     if (!report.accepted) process.exitCode = 1;
   }));
+update.command('door-fire-review <baseline> <candidate> <request>')
+  .description('Verify a GG-12 data supplement and record acceptance or rejection')
+  .option('--ledger <file>', 'Read a previous ledger version')
+  .option('-o, --output <file>', 'Write acceptance, paired results, ledger and rollback target')
+  .action((baseline, candidate, request, options) => engineeringAction(async () => {
+    const { verifyDoorFireReviewUpdate } = await import('./engineering/door-fire-update.js');
+    const ledger = options.ledger ? JSON.parse(readFileSync(options.ledger, 'utf8')) : undefined;
+    const result = await verifyDoorFireReviewUpdate(readFileSync(baseline, 'utf8'), readFileSync(candidate, 'utf8'),
+      JSON.parse(readFileSync(request, 'utf8')), ledger);
+    writeEngineeringJson(result, options.output, true);
+    if (!result.accepted) process.exitCode = 1;
+  }));
+
 update.command('append <event>')
   .option('--ledger <file>', 'Previous ledger version')
   .requiredOption('-o, --output <file>', 'Create a new ledger version')
@@ -945,6 +1021,57 @@ update.command('status <ledger>')
     const { readEngineeringUpdates } = await import('./engineering/updates.js');
     writeEngineeringJson(readEngineeringUpdates(JSON.parse(readFileSync(file, 'utf8'))));
   }));
+
+program
+  .command('qto-diagnose <model>')
+  .description('Run C2 pre-execution feasibility diagnosis for QTO / BOQ rules against a BIMDown directory or ZIP')
+  .requiredOption('-r, --rules <file>', 'Reviewed QTO rule set JSON file')
+  .option('-o, --output <file>', 'Write feasibility report JSON to file')
+  .action(async (model: string, opts: { rules: string; output?: string }) => {
+    const { qtoDiagnoseCommand } = await import('./qto/command.js');
+    qtoDiagnoseCommand(model, opts);
+  });
+
+program
+  .command('qto-run <model>')
+  .description('Run verified QTO / BOQ extraction, deduction, conservation checks, and evidence graph generation')
+  .requiredOption('-r, --rules <file>', 'Reviewed QTO rule set JSON file')
+  .option('-o, --output <file>', 'Write QTO report to file')
+  .option('-f, --format <format>', 'Output format: json | markdown | csv', 'json')
+  .option('--allow-partial', 'Compute ready/derivable elements even when other elements are blocked')
+  .option('--replay-bundle <file>', 'Write a self-contained SHA-256 verified offline replay bundle JSON')
+  .action(async (model: string, opts: { rules: string; output?: string; format?: string; allowPartial?: boolean; replayBundle?: string }) => {
+    const { qtoRunCommand } = await import('./qto/command.js');
+    qtoRunCommand(model, opts);
+  });
+
+program
+  .command('qto-diff <baseline> <candidate>')
+  .description('Compare two QTO / BOQ reports across model revisions or measurement conventions')
+  .option('-o, --output <file>', 'Write diff report to file')
+  .option('-f, --format <format>', 'Output format: json | markdown', 'json')
+  .action(async (baseline: string, candidate: string, opts: { output?: string; format?: string }) => {
+    const { qtoDiffCommand } = await import('./qto/command.js');
+    qtoDiffCommand(baseline, candidate, opts);
+  });
+
+program
+  .command('qto-replay <bundle>')
+  .description('Verify digests and replay a self-contained QTO offline replay bundle without the source model directory')
+  .option('-o, --output <file>', 'Write replay verification JSON to file')
+  .action(async (bundle: string, opts: { output?: string }) => {
+    const { qtoReplayCommand } = await import('./qto/command.js');
+    qtoReplayCommand(bundle, opts);
+  });
+
+program
+  .command('qto-study <action> <file> [candidate]')
+  .description('Run, replay, or compare QTO synthetic benchmark studies (action: run | replay | compare)')
+  .option('-o, --output <file>', 'Write study output JSON to file')
+  .action(async (action: string, file: string, candidate: string | undefined, opts: { output?: string }) => {
+    const { qtoStudyCommand } = await import('./qto/command.js');
+    qtoStudyCommand(action, file, candidate, opts);
+  });
 
 program.parse();
 

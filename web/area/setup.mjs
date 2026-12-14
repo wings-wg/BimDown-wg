@@ -12,9 +12,11 @@ if (head !== revision) throw new Error(`Expected BimEditor revision ${revision},
 const src = join(editor, 'app', 'src');
 const area = join(src, 'area');
 const check = join(src, 'check');
+const qto = join(src, 'qto');
 mkdirSync(join(area, 'core'), { recursive: true });
 mkdirSync(join(check, 'core'), { recursive: true });
 mkdirSync(join(check, 'geo'), { recursive: true });
+mkdirSync(join(qto, 'core'), { recursive: true });
 function copyChanged(from, to) {
   const next = readFileSync(from);
   if (existsSync(to) && readFileSync(to).equals(next)) return;
@@ -48,7 +50,7 @@ for (const file of ['pruneRoomOutlines.ts', 'pruneRoomOutlines.test.ts'])
   copyChanged(join(root, 'web', 'area', file), join(editor, 'editor', 'src', 'utils', file));
 for (const file of ['index.ts', 'factor.ts', 'project-input.ts', 'door-assignment.ts'])
   copyChanged(join(root, 'cli', 'src', 'area', file), join(area, 'core', file));
-for (const file of ['ModelCheckPanel.tsx', 'ModelCheckLibrary.tsx', 'RoomClearHeightFields.tsx', 'ProjectClearHeightFields.tsx',
+for (const file of ['ModelCheckPanel.tsx', 'DoorFirePreflightPanel.tsx', 'DoorFireDesignPanel.tsx', 'DoorFireReplayPanel.tsx', 'DoorFireReviewEditor.tsx', 'ModelCheckLibrary.tsx', 'RoomClearHeightFields.tsx', 'ProjectClearHeightFields.tsx',
   'clear-height-review.ts', 'clear-height-review.test.ts', 'check-room-model.ts', 'check-import.ts', 'check-import.test.ts', 'check-model.ts', 'check-xlsx.ts',
   'pal-plan.ts', 'pal-readiness.ts', 'pal-candidate-package.ts', 'pal-offline.test.ts', 'pal-offline-fixture.ts', 'tool-evidence.ts', 'tool-review-binding.ts', 'measurement-review.ts', 'measurement-review.test.ts', 'MeasurementReviewFields.tsx', 'door-width.ts', 'door-width-review.ts', 'door-width-review.test.ts', 'DoorWidthReviewFields.tsx', 'space-overlap.ts', 'space-overlap-review.ts', 'space-overlap-review.test.ts', 'SpaceOverlapReviewFields.tsx', 'export-feedback.ts', 'report-comparison.ts', 'check-replay.ts', 'check-replay.test.ts', 'CheckReplayPanel.tsx',
   'storey-height.ts', 'storey-height.test.ts', 'storey-height-review.ts', 'storey-height-review.test.ts', 'StoreyHeightReviewFields.tsx', 'check-run-fingerprint.ts', 'fingerprint.ts', 'check-evidence-fingerprint.ts', 'component-minimum.ts', 'stair-headroom.ts',
@@ -60,10 +62,15 @@ for (const file of ['ModelCheckPanel.tsx', 'ModelCheckLibrary.tsx', 'RoomClearHe
   'room-placement.ts', 'room-placement-rule.ts', 'room-placement-review.ts', 'RoomPlacementFields.tsx', 'room-placement.test.ts', 'model-check.css'])
   copyChanged(join(root, 'web', 'check', file), join(check, file));
 for (const file of ['index.ts', 'model-catalog.ts', 'project-capabilities.ts', 'feasibility.ts', 'rule-set.ts', 'clear-height.ts', 'decimal.ts', 'dwelling-count.ts', 'inventory-count.ts', 'tool-recipes.ts',
-  'reviewed-evidence.ts', 'fingerprint.ts', 'rule-source.ts', 'rule-package.ts', 'conditional-requirement.ts', 'window-sill-protection.ts', 'evidence-graph.ts', 'feasibility-graph.ts', 'execution-plan.ts', 'execution-validation.ts', 'slab-thickness-rule.ts', 'slab-thickness-plan.ts', 'slab-model-candidate.ts', 'door-width-rule.ts', 'stair-headroom-rule.ts', 'grouped-count-rule.ts'])
+  'reviewed-evidence.ts', 'fingerprint.ts', 'rule-source.ts', 'rule-package.ts', 'conditional-requirement.ts', 'window-sill-protection.ts', 'evidence-graph.ts', 'feasibility-graph.ts', 'execution-plan.ts', 'execution-validation.ts', 'slab-thickness-rule.ts', 'slab-thickness-plan.ts', 'slab-model-candidate.ts', 'door-fire-check.ts', 'door-fire-review-store.ts', 'door-fire-replay.ts', 'door-fire-comparison.ts', 'door-width-rule.ts', 'stair-headroom-rule.ts', 'grouped-count-rule.ts'])
   copyChanged(join(root, 'cli', 'src', 'engineering', file), join(check, 'core', file));
 for (const file of ['geojson-to-jsts.ts', 'jsts-exports.ts'])
   copyChanged(join(root, 'cli', 'src', 'geo', file), join(check, 'geo', file));
+const doorFirePreflight = readFileSync(join(root, 'cli', 'src', 'engineering', 'door-fire-preflight.ts'), 'utf8')
+  .replace("'../utils/csv-text.js'", "'../../area/core/csv-text.js'");
+const doorFirePreflightPath = join(check, 'core', 'door-fire-preflight.ts');
+if (!existsSync(doorFirePreflightPath) || readFileSync(doorFirePreflightPath, 'utf8') !== doorFirePreflight)
+  writeFileSync(doorFirePreflightPath, doorFirePreflight);
 const overlap = readFileSync(join(root, 'cli', 'src', 'engineering', 'overlap.ts'), 'utf8')
   .replace("'../area/index.js'", "'../../area/core/index.js'");
 const overlapPath = join(check, 'core', 'overlap.ts');
@@ -84,6 +91,47 @@ for (const file of ['shanghai-property.ts', 'property-model-evidence.ts', 'prope
     .replace("'../utils/csv-text.js'", "'./csv-text.js'");
   const dest = join(area, 'core', file);
   if (!existsSync(dest) || readFileSync(dest, 'utf8') !== next) writeFileSync(dest, next);
+}
+for (const file of ['QtoPanel.tsx', 'qto-browser-adapter.ts', 'qto.css', 'qto-browser.test.ts']) {
+  const from = join(root, 'web', 'qto', file);
+  if (existsSync(from)) copyChanged(from, join(qto, file));
+}
+for (const file of ['types.ts', 'rule-schema.ts', 'clause-compiler.ts', 'snapshot-builder.ts', 'deduction-core.ts', 'slab-deduction.ts', 'quantity-core.ts', 'conservation.ts', 'diagnose.ts', 'execute.ts', 'diff.ts']) {
+  const next = readFileSync(join(root, 'cli', 'src', 'qto', file), 'utf8')
+    .replaceAll("'../engineering/", "'../../check/core/")
+    .replaceAll("'../geo/", "'../../check/geo/")
+    .replaceAll("'../utils/csv-text.js'", "'../../area/core/csv-text.js'");
+  const dest = join(qto, 'core', file);
+  if (!existsSync(dest) || readFileSync(dest, 'utf8') !== next) writeFileSync(dest, next);
+}
+
+const qtoDemoRoot = join(root, 'sample_data', 'qto-example', 'model');
+const qtoDemoFiles = [
+  'project_metadata.json',
+  'global/level.csv',
+  'types/wall_type.csv',
+  'lv-1/wall.csv',
+  'lv-1/structure_wall.csv',
+  'lv-1/structure_slab.csv',
+  'lv-1/structure_slab.geojson',
+  'lv-1/structure_column.csv',
+  'lv-1/beam.csv',
+  'lv-1/door.csv',
+  'lv-1/window.csv',
+  'lv-1/opening.csv',
+  'lv-1/opening.geojson',
+  'lv-2/wall.csv',
+  'lv-2/door.csv',
+  'lv-2/structure_slab.csv',
+  'lv-2/structure_slab.geojson',
+];
+const qtoSampleEntries = qtoDemoFiles
+  .filter(rel => existsSync(join(qtoDemoRoot, rel)))
+  .map(rel => [rel, readFileSync(join(qtoDemoRoot, rel), 'utf8')]);
+const qtoSamplePath = join(qto, 'sample.ts');
+const qtoSampleModule = `export const qtoSample = new Map<string, string>(${JSON.stringify(qtoSampleEntries)});\n`;
+if (!existsSync(qtoSamplePath) || readFileSync(qtoSamplePath, 'utf8') !== qtoSampleModule) {
+  writeFileSync(qtoSamplePath, qtoSampleModule);
 }
 
 edit('editor/src/dataSources/zip.ts', [[
@@ -243,28 +291,48 @@ edit('app/src/EditorView.tsx', [
             </AreaConfigInArchive.Provider>`],
   ['          onClick={onBack}', '          onClick={handleBack}'],
 ]);
-edit('app/src/App.tsx', [
-  ["import { createLocalDataSource } from 'bimdown-editor';", "import { createLocalDataSource } from 'bimdown-editor';\nimport { areaSample } from './area/sample.ts';"],
-  ["input.accept = '.zip';", "input.accept = '.zip,.bimdown';"],
-  ["file.name.replace(/\\.zip$/i", "file.name.replace(/\\.(zip|bimdown)$/i"],
-  ['  const handleBack = useCallback(() => {',
-    "  const handleOpenAreaSample = useCallback(() => {\n    const mem = createMemoryDataSource(areaSample);\n    setState({ view: 'editor', ds: mem.dataSource, name: '面积测算示例', memoryHandle: mem });\n  }, []);\n\n  const handleBack = useCallback(() => {"],
-  ['      onOpenSample={import.meta.env.DEV ? handleOpenSample : undefined}',
-    '      onOpenSample={import.meta.env.DEV ? handleOpenSample : undefined}\n      onOpenAreaSample={handleOpenAreaSample}'],
-]);
-edit('app/src/LandingPage.tsx', [
-  ["{t('landing.privacy', 'This editor runs entirely in your browser. No data is uploaded.')}",
-    "{i18n.language === 'zh' ? '模型在浏览器本地打开。配置语言模型后，提问会发送所需证据。' : 'Open models locally. When a language model is configured, questions send matching evidence.'}"],
-  ['  onOpenSample?: () => void;', '  onOpenSample?: () => void;\n  onOpenAreaSample: () => void;'],
-  ['onOpenUrl, onOpenSample }: LandingPageProps', 'onOpenUrl, onOpenSample, onOpenAreaSample }: LandingPageProps'],
-  ['          {onOpenSample && (',
-    `          <button type="button" onClick={onOpenAreaSample}
+if (!readFileSync(join(editor, 'app/src/App.tsx'), 'utf8').includes('onOpenQtoSample')) {
+  edit('app/src/App.tsx', [
+    ["import { createLocalDataSource } from 'bimdown-editor';", "import { createLocalDataSource } from 'bimdown-editor';\nimport { areaSample } from './area/sample.ts';"],
+    ["import { areaSample } from './area/sample.ts';", "import { areaSample } from './area/sample.ts';\nimport { qtoSample } from './qto/sample.ts';"],
+    ["input.accept = '.zip';", "input.accept = '.zip,.bimdown';"],
+    ["file.name.replace(/\\.zip$/i", "file.name.replace(/\\.(zip|bimdown)$/i"],
+    ['  const handleBack = useCallback(() => {',
+      "  const handleOpenAreaSample = useCallback(() => {\n    const mem = createMemoryDataSource(areaSample);\n    setState({ view: 'editor', ds: mem.dataSource, name: '面积测算示例', memoryHandle: mem });\n  }, []);\n\n  const handleBack = useCallback(() => {"],
+    ["    setState({ view: 'editor', ds: mem.dataSource, name: '面积测算示例', memoryHandle: mem });\n  }, []);",
+      "    setState({ view: 'editor', ds: mem.dataSource, name: '面积测算示例', memoryHandle: mem });\n  }, []);\n\n  const handleOpenQtoSample = useCallback(() => {\n    const mem = createMemoryDataSource(qtoSample);\n    setState({ view: 'editor', ds: mem.dataSource, name: '工程量清单示例', memoryHandle: mem });\n  }, []);"],
+    ['      onOpenSample={import.meta.env.DEV ? handleOpenSample : undefined}',
+      '      onOpenSample={import.meta.env.DEV ? handleOpenSample : undefined}\n      onOpenAreaSample={handleOpenAreaSample}'],
+    ['      onOpenAreaSample={handleOpenAreaSample}',
+      '      onOpenAreaSample={handleOpenAreaSample}\n      onOpenQtoSample={handleOpenQtoSample}'],
+  ]);
+}
+if (!readFileSync(join(editor, 'app/src/LandingPage.tsx'), 'utf8').includes('onOpenQtoSample')) {
+  edit('app/src/LandingPage.tsx', [
+    ["{t('landing.privacy', 'This editor runs entirely in your browser. No data is uploaded.')}",
+      "{i18n.language === 'zh' ? '模型在浏览器本地打开。配置语言模型后，提问会发送所需证据。' : 'Open models locally. When a language model is configured, questions send matching evidence.'}"],
+    ['  onOpenSample?: () => void;', '  onOpenSample?: () => void;\n  onOpenAreaSample: () => void;'],
+    ['  onOpenAreaSample: () => void;', '  onOpenAreaSample: () => void;\n  onOpenQtoSample: () => void;'],
+    ['onOpenUrl, onOpenSample }: LandingPageProps', 'onOpenUrl, onOpenSample, onOpenAreaSample }: LandingPageProps'],
+    ['onOpenUrl, onOpenSample, onOpenAreaSample }: LandingPageProps', 'onOpenUrl, onOpenSample, onOpenAreaSample, onOpenQtoSample }: LandingPageProps'],
+    ['          {onOpenSample && (',
+      `          <button type="button" onClick={onOpenAreaSample}
             className="flex items-center gap-3 w-full px-4 py-3 rounded-lg border border-border bg-[var(--card)] hover:bg-[var(--bg-hover)] transition-colors text-left">
             <FileBox size={20} className="text-[var(--color-accent)] shrink-0" />
             <span>{i18n.language === 'zh' ? '打开面积测算样例' : 'Open area allocation sample'}</span>
           </button>
           {onOpenSample && (`],
-]);
+    [`<span>{i18n.language === 'zh' ? '打开面积测算样例' : 'Open area allocation sample'}</span>
+          </button>`,
+      `<span>{i18n.language === 'zh' ? '打开面积测算样例' : 'Open area allocation sample'}</span>
+          </button>
+          <button type="button" onClick={onOpenQtoSample}
+            className="flex items-center gap-3 w-full px-4 py-3 rounded-lg border border-border bg-[var(--card)] hover:bg-[var(--bg-hover)] transition-colors text-left">
+            <FileBox size={20} className="text-[var(--color-accent)] shrink-0" />
+            <span>{i18n.language === 'zh' ? '打开工程量清单样例' : 'Open QTO / BOQ sample'}</span>
+          </button>`],
+  ]);
+}
 
 // Keep imported attributes intact. Use the editor's existing display defaults
 // when resolving hosted geometry from empty CSV dimensions.

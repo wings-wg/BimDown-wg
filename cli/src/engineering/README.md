@@ -236,3 +236,66 @@ node cli/dist/cli.js engineering-slab-thickness-rule research/benchmarks/jg03-sl
 ```
 
 编译器接受完整的非悬挑现浇实心楼板有效结构层厚度下限原文，记录来源版次、限值和已注册的顶底高程差工具版本。省略 `--reviewer` 生成待审核候选。将规则包的 `rules[0]` 放入 `engineering-slab-thickness` 执行输入的 `rule`，在适用性证据中记录相同规则版本和范围。网页可导入同一个规则包，并要求该工具已启用。规则换版后需重新确认逐板适用性。
+
+### GG-12 防火门证据预检
+
+```bash
+bimdown engineering-door-fire-preflight <project-dir-or-zip> -o door-fire-preflight.json
+```
+
+预检按楼层目录、`door` 表和门 ID 枚举对象。报告为 C2 `FeasibilityReport`，每条发现记录对象、状态和补证动作。同版且唯一的 Revit 或 IFC 原始观测附带 `engineering_evidence.json` 中的数组索引，供定位来源。版本失配和重复观测不返回原值。JSON 输出成功时命令返回 0，待处理事项由报告状态表示。
+
+耐火等级保留原始字符串，自闭配置保留显式 `false`。预检区分缺项、无效观测及实例与类型值冲突。相邻空间需要在同一项目包中唯一定位。Revit 的项目阶段和房间侧、IFC 的空间边界分别保留原记录，供人工确认。找到相邻空间只代表定位成功，空间用途、方向和条款范围仍待复核。即使原始字段齐备，仍返回 `applicability-unconfirmed`。报告可交给 `buildFeasibilityWorklist` 提取当前补证动作。
+
+### GG-12 已复核的防火门设计配置核查
+
+```bash
+bimdown engineering-door-fire-preflight <project-dir-or-zip> -o door-preflight.json
+bimdown engineering-door-fire-rule criteria.json --reviewer "<审核人>" -o door-rule.json
+bimdown engineering-door-fire-check <project-dir-or-zip> door-rule.json door-reviews.json -o door-report.json
+```
+
+`criteria.json` 包含 `id: "GG-12"`、项目采用的 `source: {document, locator, edition, text}`、适用范围 `applicability`、等级依据 `ratingBasis`、明确认可的 `acceptedRatings`、明确判为不满足的 `rejectedRatings` 及布尔值 `selfClosingRequired`。项目审核人负责确认这些条件及例外与采用依据一致。命令冻结经人工解释的配置。未提供审核人时，仅生成候选规则。等级按项目核定的原文值比较，清单外的等级保留为无法判断。
+
+`door-reviews.json` 填入预检报告的 `modelVersion`、冻结规则的 `version`（写入 `ruleVersion`）和 `reviews` 数组。每条复核含 `object: {scope, table: "door", id}`、`reviewer`、`applicabilitySource` 和 `decision`（`applies` 或 `excluded`）。适用门另填 `phase`、`adjacentSpaceUse`、`fireRating: {value, basis, source}`。规则要求自闭时再填 `selfClosing: {value, source}`，其中 `value` 为布尔值。字段存在原始观测冲突，或采用值与原观测不同时，在对应字段中填写 `conflictResolution`，记录复核采用依据。缺少模型观测时，可引用独立的设计图纸或门表完成复核。
+
+报告逐门保留判定、复核来源、适用性和采用版本。有不通过或无法判断时，命令返回 1，同时保留报告。适用性只有经明确复核排除才记为不适用。执行针对设计配置，实物安装和实际防火性能继续由工程人员确认。
+
+网页保存到项目的逐门复核放在根目录 `door_fire_reviews.json`。该文件使用 `{version: 1, packets: [...]}`，每个复核包保留原有模型指纹、冻结规则版本和逐门记录。这个文件独立于工程观测，保存复核不会改变其所绑定的模型指纹。同一版本更新时保留其他版本。已保存的项目目录或重新导出的 ZIP 可省略外部复核包参数：
+
+```bash
+bimdown engineering-door-fire-check <project-dir-or-zip> door-rule.json -o door-report.json
+```
+
+CLI 只采用与当前模型快照和所选规则版本均匹配的项目复核包。
+
+### GG-12 离线复算
+
+```bash
+bimdown engineering-door-fire-check <project-dir-or-zip> door-rule.json --replay gg12-replay.json -o door-report.json
+bimdown engineering-door-fire-replay gg12-replay.json -o gg12-replay-result.json
+```
+
+也可以在核查命令中显式指定外部逐门复核包。导出包保存当次读取的项目元数据、楼层、门与空间表、工程证据、实际采用的冻结规则与逐门复核，以及原报告摘要。明确缺失的文件以 `null` 保存。复算只读取包内快照，校验包摘要、文件清单、模型版本和重算报告摘要。复算命令的退出状态表示复算是否一致，个别门的工程判定保留在复算报告。复算包上限为 50 MiB。
+
+### GG-12 两版复算对比
+
+```bash
+bimdown engineering-door-fire-compare baseline-replay.json candidate-replay.json -o door-fire-comparison.json
+```
+
+命令先分别复算并核对原报告指纹。对照使用作用域、表和门 ID。同一模型快照可直接按作用域配对。模型快照变化时，同一作用域键还须对应两版中均唯一且一致的 Revit UniqueId 或 IFC GlobalId。缺少可靠源身份、同表编号重复等情况列入身份待核。仅在一版出现的对象列为新增或移除。两版均保留未定位的核查项。
+
+报告分列判定、诊断原因、分项检查、复核记录和门观测的变化。模型和规则版本分别列出。判定变化计数的范围为已确认配对的门，比较结果可供后续结合工程基准评估。
+
+### GG-12 补证验收与台账
+
+```bash
+bimdown engineering-update door-fire-review baseline-replay.json candidate-replay.json acceptance.json -o acceptance-result.json
+```
+
+`acceptance.json` 填写 `id`、`actor`、`time`、`object: {scope, table: "door", id}` 以及 `reference: {outcome, source}`。参考判定为 `pass`、`fail` 或 `not-applicable`，来源应为独立复核。可用 `--ledger <file>` 带入已有台账。
+
+两版复算包须均能复现各自的原报告。验收固定模型快照和冻结规则，只允许更新指定门的复核。目标门须从无法判断转为与独立参考一致的状态，其他门的复核、判定及未定位结果须保持一致。补证验收与门本身的判定分别记录。两版有效但验收条件未满足时仍输出拒绝记录，命令返回 1。复算包无效时返回具体错误。
+
+输出中的 `ledger` 可交给 `engineering-update status` 查询。需要登记回退时，用 `engineering-update append` 追加 `rollback` 事件，`restoredVersion` 使用 `rollbackTarget.bundleDigest`，据此定位原基线复算包。验收与回退登记均只产生报告和台账。

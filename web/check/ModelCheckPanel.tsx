@@ -21,6 +21,8 @@ import { DwellingReviewFields } from './DwellingReviewFields.tsx';
 import { StructuralLifeReviewFields } from './StructuralLifeReviewFields.tsx';
 import { STRUCTURAL_DESIGN_LIFE } from './core/index.js';
 import { StairHeadroomReviewFields } from './StairHeadroomReviewFields.tsx';
+import { DoorFireDesignPanel } from './DoorFireDesignPanel.js';
+import { DoorFirePreflightPanel } from './DoorFirePreflightPanel.js';
 import { DoorWidthReviewFields } from './DoorWidthReviewFields.tsx';
 import { ModelCheckLibrary } from './ModelCheckLibrary.tsx';
 import { TOOL_PROFILES, type ToolEntry } from './core/tool-recipes.js';
@@ -575,12 +577,17 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
 
   return <aside className="area-panel model-check-panel" id="model-check-panel" aria-labelledby="model-check-title" hidden={!open}>
     <div className="model-check-head"><h2 id="model-check-title">模型核查</h2><button type="button" onClick={close}>关闭</button></div>
+    {notice && <p role="status">{notice}</p>}
     {roomTarget && !hasClearHeight && <p role="status">
       已指定房间 {levels.find(level => level.id === roomTarget.level)?.name ?? roomTarget.level} · {roomTarget.elementId}。
       导入并启用 JT-02 净高规则后可继续复核。
     </p>}
     <CheckReplayPanel packet={reportReplay?.report === report ? reportReplay?.replay : undefined}
       unavailable={reportReplay?.report === report ? reportReplay?.replayUnavailable : undefined} busy={busy || reading || importingCandidates || !!compileProgress} />
+    <DoorFirePreflightPanel source={ds} revision={revision} enabled={!!state.project}
+      levels={state.project?.levels ?? []} locate={locate} saveReport={saveJson} />
+    <DoorFireDesignPanel source={ds} revision={revision} enabled={!!state.project}
+      levels={state.project?.levels ?? []} locate={locate} saveReport={saveJson} />
     <ModelCheckLibrary tools={library} disabled={!!compileProgress || busy || importingCandidates} approve={approveTool} />
     {input?.items.some(item => item.clause) && <details>
       <summary>导入 Codex 候选包</summary>
@@ -946,7 +953,6 @@ export function ModelCheckPanel({ open, close, connection, libraryRevision, text
             {object && object.table !== 'project' && after && <button type="button" onClick={() => locate(object)}>定位本次对象</button>}
           </li>)}</ul>
       </details> : null}
-      {notice && <p role="status">{notice}</p>}
       <ul className="model-check-list">
         {ordering.filter(status => filter === 'all' || filter === status).flatMap(status =>
           displayedResults.filter(row => row.status === status).map(row => {

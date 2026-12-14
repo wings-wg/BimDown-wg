@@ -94,4 +94,24 @@ D-16 已补导与 GG-12、FH-18 有关的门耐火等级原文、自闭配置和
 
   **验收**　两个相邻地下宗地的合成包能表达跨界空间、各宗地内共用通道和服务多宗地的设备或管理用房。片段可追溯到原空间，重叠、缺口、坐标不一致或服务范围未知可定位。先用带来源的宗地文件和人工录入复验，再扩展实际导出器。
 
+## 工程量清单与扣减核算（QTO / BOQ）导出增补
+
+现有 BIMDown v2 的 `types/*_type.csv`、`types/type_layer.csv`、GeoJSON `base_offset / top_offset` 与 `mep/` 表已支持基础主体与管网算量（已由 `cli/src/qto/snapshot-builder.ts` 统一读取，含内存版梁 `cut_length` 裁剪）。面向真实 Revit 项目的精细算量与造价对账，需按 `engineering_evidence.json` 或可选扩展列增量补齐以下导出（D-19 至 D-23）：
+
+- [ ] **D-19 Revit 实体实测体积与面积观测（P0）。** 在 `engineering_evidence.json` 的 `observations` 中按 `scope/table/id` 增补墙、剪力墙、楼板、柱、梁、基础的 Revit 原生实体计算体积（`HOST_VOLUME_COMPUTED`）与面积（`HOST_AREA_COMPUTED`），保留族/类型、材质与单位，用于处理 `top_attach_id` 斜顶附着墙、变截面构件、复杂三维梁柱板交接扣减，并与 BIMDown 几何推导净量双轨互校。
+
+  **验收**　同一构件同时保留 `observed`（Revit 实体观测）与 `derived`（BIMDown 几何扣减推导）出处，差异超出容差时在 C2/C3 显式提示复核，不静默覆盖。
+- [ ] **D-20 房间装修做法与完成面净高（P0）。** 在 `<楼层>/space.csv` 可选列或 `engineering_evidence.json` 中补充 Revit Room 的 `Floor Finish`、`Base Finish`、`Wall Finish`、`Ceiling Finish` 做法编码及完成面净高来源，支撑装饰装修自动映射至地砖/木地板/踢脚线/乳胶漆/天棚清单项。
+
+  **验收**　缺少做法编码或完成面净高的房间在 C2 阻断并定位到具体 `scope/space/id`，不将楼层层高静默替代为装修净高。
+- [ ] **D-21 内外墙标识与施工段分区（P1）。** 在 `wall.csv` / `wall_type.csv` 及主体构件表中增补室内外标识（如 `function: interior | exterior` 或 Revit Wall `Function`）与施工段/流水段编码（Zone/Pour），以区分外墙保温、外立面装饰、外脚手架与内墙抹灰口径，并支持按施工段汇总 BOQ。
+
+  **验收**　外墙与内墙在规则匹配阶段可唯一分项，未标注内外属性的墙体在需要区分口径的规则下返回 `applicability-unconfirmed`。
+- [ ] **D-22 机电阀门、附件与连接方式（P1）。** 扩展 `mep_node.csv` 或新增 `<楼层>/mep_accessory.csv`，补充阀门、防火阀、调节阀、管件（弯头/三通/变径）的规格、材质、连接方式（丝扣/沟槽/法兰/焊接）与压力等级，避免将造价独立的阀门附件混入普通管段节点。
+
+  **验收**　阀门与管件可按规格、材质和连接方式独立计数并追溯至所属 `mep_system`，不与直管段长度重复计取。
+- [ ] **D-23 房间边界—门窗关联关系（P2）。** 补充或由边界几何派生门窗与两侧房间的显式关联（`from_space_ref`、`to_space_ref` 及洞口有效扣减宽/高），用于自动核算房间踢脚线扣门洞长度与内墙面扣门窗洞口面积，减少手工录入 `skirting_deduct_length` 与 `opening_deduct_area`。
+
+  **验收**　同层两相邻房间共享一面带门隔墙时，门洞宽/面积在两侧房间各自正确扣减且可追溯至具体 `scope/door/id` 或 `scope/window/id`。
+
 依赖项见 [PAL 工具库待开发](PAL工具库待开发.md)和[软件改进待开发](软件改进待开发.md)。总体里程碑见[开发路线图](ROADMAP.md)。

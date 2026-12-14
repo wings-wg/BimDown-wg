@@ -138,12 +138,12 @@ export const editorCommands = {
     },
   },
   'editor.open-panel': {
-    field: 'panel', values: ['area', 'check', 'feedback'],
-    syntax: '打开面积测算、模型核查或功能建议。',
-    examples: ['打开面积测算与分摊', '打开模型核查', '打开功能建议'],
+    field: 'panel', values: ['area', 'check', 'qto', 'feedback'],
+    syntax: '打开面积测算、模型核查、工程量清单或功能建议。',
+    examples: ['打开面积测算与分摊', '打开模型核查', '打开工程量清单', '打开功能建议'],
     match: (r: string) => {
-      const match = /^(?:打开|进入|转到|显示)(面积测算(?:与分摊)?|模型核查|功能建议)(?:页面|面板)?$/.exec(r);
-      return match ? ({ 模型核查: 'check', 功能建议: 'feedback' }[match[1]] ?? 'area') : undefined;
+      const match = /^(?:打开|进入|转到|显示)(面积测算(?:与分摊)?|模型核查|工程量清单|工程量|功能建议)(?:页面|面板)?$/.exec(r);
+      return match ? ({ 模型核查: 'check', 工程量清单: 'qto', 工程量: 'qto', 功能建议: 'feedback' }[match[1]] ?? 'area') : undefined;
     },
   },
   'editor.area-workflow': {

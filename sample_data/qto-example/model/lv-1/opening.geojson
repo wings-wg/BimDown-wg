@@ -1,0 +1,21 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": { "id": "OP-SLAB" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[1, 1], [3, 1], [3, 2], [1, 2], [1, 1]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "id": "SH-01" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[7, 1], [8, 1], [8, 2], [7, 2], [7, 1]]]
+      }
+    }
+  ]
+}

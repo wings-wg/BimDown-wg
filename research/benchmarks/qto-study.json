@@ -1,0 +1,448 @@
+{
+  "version": 1,
+  "id": "qto-synthetic-benchmark-v1",
+  "implementation": "qto-engine@0.1.0",
+  "cases": [
+    {
+      "id": "wall-threshold-and-deduction",
+      "projectGroup": "synthetic-masonry",
+      "ruleFamily": "wall-opening-deduction",
+      "split": "development",
+      "snapshot": {
+        "modelVersion": "bench-wall-1",
+        "modelDigest": "bench-wall-1",
+        "projectUnit": "m",
+        "elements": [
+          {
+            "ref": "lv-1/wall/W-01",
+            "scope": "lv-1",
+            "table": "wall",
+            "id": "W-01",
+            "material": "brick",
+            "length": { "value": 6, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "height": { "value": 3, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "thickness": { "value": 0.2, "unit": "m", "provenance": "observed", "sourceRef": "bench" }
+          }
+        ],
+        "openings": [
+          {
+            "ref": "lv-1/door/D-01",
+            "scope": "lv-1",
+            "table": "door",
+            "id": "D-01",
+            "hostRef": "lv-1/wall/W-01",
+            "kind": "wall-opening",
+            "shape": "rect",
+            "position": { "value": 2, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "baseOffset": { "value": 0, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "width": { "value": 1, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "height": { "value": 2, "unit": "m", "provenance": "observed", "sourceRef": "bench" }
+          },
+          {
+            "ref": "lv-1/window/WN-01",
+            "scope": "lv-1",
+            "table": "window",
+            "id": "WN-01",
+            "hostRef": "lv-1/wall/W-01",
+            "kind": "wall-opening",
+            "shape": "rect",
+            "position": { "value": 4.5, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "baseOffset": { "value": 1.2, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "width": { "value": 0.5, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "height": { "value": 0.6, "unit": "m", "provenance": "observed", "sourceRef": "bench" }
+          }
+        ]
+      },
+      "ruleSet": {
+        "schemaVersion": "qto-rule-set/v1",
+        "ruleSetId": "bench-wall-rules",
+        "version": "1.0.0",
+        "reviewStatus": "reviewed",
+        "conventionName": "synthetic-0.3m2",
+        "source": { "document": "Synthetic Benchmark", "edition": "2026", "clauses": ["B-WALL-1"] },
+        "rules": [
+          {
+            "ruleId": "masonry-vol",
+            "boqCode": "010401001",
+            "boqName": "Masonry Wall",
+            "exclusiveGroup": "body-volume",
+            "targetTables": ["wall"],
+            "quantityKind": "volume",
+            "outputUnit": "m3",
+            "formulaId": "wall.net-volume",
+            "deductionPolicy": {
+              "deductTables": ["door", "window", "opening"],
+              "minSingleOpeningAreaM2": 0.3,
+              "overlapStrategy": "reject"
+            }
+          }
+        ]
+      },
+      "reference": {
+        "feasible": true,
+        "status": "success",
+        "boqChecks": [{ "boqCode": "010401001", "unit": "m3", "expectedNet": 3.2, "tolerance": 1e-6 }],
+        "source": "(6*3 - 2.0)*0.2 = 3.2 m3; 0.30 m2 window is not deducted."
+      }
+    },
+    {
+      "id": "wall-missing-thickness-block",
+      "projectGroup": "synthetic-masonry",
+      "ruleFamily": "missing-evidence-gate",
+      "split": "development",
+      "snapshot": {
+        "modelVersion": "bench-wall-2",
+        "modelDigest": "bench-wall-2",
+        "projectUnit": "m",
+        "elements": [
+          {
+            "ref": "lv-1/wall/W-NO-T",
+            "scope": "lv-1",
+            "table": "wall",
+            "id": "W-NO-T",
+            "material": "brick",
+            "length": { "value": 5, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "height": { "value": 3, "unit": "m", "provenance": "observed", "sourceRef": "bench" }
+          }
+        ],
+        "openings": []
+      },
+      "ruleSet": {
+        "schemaVersion": "qto-rule-set/v1",
+        "ruleSetId": "bench-wall-rules",
+        "version": "1.0.0",
+        "reviewStatus": "reviewed",
+        "conventionName": "synthetic-0.3m2",
+        "source": { "document": "Synthetic Benchmark", "edition": "2026", "clauses": ["B-WALL-1"] },
+        "rules": [
+          {
+            "ruleId": "masonry-vol",
+            "boqCode": "010401001",
+            "boqName": "Masonry Wall",
+            "exclusiveGroup": "body-volume",
+            "targetTables": ["wall"],
+            "quantityKind": "volume",
+            "outputUnit": "m3",
+            "formulaId": "wall.net-volume"
+          }
+        ]
+      },
+      "reference": {
+        "feasible": false,
+        "status": "input-incomplete",
+        "expectedBlockerCode": "qto.missing-dimension",
+        "source": "Missing wall thickness must block in C2 rather than silently substituting a default."
+      }
+    },
+    {
+      "id": "slab-shaft-clip-deduction",
+      "projectGroup": "synthetic-structure",
+      "ruleFamily": "slab-opening-deduction",
+      "split": "history",
+      "snapshot": {
+        "modelVersion": "bench-slab-1",
+        "modelDigest": "bench-slab-1",
+        "projectUnit": "m",
+        "elements": [
+          {
+            "ref": "lv-1/structure_slab/SL-01",
+            "scope": "lv-1",
+            "table": "structure_slab",
+            "id": "SL-01",
+            "material": "concrete",
+            "materialGrade": "C30",
+            "thickness": { "value": 0.12, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "levelElevation": { "value": 0, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "polygon": {
+              "outer": [[0, 0], [10, 0], [10, 5], [0, 5], [0, 0]],
+              "provenance": "observed",
+              "sourceRef": "bench"
+            }
+          }
+        ],
+        "openings": [
+          {
+            "ref": "lv-1/opening/OP-1",
+            "scope": "lv-1",
+            "table": "opening",
+            "id": "OP-1",
+            "hostRef": "lv-1/structure_slab/SL-01",
+            "kind": "slab-opening",
+            "polygon": {
+              "outer": [[1, 1], [3, 1], [3, 2], [1, 2], [1, 1]],
+              "provenance": "observed",
+              "sourceRef": "bench"
+            }
+          },
+          {
+            "ref": "lv-1/opening/SH-1",
+            "scope": "lv-1",
+            "table": "opening",
+            "id": "SH-1",
+            "kind": "shaft",
+            "bottomElevation": { "value": 0, "unit": "m", "provenance": "derived", "sourceRef": "bench" },
+            "topElevation": { "value": 3, "unit": "m", "provenance": "derived", "sourceRef": "bench" },
+            "polygon": {
+              "outer": [[7, 1], [8, 1], [8, 2], [7, 2], [7, 1]],
+              "provenance": "observed",
+              "sourceRef": "bench"
+            }
+          }
+        ]
+      },
+      "ruleSet": {
+        "schemaVersion": "qto-rule-set/v1",
+        "ruleSetId": "bench-slab-rules",
+        "version": "1.0.0",
+        "reviewStatus": "reviewed",
+        "conventionName": "synthetic-slab",
+        "source": { "document": "Synthetic Benchmark", "edition": "2026", "clauses": ["B-SLAB-1"] },
+        "rules": [
+          {
+            "ruleId": "slab-vol",
+            "boqCode": "010505001",
+            "boqName": "Concrete Slab",
+            "exclusiveGroup": "body-volume",
+            "targetTables": ["structure_slab"],
+            "quantityKind": "volume",
+            "outputUnit": "m3",
+            "formulaId": "slab.net-volume",
+            "requiresMaterialGrade": true,
+            "deductionPolicy": {
+              "deductTables": ["opening"],
+              "minSingleOpeningAreaM2": 0.3,
+              "overlapStrategy": "merge-union",
+              "includeShafts": true
+            }
+          }
+        ]
+      },
+      "reference": {
+        "feasible": true,
+        "status": "success",
+        "boqChecks": [{ "boqCode": "010505001", "unit": "m3", "expectedNet": 5.64, "tolerance": 1e-6 }],
+        "source": "(50 - 2 - 1)*0.12 = 5.64 m3."
+      }
+    },
+    {
+      "id": "wall-overlap-merge-union",
+      "projectGroup": "synthetic-masonry",
+      "ruleFamily": "overlapping-opening-union",
+      "split": "history",
+      "snapshot": {
+        "modelVersion": "bench-ov-1",
+        "modelDigest": "bench-ov-1",
+        "projectUnit": "m",
+        "elements": [
+          {
+            "ref": "lv-1/wall/W-OV",
+            "scope": "lv-1",
+            "table": "wall",
+            "id": "W-OV",
+            "material": "brick",
+            "length": { "value": 6, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "height": { "value": 3, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "thickness": { "value": 0.2, "unit": "m", "provenance": "observed", "sourceRef": "bench" }
+          }
+        ],
+        "openings": [
+          {
+            "ref": "lv-1/opening/O-1",
+            "scope": "lv-1",
+            "table": "opening",
+            "id": "O-1",
+            "hostRef": "lv-1/wall/W-OV",
+            "kind": "wall-opening",
+            "shape": "rect",
+            "position": { "value": 2, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "baseOffset": { "value": 0, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "width": { "value": 2, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "height": { "value": 2, "unit": "m", "provenance": "observed", "sourceRef": "bench" }
+          },
+          {
+            "ref": "lv-1/opening/O-2",
+            "scope": "lv-1",
+            "table": "opening",
+            "id": "O-2",
+            "hostRef": "lv-1/wall/W-OV",
+            "kind": "wall-opening",
+            "shape": "rect",
+            "position": { "value": 3, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "baseOffset": { "value": 0, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "width": { "value": 2, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "height": { "value": 2, "unit": "m", "provenance": "observed", "sourceRef": "bench" }
+          }
+        ]
+      },
+      "ruleSet": {
+        "schemaVersion": "qto-rule-set/v1",
+        "ruleSetId": "bench-ov-rules",
+        "version": "1.0.0",
+        "reviewStatus": "reviewed",
+        "conventionName": "synthetic-union",
+        "source": { "document": "Synthetic Benchmark", "edition": "2026", "clauses": ["B-OV-1"] },
+        "rules": [
+          {
+            "ruleId": "masonry-vol",
+            "boqCode": "010401001",
+            "boqName": "Masonry Wall",
+            "exclusiveGroup": "body-volume",
+            "targetTables": ["wall"],
+            "quantityKind": "volume",
+            "outputUnit": "m3",
+            "formulaId": "wall.net-volume",
+            "deductionPolicy": {
+              "deductTables": ["opening"],
+              "minSingleOpeningAreaM2": 0.3,
+              "overlapStrategy": "merge-union"
+            }
+          }
+        ]
+      },
+      "reference": {
+        "feasible": true,
+        "status": "success",
+        "boqChecks": [{ "boqCode": "010401001", "unit": "m3", "expectedNet": 2.4, "tolerance": 1e-6 }],
+        "source": "Two overlapping 2x2m openings union to 6 m2; (18 - 6)*0.2 = 2.4 m3."
+      }
+    },
+    {
+      "id": "room-redundant-block",
+      "projectGroup": "synthetic-finishes",
+      "ruleFamily": "redundant-room-gate",
+      "split": "holdout",
+      "snapshot": {
+        "modelVersion": "bench-fin-1",
+        "modelDigest": "bench-fin-1",
+        "projectUnit": "m",
+        "elements": [
+          {
+            "ref": "lv-1/space/RM-DUP",
+            "scope": "lv-1",
+            "table": "space",
+            "id": "RM-DUP",
+            "name": "Living Room",
+            "redundant": true,
+            "polygon": {
+              "outer": [[0, 0], [5, 0], [5, 4], [0, 4], [0, 0]],
+              "provenance": "derived",
+              "sourceRef": "bench"
+            }
+          }
+        ],
+        "openings": []
+      },
+      "ruleSet": {
+        "schemaVersion": "qto-rule-set/v1",
+        "ruleSetId": "bench-fin-rules",
+        "version": "1.0.0",
+        "reviewStatus": "reviewed",
+        "conventionName": "synthetic-finish",
+        "source": { "document": "Synthetic Benchmark", "edition": "2026", "clauses": ["B-FIN-1"] },
+        "rules": [
+          {
+            "ruleId": "floor-area",
+            "boqCode": "011101001",
+            "boqName": "Floor Finish",
+            "exclusiveGroup": "floor-finish",
+            "targetTables": ["space"],
+            "quantityKind": "area",
+            "outputUnit": "m2",
+            "formulaId": "space.floor-area"
+          }
+        ]
+      },
+      "reference": {
+        "feasible": false,
+        "status": "input-incomplete",
+        "expectedBlockerCode": "qto.redundant-room",
+        "source": "Redundant room must be blocked to prevent double counting."
+      }
+    },
+    {
+      "id": "mep-duct-insulation-and-dn-pipe",
+      "projectGroup": "synthetic-mep",
+      "ruleFamily": "mep-qto-tiering",
+      "split": "holdout",
+      "snapshot": {
+        "modelVersion": "bench-mep-1",
+        "modelDigest": "bench-mep-1",
+        "projectUnit": "m",
+        "elements": [
+          {
+            "ref": "lv-1/pipe/P-1",
+            "scope": "lv-1",
+            "table": "pipe",
+            "id": "P-1",
+            "material": "galvanized_steel",
+            "sizeX": { "value": 0.05, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "length": { "value": 12.5, "unit": "m", "provenance": "derived", "sourceRef": "bench" }
+          },
+          {
+            "ref": "lv-1/duct/DU-1",
+            "scope": "lv-1",
+            "table": "duct",
+            "id": "DU-1",
+            "sectionShape": "rect",
+            "sizeX": { "value": 0.6, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "sizeY": { "value": 0.4, "unit": "m", "provenance": "observed", "sourceRef": "bench" },
+            "length": { "value": 10, "unit": "m", "provenance": "derived", "sourceRef": "bench" },
+            "insulationThickness": { "value": 0.05, "unit": "m", "provenance": "observed", "sourceRef": "bench" }
+          }
+        ],
+        "openings": []
+      },
+      "ruleSet": {
+        "schemaVersion": "qto-rule-set/v1",
+        "ruleSetId": "bench-mep-rules",
+        "version": "1.0.0",
+        "reviewStatus": "reviewed",
+        "conventionName": "synthetic-mep",
+        "source": { "document": "Synthetic Benchmark", "edition": "2026", "clauses": ["B-MEP-1"] },
+        "rules": [
+          {
+            "ruleId": "pipe-dn50",
+            "boqCode": "031001001",
+            "boqName": "Pipe <= DN50",
+            "exclusiveGroup": "mep-run",
+            "targetTables": ["pipe"],
+            "match": { "sizeXMaxM": 0.05 },
+            "quantityKind": "length",
+            "outputUnit": "m",
+            "formulaId": "mep.run-length"
+          },
+          {
+            "ruleId": "duct-area",
+            "boqCode": "030702001",
+            "boqName": "Rect Duct Area",
+            "exclusiveGroup": "mep-surface",
+            "targetTables": ["duct"],
+            "quantityKind": "area",
+            "outputUnit": "m2",
+            "formulaId": "mep.duct-surface-area"
+          },
+          {
+            "ruleId": "duct-insul",
+            "boqCode": "031208001",
+            "boqName": "Duct Insulation",
+            "exclusiveGroup": "mep-insulation",
+            "targetTables": ["duct"],
+            "quantityKind": "volume",
+            "outputUnit": "m3",
+            "formulaId": "mep.insulation-volume"
+          }
+        ]
+      },
+      "reference": {
+        "feasible": true,
+        "status": "success",
+        "boqChecks": [
+          { "boqCode": "031001001", "unit": "m", "expectedNet": 12.5, "tolerance": 1e-6 },
+          { "boqCode": "030702001", "unit": "m2", "expectedNet": 20.0, "tolerance": 1e-6 },
+          { "boqCode": "031208001", "unit": "m3", "expectedNet": 1.1, "tolerance": 1e-6 }
+        ],
+        "source": "Pipe 12.5m; Duct surface 2*(0.6+0.4)*10=20 m2; Insulation 2*(0.6+0.4+0.1)*0.05*10=1.1 m3."
+      }
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+id,shape,size_x,size_y,length,cut_length,material,material_grade
+BM-01,rect,0.3,0.6,5,4.5,concrete,C30

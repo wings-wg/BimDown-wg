@@ -100,6 +100,13 @@ export { allocateParcelCommonArea, type ParcelAllocationPlan } from './area/parc
 export { compareSurveyVersions, inspectSurveyVersion, parseSurveyHistory, type SurveyHistory } from './area/property-survey-history.js';
 export { previewPropertyMeasurementImport, propertyMeasurementHeaders } from './area/property-measurement-import.js';
 export { inspectPropertyModelEvidence, type PropertyModelEvidence } from './area/property-model-evidence.js';
+export { freezeDoorFireRule, validateDoorFireRule, evaluateDoorFireDesign, mergeDoorFireReviews, type DoorFireReview, type DoorFireRule, type DoorFireReviews } from './engineering/door-fire-check.js';
+export { DOOR_FIRE_REVIEW_PATH, parseDoorFireReviewStore, findDoorFireProjectReview,
+  readDoorFireProjectReviews, saveDoorFireProjectReviews } from './engineering/door-fire-review-store.js';
+export { verifyDoorFireReviewUpdate, type DoorFireReviewUpdate } from './engineering/door-fire-update.js';
+export { compareDoorFireReplays } from './engineering/door-fire-comparison.js';
+export { createDoorFireReplay, replayDoorFireDesign, type DoorFireReplay } from './engineering/door-fire-replay.js';
+export { captureDoorFireProjectText, diagnoseDoorFireProjectText, type DoorFireFinding } from './engineering/door-fire-preflight.js';
 export { runWindowProject } from './engineering/window-project.js';
 export { validateEvidenceGraph, type DependencyNode, type EvidenceGraph } from './engineering/evidence-graph.js';
 export { validateBoundPlan, validateExecutionPlan, type BoundPlan, type Plan, type PlanNode, type ToolContract, type ValidationResult } from './engineering/execution-plan.js';
@@ -123,7 +130,7 @@ export { buildFeasibilityWorklist, permitsPlan, type FeasibilityAction, type Fea
   type FeasibilityReport } from './engineering/feasibility.js';
 export { readModelCatalog, type ObjectRef, type ScopedObjectRow } from './engineering/model-catalog.js';
 export { readProjectCapabilities, type ProjectCapabilityContext } from './engineering/project-capabilities.js';
-export { inspectEngineeringProject, verifyScalarProjectInventory } from './engineering/project-catalog.js';
+export { diagnoseDoorFireProject, inspectEngineeringProject, verifyScalarProjectInventory } from './engineering/project-catalog.js';
 export { diagnoseEngineeringBatch, runEngineeringBatch, type EngineeringBatch, type EngineeringToolContract } from './engineering/batch.js';
 export { runEngineeringStudy, replayEngineeringStudy, compareEngineeringStudies, type EngineeringStudy, type EngineeringStudyRun } from './engineering/study.js';
 export { runWindowStudy, replayWindowStudy, compareWindowStudies, type WindowStudy, type WindowStudyRun } from './engineering/window-study.js';
@@ -137,3 +144,37 @@ export { diagnoseDependencies, type FeasibilityNode, type DependencyIssue } from
 export { diagnoseSlabThickness, runSlabThicknessPlan, type SlabThicknessInput } from './engineering/slab-thickness-plan.js';
 export { slabModelCandidate } from './engineering/slab-model-candidate.js';
 export { compileSlabThicknessRuleV1, validateSlabThicknessRuleVersion, type SlabThicknessRuleV1 } from './engineering/slab-thickness-rule.js';
+
+export {
+  validateQtoRuleSet,
+  compileQtoClauseCandidate,
+  mergeReviewedClauseIntoRuleSet,
+  loadQtoModelSnapshot,
+  buildQtoSnapshotFromFiles,
+  diagnoseQto,
+  runQto,
+  diffQtoReports,
+  createQtoReplayBundle,
+  replayQtoBundle,
+  runQtoStudy,
+  replayQtoStudy,
+  compareQtoStudies,
+  formatQtoReportMarkdown,
+  formatQtoReportCsv,
+  formatQtoDiffMarkdown,
+  QTO_TOOL_VERSION,
+  type QtoModelSnapshot,
+  type QtoElementRecord,
+  type QtoOpeningRecord,
+  type QtoRuleSet,
+  type QtoItemRule,
+  type QtoFeasibilityReport,
+  type QtoReport,
+  type QtoBoqLine,
+  type QtoElementTrace,
+  type QtoConservationResult,
+  type QtoDiffReport,
+  type QtoReplayBundle,
+  type QtoReplayVerification,
+  type RunQtoOptions,
+} from './qto/index.js';

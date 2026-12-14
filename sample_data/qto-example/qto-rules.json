@@ -1,0 +1,99 @@
+{
+  "schemaVersion": "qto-rule-set/v1",
+  "ruleSetId": "synthetic-qto-phase1",
+  "version": "1.0.0",
+  "reviewStatus": "reviewed",
+  "conventionName": "synthetic-boq-demo-0.3m2-threshold",
+  "source": {
+    "document": "Synthetic QTO Phase 1 Verification Rules (non-normative)",
+    "edition": "2026-demo",
+    "clauses": ["SYN-WALL-01", "SYN-SLAB-01", "SYN-COL-01", "SYN-BEAM-01", "SYN-DOOR-01"]
+  },
+  "rules": [
+    {
+      "ruleId": "masonry-wall-vol",
+      "boqCode": "010401001",
+      "boqName": "Masonry Wall Volume",
+      "exclusiveGroup": "body-volume",
+      "targetTables": ["wall"],
+      "match": { "materialIn": ["brick"] },
+      "quantityKind": "volume",
+      "outputUnit": "m3",
+      "formulaId": "wall.net-volume",
+      "deductionPolicy": {
+        "deductTables": ["door", "window", "opening"],
+        "minSingleOpeningAreaM2": 0.3,
+        "overlapStrategy": "reject"
+      }
+    },
+    {
+      "ruleId": "concrete-wall-vol",
+      "boqCode": "010504001",
+      "boqName": "Cast-in-place Concrete Wall",
+      "exclusiveGroup": "body-volume",
+      "targetTables": ["structure_wall"],
+      "match": { "materialIn": ["concrete"] },
+      "quantityKind": "volume",
+      "outputUnit": "m3",
+      "formulaId": "wall.net-volume",
+      "requiresMaterialGrade": true,
+      "deductionPolicy": {
+        "deductTables": ["door", "window", "opening"],
+        "minSingleOpeningAreaM2": 0.3,
+        "overlapStrategy": "reject"
+      }
+    },
+    {
+      "ruleId": "concrete-slab-vol",
+      "boqCode": "010505001",
+      "boqName": "Cast-in-place Concrete Slab",
+      "exclusiveGroup": "body-volume",
+      "targetTables": ["structure_slab"],
+      "match": { "materialIn": ["concrete"] },
+      "quantityKind": "volume",
+      "outputUnit": "m3",
+      "formulaId": "slab.net-volume",
+      "requiresMaterialGrade": true,
+      "deductionPolicy": {
+        "deductTables": ["opening"],
+        "minSingleOpeningAreaM2": 0.3,
+        "overlapStrategy": "merge-union",
+        "includeShafts": true
+      }
+    },
+    {
+      "ruleId": "concrete-col-vol",
+      "boqCode": "010502001",
+      "boqName": "Cast-in-place Concrete Column",
+      "exclusiveGroup": "body-volume",
+      "targetTables": ["structure_column"],
+      "match": { "materialIn": ["concrete"] },
+      "quantityKind": "volume",
+      "outputUnit": "m3",
+      "formulaId": "column.gross-volume",
+      "requiresMaterialGrade": true
+    },
+    {
+      "ruleId": "concrete-beam-vol",
+      "boqCode": "010503001",
+      "boqName": "Cast-in-place Concrete Beam",
+      "exclusiveGroup": "body-volume",
+      "targetTables": ["beam"],
+      "match": { "materialIn": ["concrete"] },
+      "quantityKind": "volume",
+      "outputUnit": "m3",
+      "formulaId": "beam.cut-volume",
+      "requiresMaterialGrade": true
+    },
+    {
+      "ruleId": "door-count",
+      "boqCode": "010801001",
+      "boqName": "Door Count",
+      "exclusiveGroup": "opening-count",
+      "targetTables": ["door"],
+      "quantityKind": "count",
+      "outputUnit": "count",
+      "formulaId": "opening.count"
+    }
+  ]
+}

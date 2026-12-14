@@ -1,0 +1,188 @@
+.area-tools .qto-toggle {
+  background: #235789;
+  border-color: #235789;
+}
+
+.qto-panel {
+  flex-basis: min(29rem, 48%);
+}
+
+.qto-panel .qto-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.4rem;
+}
+
+.qto-panel .qto-header h2 {
+  margin: 0;
+}
+
+.qto-note {
+  margin: 0 0 0.6rem;
+}
+
+.qto-actions {
+  margin-bottom: 0.5rem;
+}
+
+.qto-panel .qto-primary {
+  background: #235789;
+  border-color: #235789;
+  color: #fff;
+  font-weight: 650;
+}
+
+.qto-checkbox {
+  margin-block: 0.45rem;
+}
+
+.qto-meta {
+  margin: 0.35rem 0;
+}
+
+.qto-status {
+  border-inline-start: 3px solid #08796b;
+  padding: 0.35rem 0.55rem;
+  background: rgb(8 121 107 / 10%);
+  margin-block: 0.5rem;
+}
+
+.qto-section {
+  margin-top: 0.75rem;
+}
+
+.qto-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+}
+
+.qto-badge {
+  display: inline-block;
+  padding: 0.15rem 0.45rem;
+  border-radius: 0.3rem;
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.qto-badge-success {
+  background: rgb(8 121 107 / 16%);
+  color: #085d52;
+}
+
+.qto-badge-input-incomplete {
+  background: rgb(196 132 29 / 18%);
+  color: #7c510a;
+}
+
+.qto-badge-failed {
+  background: rgb(191 101 71 / 18%);
+  color: #8b3319;
+}
+
+.qto-table td:first-child,
+.qto-table th:first-child {
+  text-align: left;
+}
+
+.qto-clickable-row {
+  cursor: pointer;
+}
+
+.qto-clickable-row:hover {
+  background: rgb(35 87 137 / 6%);
+}
+
+.qto-trace-list {
+  margin: 0.4rem 0 0.2rem;
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.3rem;
+}
+
+.qto-trace-list li {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.25rem 0.4rem;
+  border-inline-start: 2px solid #235789;
+  background: rgb(35 87 137 / 5%);
+  font-size: 0.8rem;
+}
+
+.qto-ded-note {
+  display: block;
+}
+
+.qto-link-btn {
+  justify-self: start;
+  padding: 0.1rem 0.35rem !important;
+  font-family: ui-monospace, monospace;
+  font-size: 0.76rem;
+  color: #1c4770 !important;
+  border-color: rgb(35 87 137 / 35%) !important;
+}
+
+.qto-export-bar,
+.qto-rule-actions {
+  margin-block: 0.55rem;
+}
+
+.qto-file-btn {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--panel-border, #aebdc2);
+  border-radius: 0.35rem;
+  cursor: pointer;
+  margin: 0 !important;
+  font-size: 0.82rem;
+}
+
+.qto-file-btn input {
+  display: none;
+}
+
+.qto-list {
+  margin: 0.4rem 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.qto-blocker-item {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.35rem 0.45rem;
+  border-inline-start: 3px solid #c4841d;
+  background: rgb(196 132 29 / 8%);
+}
+
+.qto-blocker-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.qto-state-tag {
+  font-size: 0.74rem;
+  font-weight: 650;
+  padding: 0.08rem 0.35rem;
+  border-radius: 0.25rem;
+  background: rgb(196 132 29 / 20%);
+  color: #7c510a;
+}
+
+.qto-fields {
+  color: #7c510a;
+}
+
+.qto-diff-box {
+  margin-top: 0.5rem;
+}

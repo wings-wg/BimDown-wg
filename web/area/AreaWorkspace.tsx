@@ -15,6 +15,7 @@ import { listCommonRooms, roomPoolId, saveSelectedRoomAllocations, type RoomRefe
 import { AREA_CONFIG_PATH, getProjectAreaStore, parseProjectAreaConfig } from './project-area-storage.js';
 import { ModelQuestionPanel } from './ModelQuestionPanel.tsx';
 import { ModelCheckPanel } from '../check/ModelCheckPanel.tsx';
+import { QtoPanel } from '../qto/QtoPanel.tsx';
 import type { ModelQaConnection, RoomEvidenceTarget } from './model-qa-types.js';
 import { AreaPalPlan } from './AreaPalPlan.tsx';
 import { ShanghaiPropertyArea } from './ShanghaiPropertyArea.tsx';
@@ -51,6 +52,7 @@ function blockedDoorRooms(config: ProjectAreaConfig, level: string) {
 export function AreaWorkspace() {
   const [panel, setPanel] = useState<WorkspacePanel | undefined>(() => developmentJobId(window.location.search) ? 'feedback' : undefined);
   const [checkMounted, setCheckMounted] = useState(false);
+  const [qtoMounted, setQtoMounted] = useState(false);
   const [configText, setConfigText] = useState(json(blank));
   const [report, setReport] = useState<Report>();
   const [modelConnection, setModelConnection] = useState<ModelQaConnection>();
@@ -64,6 +66,7 @@ export function AreaWorkspace() {
 
   function openPanel(target: WorkspacePanel) {
     if (target === 'check') setCheckMounted(true);
+    if (target === 'qto') setQtoMounted(true);
     setPanel(target);
   }
 
@@ -95,6 +98,11 @@ export function AreaWorkspace() {
               setCheckMounted(true);
               setPanel(panel === 'check' ? undefined : 'check');
             }}>模型核查</button>
+          <button className="area-toggle qto-toggle" type="button" aria-expanded={panel === 'qto'} aria-controls="qto-panel"
+            onClick={() => {
+              setQtoMounted(true);
+              setPanel(panel === 'qto' ? undefined : 'qto');
+            }}>工程量清单</button>
           <button className="area-toggle feedback-toggle" type="button" aria-expanded={panel === 'feedback'}
             aria-controls="development-feedback" onClick={() => setPanel(panel === 'feedback' ? undefined : 'feedback')}>功能建议</button>
         </div>
@@ -104,6 +112,7 @@ export function AreaWorkspace() {
         {checkMounted && <ModelCheckPanel open={panel === 'check'} close={() => setPanel(undefined)} connection={modelConnection}
           libraryRevision={libraryRevision} textDraft={textDraft} setTextDraft={setTextDraft} roomTarget={checkRoom}
           command={command?.plan.action === 'editor.run-check' ? command : undefined} />}
+        {qtoMounted && <QtoPanel open={panel === 'qto'} close={() => setPanel(undefined)} />}
         <DevelopmentFeedback open={panel === 'feedback'} draft={developmentDraft} close={() => setPanel(undefined)} />
       </div>
       <ModelQuestionPanel areaDraft={configText} report={report} onConnectionChange={setModelConnection} openCheck={openCheck}
