@@ -85,7 +85,8 @@ internal static class ExportPipeline
             EnsureParameter(doc, errors);
             SeedIds(doc, idGen, errors);
         }
-        var exported = ExportTables(doc, withMesh, errors);
+        var exportStats = new Dictionary<string, Tables.ExportStats>();
+        var exported = ExportTables(doc, withMesh, errors, settings.DatasetContext ? exportStats : null);
         RunStep("Stair placements", errors, () => StairPlacementExporter.Expand(doc, exported));
         // Capture native identities before IDs are replaced. Do not expand engineering evidence scope.
         if (settings.DatasetContext)
@@ -131,7 +132,7 @@ internal static class ExportPipeline
                 enabled.Contains("space"), enabled.Contains("level")));
         if (settings.DatasetContext)
             RunStep("Dataset context", errors, () => DatasetContextExporter.Write(doc, outputDir,
-                engineeringRevision, SourceObjects("_dataset_uid"), enabled, errors.Count));
+                engineeringRevision, SourceObjects("_dataset_uid"), enabled, errors.Count, exportStats));
         WriteGeometry(outputDir, exported, levelIndex, errors);
         WriteMetadata(outputDir, doc, engineeringRevision, errors);
         if (settings.WriteIdsToModel && settings.Supplement == null)
@@ -171,7 +172,7 @@ internal static class ExportPipeline
     }
 
     static List<(ITableExporter Exporter, List<Dictionary<string, string?>> Rows)> ExportTables(
-        Document doc, ITableExporter[] exporters, List<string> errors)
+        Document doc, ITableExporter[] exporters, List<string> errors, Dictionary<string, Tables.ExportStats>? stats = null)
     {
         var exported = new List<(ITableExporter Exporter, List<Dictionary<string, string?>> Rows)>();
         foreach (var exporter in exporters)
@@ -179,6 +180,7 @@ internal static class ExportPipeline
             RunStep(exporter.TableName, errors, () =>
             {
                 var rows = exporter.Export(doc);
+                if (stats is not null && exporter.LastStats is { } coverage) stats[exporter.TableName] = coverage;
                 if (exporter.TableName is "level" or "space" or "slab" or "structure_slab" or "roof" or "door" or "window"
                     or "stair" or "stair_run" or "stair_landing" or "railing" or "wall" or "structure_wall" or "curtain_wall"
                     or "column" or "structure_column" or "beam" or "foundation" or "mep_node")

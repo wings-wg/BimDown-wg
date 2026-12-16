@@ -1,5 +1,106 @@
 # 实现与验证状态
 
+### 2026-12-16 · Revit 增强导出 v7：热工解析参数与房间负荷/送风密度
+
+[dataset_context](../spec/dataset_context.schema.yaml) 升至 v7。Revit 插件新增六类量纲与四类沿用 `number` 的无量纲字段；清单新增 `typedInstanceSince7`/`typedTypeSince7`，仅 v7+ 要求，v1–v6 旧包继续按旧字段集校验且候选保持冻结（真实 v6 HVAC 复读仍为 27644 条、无 thermal 字段）。
+
+- **新增量纲与 whitelist。** `thermalResistance`（m2K/W）、`heatTransferCoefficient`（W/m2K）、`thermalMass`（J/m2K，对应 `SpecTypeId.HeatCapacityPerArea` 而非质量比热）、`coolingLoadDensity`/`heatingLoadDensity`（W/m2）、`airflowDensity`（m3/s/m2）。墙/幕墙/结构墙/板/结构板/屋顶/天花类型的解析热阻、传热系数、按面积热容与吸收比；门/窗类型的解析热阻、传热系数、太阳得热系数与可见光透射比；房间计算冷/热负荷密度、计算送风密度与吊顶静压箱照明系数（`Factor` 并入无量纲 `number`）。共享参数同样按实际 spec 分类；文本、URL 等策略不变。[DatasetContextExporter.cs](../revit-addin/DatasetContextExporter.cs) · [revit-profile.json](../cli/src/bim-dataset/revit-profile.json)
+- **单位与缺失。** Revit 解析热阻/传热系数/按面积热容/吸收比/无量纲系数的内部数值已是规范量纲值；负荷密度保持 raw；`airflowDensity` 由 Revit 升每秒每平方米除以 1000 得 m³/(s·m²)，等价于内部 `raw × 0.3048`。未设置保留 `unset`/null，不补零；不再使用的 `SpecTypeId.ThermalMass` 误判已在集成测试中纠正为 `HeatCapacityPerArea`。这些是 Revit 解析/计算观测，不证明围护合规、负荷计算完成或设备选型。
+- **CLI 与轨迹。** v7 仍复用 `attribute` 与 `read_quantity@1`，证据带新 `quantity`/`unit`/规范 `value`。确定性校验热工及负荷密度 `value == raw`（因子 1），`airflowDensity` 校验 `raw × 0.3048`；`airflowDensity` 非零值可生成内部单位误当规范值的 `unit-confusion` 偏好负例，其余因子 1 字段沿用加一扰动，零值/空值仅保留 PAL 对或不生成候选。v7 新字段或种类出现在 v6 及更早包中会被拒绝。
+
+真机实测（Revit 2026，Snowdon Architectural 示例，表：level/space/wall/window/door/roof/ceiling/slab，1668 个原生对象）：原始清单 v7；CLI 生成 28742 条候选，参数状态 `present 22003, unset 4455`，含链接题各 6。新增候选计数：`thermalResistance` 1317、`heatTransferCoefficient` 1317、`thermalMass` 1299；无量纲 `number` 新字段合计 1438（墙/板等吸收比 1348、静压箱照明系数 54、窗太阳得热系数 18、可见光透射比 18），另有旧有的房间人数等 `number`。真实非零样例：墙解析热阻 7.3435254249 m²K/W、传热系数 0.1361743770 W/(m²·K)、按面积热容 482573.555425 J/(m²·K)、吸收比 0.7、静压箱照明系数 0.2；窗太阳得热系数 0.76、可见光透射比 0.81。示例中三项计算房间负荷/送风密度均为 54 条 `unset`（正确保留为空，不出候选）；热阻与传热系数各 present 1317/unset 279，按面积热容 present 1299/unset 49，窗两系数各 present 18/unset 230。真实 v7 审核目录打包 28742 条通过脱敏审计（`dev-unapproved`），`unit-confusion` 偏好计数 19477。
+
+验证执行：Revit 插件与测试构建通过（0 警告、0 错误）；新增显式集成测试 `DatasetContext_V7_ReadsThermalAndLoadDensities` 通过，`DatasetContext_ReadsTypedBuiltInsAndSharedValues`（新增共享热工/负荷/因子类型）与 `DatasetContext_ExpandsDerivedRowsAndReportsCoverage` 在 v7 下通过。CLI ESM/DTS 构建通过；新增 [revit-context-v7.test.ts](../cli/src/bim-dataset/revit-context-v7.test.ts) 10 项覆盖规范值、无量纲、亲和字段门禁、错误因子/单位/种类/缺失及偏好对；全 CLI 443 项中 441 项通过，2 项失败仍为未改动的 `initProject` 单位换算测试。授权实模人工复核、其他未白名单量纲及权重训练仍待开展。
+
+### 2026-12-16 · 跨版本变更对消费 v3–v6 带类型数值、布尔与白名单文本
+
+[change-pairs.ts](../cli/src/bim-dataset/change-pairs.ts) 的 `diff-revisions` 原仅比较 Revit 长度 `metres`，现同步消费导出增强产生的字段，且不改变原始契约版本（Revit 仍为 v6）：
+
+- **数值。** 长度继续比较规范 `metres`；v3–v6 带类型数值比较规范 `value`，含面积、体积、角度、数、整数以及 v5 的流量、速度、压力、比摩阻、粗糙度、功率、功率密度。键为 `owner:BuiltInParameter`，共享参数为 `shared:` 加原键 SHA-256 前 8 位，不输出 GUID。数值差超过 1e-9 才记为变化；显式 0 是有效值，与缺失/删除区分。
+- **布尔。** 布尔 `true/false` 单独比较并可成为 `change-field` 答案，避免把 `false` 当作缺省；字段删除仍留在 `modified` 事件的 `changedFields`，但不生成“新值是什么”题。
+- **文本。** 仅角色为 `attribute` 的内置白名单字段经与候选相同的 `normalizeTextCandidate` 后参与比较；共享文本、角色 `raw`（如房间部门）、空值及含路径/邮箱等被过滤值不进入差异输出。因此仅空白差异规范化后相同不会报告；原始文本仍只留私有源包。
+- **不泄露。** 输出不含原始 UniqueId、参数显示名、共享 GUID 原文或原始文本；布尔/字符串/数值答案类型扩展仅影响 `change-field` 审核候选，未引入自由代码执行或新的 PAL 工具。
+
+在真实 v6 HVAC 导出副本上人工将一条风管 `RBS_DUCT_FLOW_PARAM` 的规范值由约 0.0471947432 m³/s 改为 0.0943894864 m³/s，并另存为合成修订目录；`bim-dataset diff-revisions` 输出 1 个 `modified` 事件、3 条候选（变更类型、新值、按类型计数），新值题正确给出规范流量，输出扫描无项目名、UUID、路径或原文。该人工副本仅用于命令联调，不代表实际设计变更或 Revit 重导出。
+
+验证执行：CLI ESM/DTS 构建通过；新增 [change-pairs-typed.test.ts](../cli/src/bim-dataset/change-pairs-typed.test.ts) 两项测试覆盖长度+面积+无量纲/整数变化、显式 0 到缺失、true→false、类型删除、共享数值哈希键、白名单文本规范化与原始/不安全文本抑制；既有 IFC 变更对测试通过。全 CLI 433 项中 431 项通过，2 项失败仍为未改动的 `initProject` 单位换算测试。本轮未改动 Revit 插件源码；上一阶段 v6 构建与显式集成测试记录保持有效。
+
+### 2026-12-16 · Revit 增强导出 v6：宿主链接实例进入局部关系图与可验证链接题
+
+将 [dataset_context](../spec/dataset_context.schema.yaml) 升为 v6。原始链接描述自 v3 已采集，v6 固定其评审投影契约；Revit 插件版本常量升为 6，v1–v5 旧包继续读取并保持各自冻结候选不变。链接描述仍只覆盖宿主 `RevitLinkInstance`，不读取或导出链接文档内部构件。
+
+- **图节点与关系。** CLI [project.ts](../cli/src/bim-dataset/project.ts) 仅为 v6 起的宿主链接实例分配对象数据之后的局部 `E#` 代号，类别为“链接模型”，以 `typeUniqueId` 的局部代号形成原生 `instanceOf` 边，并参与类别计数。标题、原始 UniqueId、类型名、文件路径及旋转基向量均不进入评审候选。评审清单增加去标识 `linkNodes`（对象、类型代号、受控状态、是否加载、是否有变换、是否非恒等、平移长度）；原 `linkedInstances` 汇总保留。链接节点不含 `belongsToLevel`/`hostedBy`，不参与两跳、分层筛选或几何题，也不假设宿主与链接内部对象的关系。
+- **受控链接题。** `link-status` 仅接受 Revit `LinkedFileStatus` 枚举名（Invalid、Loaded、Unloaded、Imported、NotFound、CanBeUpgraded、InClosedWorkset、LocallyUnloaded），提取失败等非枚举值保留节点但不伪造题。`link-offset` 对存在总变换的实例读取米制平移向量，答案为其三维欧氏长度并保留六位小数，零平移显式输出 0；该数值不是到任何构件的距离、净距、碰撞或拟合结论。重复链接标识、与对象标识冲突、自指类型目标或畸形变换均拒绝生成。
+- **工具、轨迹与奖励。** `bim-project-tools@1` 增至 17 个纯函数工具，新增 `read_link_status@1`（读取 `/status` 枚举）与 `vector_length_m@1`（校验三元有限向量并计算长度，六位小数）。`link-offset` 计入数值准确率；`link-status` 按字符串精确匹配。文本偏好对为错误链接状态（`wrong-link-status`）及向量长度多计一米（`wrong-vector-length`）；PAL 对分别使用错误证据指针、降级未注册工具版本，均经奖励复核。
+
+真机实测（Revit 2026，v6 插件重新导出随附 Snowdon 示例子集）：
+
+| v6 子集 | 原生对象 | 评审候选 | 宿主链接 | 链接题 | 关键事实 |
+|---|---:|---:|---:|---|---|
+| HVAC（level/duct/mep_node/terminal） | 2570 | 27644 | 6，均已加载 | `link-status` 6，`link-offset` 6 | 1 个非恒等变换，平移长度规范值为 1.24448 m；其余 5 个为零平移 |
+| Plumbing（level/pipe） | 3062 | 36758 | 5，均已加载 | `link-status` 5，`link-offset` 5 | 均为恒等变换，平移长度显式 0 |
+
+HVAC 的 v6 原始清单含 6 个链接；评审 `graph.jsonl` 中这些链接作为独立节点，类型目标为局部代号；字节扫描未发现 `Snowdon`、`Towers`、原始链接 UUID、标题或路径。真实 v6 HVAC 审核目录打包 27644 条通过脱敏审计，输出为 `dev-unapproved`；6 条 `link-status` 与 6 条 `link-offset` 均进入 RLVR/PAL 参考计划，并各自带受控文本偏好对。对旧真实 v5 Architectural 目录复跑，当前 CLI 仍输出原 23246 条候选且不新增链接节点，验证版本门禁保持历史快照。
+
+验证执行：Revit 插件与测试构建通过；显式集成测试 `DatasetContext_ReadsEngineeringQuantities`（v6 HVAC/Plumbing 实际导出）、`DatasetContext_ReadsTypedBuiltInsAndSharedValues`、`DatasetContext_ExpandsDerivedRowsAndReportsCoverage`、`DatasetContext_ExportsHostWindows` 通过。CLI ESM/DTS 构建通过；`bim-dataset` 12 个测试文件 75 项通过，新增 [revit-context-v6.test.ts](../cli/src/bim-dataset/revit-context-v6.test.ts) 覆盖链接节点/类型边/状态/长度、旧 v5 不投影、重复与冲突拒绝、`read_link_status@1`/`vector_length_m@1` 计划及两类偏好对。全 CLI 431 项中 429 项通过，2 项失败仍为未改动的 `initProject` 单位换算测试。授权实模标注、链接文档内部取数与权重训练仍未开展。
+
+### 2026-12-16 · Revit 增强导出 v5：多专业工程物理量及共享数值类型扩展
+
+将 [dataset_context](../spec/dataset_context.schema.yaml) 升为 v5；v1–v4 继续读取，仍为 `trainingPermission: pending` 的私有原始观测。
+
+- **新增七类可换算物理量。** [DatasetContextExporter.cs](../revit-addin/DatasetContextExporter.cs) 按参数实际 `SpecTypeId` 白名单校验，并用 `UnitUtils.ConvertFromInternalUnits` 产生规范值，同时保留 `raw`：`flow` m³/s（HVAC AirFlow、管道 Flow，内部立方英尺/秒）、`velocity` m/s（HVAC/管道流速，内部英尺/秒）、`pressure` Pa（HVAC 压力）、`friction` Pa/m（HVAC 比摩阻）、`roughness` m（HVAC/管道粗糙度）、`power` W（HeatGain 与电气功率）、`powerDensity` W/m²（电气/HVAC 功率密度）。压力、比摩阻、功率等内部标度由 Revit API 实测并与 CLI 因子互校；不再把不同量纲都塞入无量纲数或面积体积。
+- **Revit 字段白名单。** [revit-profile.json](../cli/src/bim-dataset/revit-profile.json) 扩展风管流量/附加流量、风速、动压、压降、比摩阻、类型粗糙度；管道流量、流速、粗糙度；机电节点压降；末端实例流量和类型最大/最小流量；房间照明/电力设计与实际负荷、对应功率密度、人员总/显热/潜热得热。共享参数按同一组实际数据类型与 spec 分类。零值以 `present` 的 0 保留，未设置/缺失不补零；功率密度等未经换算的值不伪造精度。
+- **CLI 契约、校验与轨迹。** `buildProjectCandidates` 接收 v5，按确定性因子验证 `raw/value`（流量 ×0.028316846592，速度/粗糙度 ×0.3048，压力 ÷0.3048，比摩阻与功率 ÷0.09290304，功率密度 ×1）。新物理量仍以 `attribute` 候选、规范 `unit` 与 `quantity` 输出，经 `read_quantity@1` 复算；非零值生成单位混淆文本偏好对，零值只留 PAL 对。v3/v4 不要求 v5 字段且拒绝携带 v5 新种类的旧版本包；真实 v4 导出已复读回归。现有文本、派生、链接、覆盖契约保持不变。
+
+真机实测（Revit 2026，随附 Snowdon 示例子集，仅协议联调）：
+
+| 子集 | 原生对象 | 评审候选 | 参数状态 | v5 新物理量候选（按数量） |
+|---|---:|---:|---|---|
+| Architectural（level/wall/door/window/space/slab/ceiling） | 1648 | 23246 | present 16580, unset 3198 | power 378, powerDensity 216；文本候选仍 1236 |
+| HVAC（level/duct/equipment/terminal/mep_node） | 2607 | 27850 | present 18827, unset 4641, absent 5184 | flow 2615, pressure 3041, friction 1053, velocity 1053, roughness 1053 |
+| Plumbing（level/pipe） | 3062 | 36742 | present 24419, unset 3062 | flow 3051, velocity 3051, roughness 3051 |
+
+Architectural 较 v4 新增 594 条功率/功率密度候选，装修文本等候选未回退；房间功率密度非零样例含设计照明 10.7639104167 W/m²，人员得热样例总/显/潜热约 131.882/73.268/58.614 W。HVAC 非零审核样例包括风量约 0.0471947 m³/s、风速 1.4553 m/s、压降约 0.0175106 Pa、比摩阻约 0.172348 Pa/m、粗糙度 9.144×10⁻⁵ m；Plumbing 管道含流量约 9.4635×10⁻⁴ m³/s、流速约 6.7247 m/s、粗糙度约 2.54×10⁻⁶ m。Revit API 集成测试对 HVAC 与 Plumbing 每个 present 项按独立因子复算 `raw/value`，并要求每个白名单物理量至少出现一个非零观测。所有值只是模型原始/设计/计算参数，不证明实测性能、系统平衡或规范达标。
+
+端到端验证：真实 v5 Architectural 与 HVAC 评审目录分别经 `bim-dataset package --allow-pending` 打包 23246 与 27850 条，脱敏审计通过，输出 `dev-unapproved`；文本及工程项目标识扫描干净。CLI ESM/DTS 构建通过；`bim-dataset` 11 个测试文件 68 项通过，新增 [revit-context-v5.test.ts](../cli/src/bim-dataset/revit-context-v5.test.ts) 覆盖七类换算、显式零、错误因子/单位/种类、缺字段、旧版夹带新种类拒绝、`read_quantity@1` 参考计划与单位混淆偏好；全 CLI 424 项中 422 项通过，2 项失败仍为未改动的 `initProject` 单位换算测试。Revit 插件及测试构建通过；显式集成测试 `DatasetContext_V5_ReadsEngineeringQuantities`（HVAC/Plumbing 实际数值）、`DatasetContext_ReadsTypedBuiltInsAndSharedValues`（含新增共享物理量类型）、`DatasetContext_ExpandsDerivedRowsAndReportsCoverage`、`DatasetContext_ExportsDisciplines` 与 `DatasetContext_ExportsHostWindows` 均通过。授权实模标注、链接内容导出与权重训练仍未开展。
+
+### 2026-12-16 · Revit 增强导出 v4：白名单文本属性与共享文本原始观测
+
+在 v3 基础上把 [dataset_context](../spec/dataset_context.schema.yaml) 升为 v4；v1/v2/v3 仍可读取。仍为私有源包、`trainingPermission: pending`，以下示例仅作协议联调。
+
+- **原生文本白名单与角色。** [共用清单](../cli/src/bim-dataset/revit-profile.json) 新增 `textInstance`/`textType`。`attribute` 角色包括门/窗类型操作与构造类型（试点样本多为未设）、门实例面层与框材、门类型耐火等级原文、墙类型的 `Fire Rating` 原文，以及房间用途与四项装修做法；房间部门标记为 `raw`，仅留在私有源包。房间名称、编号、注释、标记等标识性字段及未列入清单的文本不读取。文本记录带 `kind: "text"`、`unit: "text"`、`raw: null`、原始 `value`；未设置为 null，显式空字符串与缺失分开保留。文本是模型原始录入，不构成工程复核结论。
+- **共享文本按 GUID 采集。** 共享参数分类新增纯文本与多行文本；URL 类不采集。所有共享文本只作原始观测，永不进入评审候选；GUID 在评审清单仍映射为 `S#`。
+- **CLI 文本候选与安全过滤。** v4 仅将白名单 `attribute` 内置文本转为 `text-attribute`：跳过空值/纯空白、控制字符、超过 64 个码点、含 `/`、`\`、`@`、URL 协议、UUID、连续 7 位以上数字及常见模型/文档扩展名样式；保留值仅去除首尾空白并合并水平空格。原文与角色 `raw`、被过滤值及共享文本只留源包。词法过滤是保守卫生措施，不构成匿名化证明，也不能验证耐火等级、装修做法或用途的正确性；模型文档中的文本始终只作数据。
+- **可验证轨迹与奖励。** 新候选类别 `text-attribute`，答案按精确文本匹配，不计入数值准确率，也不将值为 `unknown` 等的合法文本误算作弃答。`bim-project-tools@1` 增至 15 个纯函数工具，新增 `read_text@1` 读取规范化 `/value`；文本参考答案计划、PAL 轨迹与打包均按字符串执行。文本无安全单词替换负例时只生成 PAL 错证据指针偏好对，文本 QRA 正例仍进入 SFT/RLVR。
+
+实跑（Revit 2026，Snowdon Architectural 子集：level/wall/door/window/space/slab/ceiling，1648 行原生对象，0 对象失败）：v4 参数状态 `present: 15986, unset: 3198`。原始文本观测中，内置 `DOOR_FIRE_RATING` 类型值 present 812、unset 399；`ROOM_DEPARTMENT` present 41（仅 raw）；房间四项装修做法各 present 52、unset 2；`ROOM_OCCUPANCY` present 53、unset 1；门实例 `CASEWORK_FINISH` 与 `DOOR_FRAME_MATERIAL` 各 present 124、unset 18；门/窗类型 `DOOR_OPERATION_TYPE` 与 `GENERIC_CONSTRUCTION_TYPE` present 0、unset 248。共享文本为每对象一个未设参数（1648 条 unset，无 present 值）。CLI 生成审核候选 22652 条，其中 `text-attribute` 1236 条：耐火等级原文 796（其余含显式空值或被过滤）、门面层/框材各 124、房间用途 39、四项装修做法 41/46/27/39（按 base/ceiling/floor/wall）。输出的规范化答案只含模型录入文本，未出现共享 GUID、原始显示名、对象 UUID、项目名或路径。HVAC 子集 2607 行生成 19035 条候选，无文本候选（该子集类别无白名单文本值）；Structural 子集 1149 行生成 8651 条候选、无文本候选。实际 `bim-dataset package --allow-pending` 对 Architectural v4 审核目录打包 22652 条通过脱敏审计，1236 条文本题均带 PAL 轨迹和错指针偏好对，输出为 `dev-unapproved`。
+
+验证执行：Revit 插件及测试项目构建通过（0 警告、0 错误）；显式集成测试 `DatasetContext_V4_ReadsTypedBuiltInsAndSharedValues`（数值及共享文本原始值，含显式内部空格）、`DatasetContext_V4_ExpandsDerivedRowsAndReportsCoverage`（派生行与真实内置文本观测）通过；原有 `DatasetContext_ExportsDisciplines` 与 `DatasetContext_ExportsHostWindows` 在本轮 v4 重新运行通过。CLI ESM 与类型声明构建通过；`bim-dataset` 10 个测试文件 57 项通过，新增 v4 测试覆盖白名单角色、规范化、空值/疑似标识文本过滤、共享文本不进候选、错误单位/非空 raw 文本/缺失带值/超范围字段/类型绑定拒绝，以及 `read_text@1`、`text-attribute` SFT/PAL 轨迹与偏好。全 CLI 413 项中 411 项通过，2 项失败均为未改动的 `initProject` 单位换算相关测试。本轮未重新运行 Revit 非显式全量套件；v3 阶段实测为 93/94 通过，唯一失败为 `SlabTests.RoundTrip_Slab_ExportThenCsv`。仍未开展授权实模人工标注、链接内容导出或权重训练。
+
+### 2026-12-16 · Revit 增强导出 v3：带类型数值、派生对象、覆盖统计与链接描述
+
+在 Revit 2026 宿主插件中把 [dataset_context](../spec/dataset_context.schema.yaml) 从 v2 升为 v3，配置仍由 [共用清单](../cli/src/bim-dataset/revit-profile.json) 提供，CLI 继续读取 v1/v2。源包保持 `trainingPermission: pending`；本节数据仅为示例模型上的协议联调，不是授权训练样本或工程判定。
+
+- **更多类别与派生来源。** 清单由 27 张原生表扩展到 32 张，新增 `stair`、`stair_run`、`stair_landing`、`opening`、`connector`。原生行显式标记 `origin: "element"`，关系补充楼梯部件的所属楼梯和洞口的宿主。多层重复楼梯按放置楼层展开的行、楼板内环派生的洞口以及连接件端口写为 `origin: "derived"`，保留 `derivation` 与 `derivedFrom` 原生来源，不复制参数；派生楼梯本体、梯段和平台的复合键在 `_PlacementMap.csv`，派生洞口和连接件键在 `_IdMap.csv`。派生行是来源可追的附加节点，不冒充新的 Revit 实例。
+- **带类型参数。** 内置白名单除原有长度外新增面积、体积、角度、无量纲数、整数和布尔（如房间毛面积/体积、主机实体面积/体积、梁截面转角、楼梯实际踢面数、墙体房间边界标记）。共享参数按实际存储类型与数据类型识别，采集长度、面积、体积、角度、数及整数/布尔并保留 GUID 对应；文本与其他类型不采集。每条带 `kind`、`unit`、`status`、内部 `raw` 与规范 `value`（m²、m³、rad、1、count、bool）；缺失状态保留空值。原生参数定义仍是模型观测，不将房间毛面积、名义尺寸或主机体积当作已复核的工程口径。
+- **覆盖与链接。** `coverage` 记录每张已尝试表的检查候选数、导出器输出行、过滤数和提取失败数，以及原生/派生/失败行汇总。导出器此前静默跳过的提取失败现在显式计数。`linkedInstances` 记录宿主文档中链接实例的类型、加载状态及总变换（平移为米），不导出链接文档内容。CLI 评审清单只保留覆盖计数与链接数量汇总，不输出原始链接名称或标识。
+- **CLI 契约与轨迹。** `buildProjectCandidates` 校验 v3 的来源、类型、换算、共享参数种类一致性、派生来源及覆盖恒等式；数值参数生成带 `quantity`、`unit`、规范 `value` 的 `attribute` 候选，布尔不生成候选。PAL 纯函数工具集新增 `read_quantity@1`（v3 时为 14 个工具，v4 再增 `read_text@1`）只读规范值，不做二次换算；长度仍走原工具。受控偏好对为非零面积/体积/角度/数生成单位混淆负例，零值等无不同负例时只保留 PAL 对。评审清单版本仍为 4，`contextVersion` 为 3。
+
+本机 Revit 2026（.NET 8）Snowdon 示例实测，六份独立宿主文档均导出 v3、对象提取失败 0：
+
+| 示例宿主 | 原生行 | 派生行 | 对象行合计 | 有值参数 | 未设/缺失参数 | 评审候选 | 链接实例 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Architectural | 2570 | 60 | 2630 | 17044 | 1839 | 26690 | 6 |
+| Structural | 1225 | 28 | 1253 | 5024 | 2245 | 9538 | 6 |
+| HVAC | 2622 | 657 | 3279 | 10012 | 6138 | 19729 | 6（1 个非恒等变换） |
+| Plumbing | 6216 | 283 | 6499 | 22508 | 8996 | 45087 | 5 |
+| Electrical | 1676 | 0 | 1676 | 4895 | 3629 | 9815 | 5 |
+| Facades | 195 | 0 | 195 | 1306 | 180 | 2361 | 0 |
+
+表中参数列为 `present` 与其他状态的合计；Architectural 的 `present/unset/absent` 为 17044/660/1179。六份示例的链接实例均已加载；Architectural、Structural、Plumbing 和 Electrical 的链接为恒等变换，HVAC 有 1 个非恒等变换，Facades 无链接实例。Architectural 派生 48 个楼板内环洞口、12 个楼梯放置副本；HVAC 派生 657 个、Plumbing 派生 283 个连接件端口。覆盖统计暴露了标准 CSV 中看不到的提取失败：Architectural 连接件检查 286 个端口全部提取失败、Electrical 线管检查 530 段全部失败、连接件检查 2205 个端口全部失败；Architectural 显式洞口检查 18 个、原生输出 9 行、8 个因无宿主过滤、1 个提取失败。上述失败仅为 Revit API 提取状态，不推断模型缺失真实构件。
+
+验证执行：Revit 插件及测试项目构建通过（0 警告、0 错误）；新增显式集成测试 `DatasetContext_V3_ReadsTypedBuiltInsAndSharedNumbers`（面积/体积/角度/数共享参数实测）与 `DatasetContext_V3_ExpandsDerivedRowsAndReportsCoverage`（楼梯/洞口派生、覆盖与链接）通过，原有 `DatasetContext_ExportsHostWindows` 与 `DatasetContext_ExportsDisciplines` 通过。Revit 非显式全量 94 项中 93 项通过；`SlabTests.RoundTrip_Slab_ExportThenCsv` 单独复跑仍因顶层板被 `SlabFunction` 分类为 `roof` 而失败，本次未改动该分类逻辑或该测试，列为既有无关失败。CLI ESM 与类型声明构建通过；`bim-dataset` 9 个测试文件 49 项通过，其中新增 v3 测试覆盖换算错误、缺/多参数、非法派生、类型绑定、共享种类冲突、覆盖不一致、未绑定放置键的拒绝，以及 `read_quantity@1`、派生 `read_edge@1` 参考计划与偏好对。全 CLI 405 项测试中 403 项通过，2 项失败在未改动的 `initProject` 单位换算测试（`src/commands/init.test.ts`）。六份真实 v3 导出均由 CLI 成功生成去标识评审目录，UUID、原始名称和共享 GUID 未进入评审 JSON；`bim-dataset package --allow-pending` 对真实 Facades（2361 条）和 HVAC（19729 条，含派生关系与无量纲数值题）评审目录完成打包并通过脱敏审计，输出标记为 `dev-unapproved`。尚未开展授权实模人工标注、文本共享参数采集、链接内容导出或权重训练。
+
 ### 2026-12-16 · 完成面轮廓与跨层投影
 
 复用四份 Snowdon v2 导出 ZIP，未更改或重跑 Revit。CLI 输出清单 v4 生成 39236 条审核候选。仅建筑包包含房间，54 个房间中 53 个取得完成面轮廓和同基准项目标高，1 个缺少轮廓引用。包围盒筛选后记录 186 对正面积交集和 64 对零面积交集。新增 53 道轮廓面积、215 道交集面积（含 29 道零值）、186 道所属标高比较题。
@@ -902,7 +1003,7 @@ CLI ESM 与类型声明构建通过，81 个 Vitest 文件的 358 项测试通�
 
 2026-12-16，完成阶段 3 核心 CLI 基础设施：将项目候选打包升级为三视图 SFT + 偏好对 + RLVR 冻结包（manifest v2），并接入基于 C3 门禁与可验证奖励的独立留出评测命令 `bim-dataset evaluate-project`。
 
-- **C3 注册工具与受控执行**（`cli/src/bim-dataset/pal-tools.ts`）：注册 `bim-project-tools@1`（13 个覆盖全部 14 类候选的纯函数工具），以 RFC 6901 JSON Pointer（拒绝原型链键）绑定局部证据，按 `C3-03`（未注册工具/版本）、`C3-04`（端口与类型/参数校验）、`C3-06`（计划结构）与 `C3-07`（执行后异常）门禁校验并生成 `executionDigest`。不执行任何模型生成的自由代码。
+- **C3 注册工具与受控执行**（`cli/src/bim-dataset/pal-tools.ts`）：注册 `bim-project-tools@1`（当前 17 个纯函数工具；阶段 3 交付时为 13 个，后新增 `read_quantity@1`、`read_text@1`、`read_link_status@1` 与 `vector_length_m@1`），以 RFC 6901 JSON Pointer（拒绝原型链键）绑定局部证据，按 `C3-03`（未注册工具/版本）、`C3-04`（端口与类型/参数校验）、`C3-06`（计划结构）与 `C3-07`（执行后异常）门禁校验并生成 `executionDigest`。不执行任何模型生成的自由代码。
 - **可验证奖励与受控偏好对**（`cli/src/bim-dataset/project-reward.ts`、`cli/src/bim-dataset/preference.ts`）：实现 `bim-project-reward@1`（正确 `1`、缺证误绑定 `-1`、格式失败 `-0.5`、其余 `0`；`pal-qra` 仅采纳通过门禁的工具执行结果）。基于单点受控扰动（单位混淆、漏扣孔洞、低层面积冒充交集、单条件过滤、一跳截断、缺证推断室外、错误证据指针、未注册工具版本等）生成经奖励复核的 `text-qra` 与 `pal-qra` 偏好对。
 - **打包升级与独立留出评测**（`cli/src/bim-dataset/package.ts`、`cli/src/bim-dataset/project-evaluate.ts`、`cli/src/bim-dataset/command.ts`）：`bim-dataset package` 同步输出 `text-qa` / `text-qra` / `pal-qra`、`preference` 与 `rlvr` JSONL 及每文件 SHA-256 摘要；`bim-dataset evaluate-project` 拒绝加载 `train` 集、加载前复核文件摘要与参考计划执行，输出按视图/题型/来源分层的定位、数值、缺证误绑定、可计算弃答、格式失败、平均奖励及 C3 门禁拒批统计。
 - **验证**：新增 `cli/src/bim-dataset/phase3.test.ts`，覆盖全部 14 类参考计划复算、四类 C3 门禁拒批、奖励与偏好对校验、冻结包防篡改与 `train` 集拒绝、模拟模型端到端评测。CLI ESM/DTS 构建通过，8 个测试文件 44 项测试全部通过。真实授权项目的独立人工标注/裁决、本机 Ollama 大规模实跑及权重微调/RLVR 训练仍待开展。 [使用说明](../cli/src/bim-dataset/README.md#计算轨迹项目级切分与冻结打包manifest-v2)

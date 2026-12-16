@@ -31,10 +31,12 @@ public class OpeningTableExporter : ITableExporter
     public string TableName => "opening";
     public IReadOnlyList<string> Columns => AllColumns;
     public IReadOnlyList<string> CsvColumns => CsvOnly;
+    public ExportStats? LastStats { get; private set; }
 
     public List<Dictionary<string, string?>> Export(Document doc)
     {
         var rows = new List<Dictionary<string, string?>>();
+        int examined = 0, emitted = 0, filtered = 0, failed = 0;
         var elementExtractor = new ElementExtractor();
 
         // Source 1: Explicit Opening elements
@@ -49,16 +51,18 @@ public class OpeningTableExporter : ITableExporter
 
             foreach (var element in collector.OrderBy(e => e.Id.Value))
             {
+                examined++;
                 try
                 {
                     var row = elementExtractor.Extract(element);
                     ExtractOpeningFields(element, row);
                     // host_id is required (opening schema). Shaft/standalone openings
                     // with no host can't be represented as an opening — skip them.
-                    if (string.IsNullOrEmpty(row.GetValueOrDefault("host_id"))) continue;
+                    if (string.IsNullOrEmpty(row.GetValueOrDefault("host_id"))) { filtered++; continue; }
                     rows.Add(row);
+                    emitted++;
                 }
-                catch { }
+                catch { failed++; }
             }
         }
 
@@ -77,6 +81,8 @@ public class OpeningTableExporter : ITableExporter
                     var row = elementExtractor.Extract(element);
                     // Synthetic ID to avoid collision with the host Floor's UniqueId
                     row["id"] = $"{element.UniqueId}:opening:{i}";
+                    row["_derived_kind"] = "slab-opening";
+                    row["_derived_from"] = element.UniqueId;
                     row["host_id"] = element.UniqueId;
                     row["points"] = GeometryUtils.SerializePolygon(innerLoops[i]);
                     rows.Add(row);
@@ -85,6 +91,8 @@ public class OpeningTableExporter : ITableExporter
             catch { }
         }
 
+        // Native opening elements only; slab inner-loop rows are derived rows counted in dataset coverage.
+        LastStats = new ExportStats(examined, emitted, filtered, failed);
         return rows;
     }
 

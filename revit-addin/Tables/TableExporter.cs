@@ -12,6 +12,7 @@ public class TableExporter(
     public string TableName => tableName;
     public IReadOnlyList<string> Columns => extractor.FieldNames;
     public IReadOnlyList<string> CsvColumns => extractor.CsvColumns;
+    public ExportStats? LastStats { get; private set; }
 
     /// <summary>
     /// Optional mesh fallback set. When set, exporters can flag elements that
@@ -22,6 +23,7 @@ public class TableExporter(
     public List<Dictionary<string, string?>> Export(Document doc)
     {
         var rows = new List<Dictionary<string, string?>>();
+        int examined = 0, filtered = 0, failed = 0;
 
         foreach (var category in categories)
         {
@@ -31,9 +33,10 @@ public class TableExporter(
 
             foreach (var element in collector.OrderBy(e => e.Id.Value))
             {
+                examined++;
                 try
                 {
-                    if (filter is not null && !filter(element)) continue;
+                    if (filter is not null && !filter(element)) { filtered++; continue; }
                     var row = extractor.Extract(element);
                     DetectMeshFallback(element, row);
                     rows.Add(row);
@@ -41,10 +44,12 @@ public class TableExporter(
                 catch
                 {
                     // Skip elements that fail extraction
+                    failed++;
                 }
             }
         }
 
+        LastStats = new ExportStats(examined, rows.Count, filtered, failed);
         return rows;
     }
 

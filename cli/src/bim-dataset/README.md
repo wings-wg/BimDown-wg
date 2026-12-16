@@ -58,21 +58,27 @@ node cli/dist/cli.js bim-dataset rsi compare \
 
 ## 从增强导出生成多专业审核候选
 
-按 [Revit 增强导出](../../../revit-addin/README.md#数据集增强导出-v2) 准备目录或根级 ZIP。使用尚不存在的输出目录，给同源项目及其不同版本分配同一个不含身份信息的随机组码。
+按 [Revit 增强导出](../../../revit-addin/README.md#数据集增强导出-v7) 准备目录或根级 ZIP。使用尚不存在的输出目录，给同源项目及其不同版本分配同一个不含身份信息的随机组码。
 
 ```sh
 node cli/dist/cli.js bim-dataset project .data/export.zip .data/review-v1 --group P000128
 ```
 
-公共函数为 `buildProjectCandidates(path, projectGroup)`。读取 [v2 契约](../../../spec/dataset_context.schema.yaml)，兼容 v1 门窗包。检查工程版本、JSONL 摘要、ID 映射、涉及的 CSV 文件、参数状态和单位。空导出、缺少增强包或绑定不一致时拒绝生成。源包摘要用于发现不一致，不证明来源真实性。
+公共函数为 `buildProjectCandidates(path, projectGroup)`。读取 [v7 契约](../../../spec/dataset_context.schema.yaml)，兼容 v6 宿主链接包、v5 工程物理量包、v4 文本包、v3 数值类型包、只含长度的 v2 及最早已审核的 v1 门窗包。检查工程版本、JSONL 摘要、ID 映射（派生楼梯放置另查 `_PlacementMap.csv`）、涉及的 CSV 文件、原生/派生来源、参数状态、类型与单位、链接标识及覆盖统计。旧版本不要求后续版次新增字段（v5 物理量、v7 热工/负荷密度），但出现超出其契约的种类或 v7 字段时拒绝；v6 之前的链接只保留汇总，不改变已冻结候选。空导出、缺少增强包、绑定不一致或字段被篡改时拒绝生成。源包摘要用于发现不一致，不证明来源真实性。
 
-- `manifest.json` 标记 review-only 和 pending，包含项目组摘要、版本与对象文件摘要、对象失败数、关系空值数、参数状态统计和候选数。分母限于增强导出覆盖的行。未核对源文档全部构件。
+- `manifest.json` 标记 review-only 和 pending，包含项目组摘要、版本与对象文件摘要、对象失败数、关系空值数、参数状态统计、候选数，以及 v3 起的覆盖统计和链接汇总。分母限于增强导出覆盖的行。未核对源文档全部构件。
 - `graph.jsonl` 逐行保存已观测节点 object、category 和 edges。instanceOf、hostedBy、belongsToLevel 仅来自 Revit 原生引用。目标可在导出范围外，例如类型，仍保留局部代号。edgeCount 统计非空引用，resolvedEdges 只计目标也有节点的引用。missingRelations 统计空槽位，含不适用槽位，不是缺陷数。
 - `byTable` 统计实际导出的各表行数。内置参数按 [共用清单](revit-profile.json) 校验，v2 额外接收共享长度参数并将 GUID 映射为包内 S 编号。共享参数名与 GUID 均不进入候选。清单中的空数组表示未配置该归属的内置参数。
 - `candidates.jsonl` 每行含 kind、evidence、question 和 answer。支持参数读取、英尺转毫米（保留至小数点后六位）、关系目标、宿主所属楼层两跳查询及按类别每组最多 32 条的局部计数。两跳题必须有宿主节点和宿主的楼层引用，证据中保留两个节点。失败对象不出题，缺失参数不补零。参数值不作为工程复核值。
+- **v3 带类型数值与派生对象。** 长度仍生成米制 `attribute` 与毫米 `conversion`。白名单内置参数及共享数值参数中的面积、体积、角度、无量纲数、整数与布尔保留在私有源包；非布尔数值在评审候选中生成 `attribute`，证据带 `quantity`、`unit`（`m2`/`m3`/`rad`/`1`/`count`）与规范 SI `value`，不再暴露 Revit 内部原值。证据只保留白名单参数键或共享代号 `S#`，不复制原始参数显示名。布尔仅保留在私有源包，不生成候选。原始名称、GUID、链接标题和标识不进入评审输出；对象以 `E#` 代替。派生行成为图中独立节点，只带 `derivedFrom` 边（问题“派生来源标识”），不携带参数、不重复计入原生实例。v3 校验拒绝错误换算、缺失/重复/意外参数、布尔之外的错误种类、类型参数缺少 `instanceOf`、非法派生来源及覆盖计数不一致。
+- **v4 白名单文本属性。** 内置文本按清单 `textInstance`/`textType` 的 `attribute` 或 `raw` 角色校验；共享纯文本/多行文本只做 `raw` 保留。`attribute` 角色且位于白名单的内置文本，经保守过滤与规范化后生成 `text-attribute` 候选，证据为 `quantity: "text"` 与规范化 `value`，答案只按文本精确匹配，不计入数值准确率。空串、控制字符、超过 64 个码点、路径/URL/邮箱样式、UUID、连续 7 位以上数字、常见文件扩展名样式的值不生成候选。规范化只去除首尾空白并合并水平空格；原始值、角色 `raw` 的字段（如房间部门）、被过滤值和全部共享文本只留在受控源包。该过滤不保证匿名，报告中的文本观测仍只是模型录入，不是工程结论。
+- **v5 工程物理量。** 数值白名单新增 `flow`（m3/s）、`velocity`（m/s）、`pressure`（Pa）、`friction`（Pa/m）、`roughness`（m）、`power`（W）与 `powerDensity`（W/m2），覆盖风管/管道流量与流速、风管动压/压降/比摩阻/粗糙度、管件压降、末端流量、房间电气负荷/功率密度及人员得热等。仍生成 `attribute` 候选，证据带 `quantity`、`unit` 与规范 SI `value`；整数/角度/数的原规则不变，显式零保留为零值候选。校验按内部单位因子检查 `raw/value`：流量 ×0.028316846592、速度与粗糙度 ×0.3048、压力 ÷0.3048、比摩阻与功率 ÷0.09290304、功率密度保持原值。非零值的受控文本偏好对使用“内部英制数值误当公制”的单位混淆负例；零值只留 PAL 对。设计/计算负荷、流量、压降与得热是模型原始参数，不是现场实测或平衡/合规结论。
 - 对象代号只在当前导出内有效，按首次出现分配。候选不复制原始 ID、项目名称和参数名称。局部代号及摘要不能保证完全匿名。正式训练前仍需授权、脱敏复核、去重、项目级切分和标注审核。此输出不直接接入合成试跑的 evaluate 命令。
+- **v6 宿主链接实例投影。** 仅对 v6 起，将 `linkedInstances` 中每个宿主 `RevitLinkInstance` 按原始实例标识分到后续局部 `E#`（类别“链接模型”），类型目标同样只以局部代号表示 `instanceOf` 边。输出受控 `linkedFileStatus` 枚举名的 `link-status` 候选，以及有总变换时平移向量欧氏长度（米，六位小数）的 `link-offset` 候选；零平移显式保留。链接实例进入局部计数，`link-status` 证据只含对象、类别与状态，`link-offset` 只含对象、类别与米制平移向量；文档标题、原始标识、旋转基向量与链接文件路径不进入候选。评审清单增加 `linkNodes` 规范事实并保留原 `linkedInstances` 汇总。`link-offset` 不是到某构件、净距、碰撞或拟合结论；未加载/提取失败的链接不伪造状态或变换题。不导出链接文档内部构件，也不推断宿主与链接内部对象的关系。
 
-更多类别、链接文档、空间推理和后训练见 [四阶段规划](../../../research/BIM_DATASET_ROADMAP.md)。
+- **v7 热工与房间负荷密度。** 仅 v7+ 要求清单的 `typedInstanceSince7`/`typedTypeSince7`。新增 `thermalResistance`（m2K/W）、`heatTransferCoefficient`（W/m2K）、`thermalMass`（J/m2K，按面积热容）、`coolingLoadDensity`/`heatingLoadDensity`（W/m2）与 `airflowDensity`（m3/s/m2）；白名单无量纲吸收比、太阳得热系数、可见光透射比及吊顶静压箱照明系数沿用 `number`。均生成带 `quantity`、`unit` 与规范 `value` 的 `attribute` 候选，经 `read_quantity@1` 复算：前五类规范值等于内部 `raw`，`airflowDensity` 为 `raw × 0.3048`（Revit 升每秒每平方米除以 1000 转为 m³/(s·m²)）。偏好对中 `airflowDensity` 使用内部单位数值与规范值混淆负例，其余无量纲/因子类沿用加一扰动；零值或无安全不同负例时保留 PAL 对。v6 及更早的真实导出复读不产生 v7 候选。热工/负荷值是 Revit 解析或计算观测，未设置为 null，不补零，也不证明围护合规、负荷计算完成或设备选型成立。
+
+更多类别、链接文档、空间推理和后训练见 [四阶段规划](../../../research/BIM_DATASET_ROADMAP.md)。链接实例现为 v6 起独立宿主侧图节点并输出状态与平移长度题，但链接文档内部构件、路径、跨文档关系仍未导出或推断；共享文本不生成候选，URL/引用类文本及其他数据类型不在采集范围。尚未列入白名单的 Revit 量纲/离散参数（如坡度、风管/管道保温与衬里厚度、空气流密度以外的高级能耗字段、逐面构造层等）仍仅保留标准导出或后续扩展。
 
 ### 空间关系和组合查询（输出清单 v3）
 
@@ -120,7 +126,7 @@ node cli/dist/cli.js bim-dataset package .data/frozen-v1 .data/review-a .data/re
 
 - **授权门禁**：默认拒绝 `trainingPermission: "pending"` 的未授权项目组；仅当通过 `--approved-groups` 显式授权时分配至 `train` / `val` / `test`。本地开发试跑可加 `--allow-pending`，但只输出 `dev-unapproved` 集合。
 - **项目组隔离与去重**：按 `projectGroup` 哈希确定性分配集合，同一项目组的不同版本或 Revit/IFC 双源不跨集合，且在组内按内容摘要去重。
-- **C3 注册工具与可复核轨迹**：为全部 14 类候选生成逐步 `trace` 与 `rationale`（轮廓面积题会独立复算外环与孔洞面积），并通过 `bim-project-tools@1`（13 个纯函数工具，JSON Pointer 绑定证据）执行复算验证参考计划，记录 `executionDigest`。
+- **C3 注册工具与可复核轨迹**：候选逐步生成 `trace` 与 `rationale`（轮廓面积题会独立复算外环与孔洞面积），并通过 `bim-project-tools@1`（当前 17 个纯函数工具，JSON Pointer 绑定证据）执行复算验证参考计划，记录 `executionDigest`。v3 起带单位的数值参数复用 `attribute` 候选类别和奖励，参考计划使用 `read_quantity@1` 读取 `/value`（不做单位换算）；长度仍使用 `read_length_m@1` 与 `feet_to_mm@1`/`metres_to_mm@1`。v4 的 `text-attribute` 使用 `read_text@1` 读取规范化 `/value`；v6 的 `link-status` 使用 `read_link_status@1` 读取 `/status`，`link-offset` 使用 `vector_length_m@1` 读取三维 `/translationM` 并计算长度（六位小数）。受控偏好对包括单位混淆、错误链接状态（`wrong-link-status`）、向量长度误加一米（`wrong-vector-length`）等单点扰动；零值或文本无法安全构造不同负例时只保留 PAL 的错指针或降级工具版本对。
 - **受控偏好对与可验证奖励**：`preference.jsonl` 为每题生成经 `bim-project-reward@1` 复核的 `text-qra` 与 `pal-qra` 正负对比样本（涵盖单位混淆、漏扣孔洞、单条件过滤、缺证推断室外、错误证据指针、未注册工具版本等单点扰动）；`rlvr.jsonl` 冻结参考答案、计划与执行摘要。
 - **脱敏审计**：逐条扫描宿主机路径（`/Users/`、`/home/`、`C:\`）、源文件后缀（`.rvt` / `.ifc` / `.dwg`）、原始 UUID 及 `--forbid` 指定禁用词，命中即失败关闭；清单记录每个输出文件的 SHA-256 摘要。
 
@@ -140,5 +146,5 @@ node cli/dist/cli.js bim-dataset evaluate-project .data/frozen-v1 \
 ### 阶段 4：图模对齐、跨版本变更对与受控操作沙盒
 
 - **视图对象对齐（`view-align`）**：`node cli/dist/cli.js bim-dataset view-align <project-dir> <level-id> <output-dir> [--image-size 1024]`。调用现有 `renderLevel` 渲染平面 SVG，按 `viewBox` 与 `scale(1,-1)` 映射每个可见对象到局部米制包围盒、像素包围盒及归一化包围盒，标记后绘制重叠的遮挡抽检项（`needsOcclusionReview`），输出去标识的 `view-locate` / `view-count` / `view-overlap` 候选，默认状态为 `pending-human-spot-check`。
-- **跨版本变更对（`diff-revisions`）**：`node cli/dist/cli.js bim-dataset diff-revisions <before> <after> <output-dir> --group <code> [--reasons reasons.json]`。兼容 Revit 与 IFC 双源（目录或 ZIP），按稳定源标识（`revitUniqueId` / `expressId`）对比前后两版，区分 `added`、`deleted`、`modified` 与同位置不同稳定标识的 `recreated`（复制重建），追踪宿主变更波及的子构件（`impactedChildren`）；变更原因仅引用显式传入的变更记录（否则为 `unrecorded`）。
+- **跨版本变更对（`diff-revisions`）**：`node cli/dist/cli.js bim-dataset diff-revisions <before> <after> <output-dir> --group <code> [--reasons reasons.json]`。兼容 Revit 与 IFC 双源（目录或 ZIP），按稳定源标识（`revitUniqueId` / `expressId`）对比前后两版，区分 `added`、`deleted`、`modified` 与同位置不同稳定标识的 `recreated`（复制重建），追踪宿主变更波及的子构件（`impactedChildren`）；变更原因仅引用显式传入的变更记录（否则为 `unrecorded`）。Revit 修订的字段比较现包括：长度规范 `metres`；v3–v6 白名单带类型数值的规范 `value`（面积、体积、角度、数、整数及 v5 工程物理量）；布尔值 `true/false`；以及角色为 `attribute`、通过同一规范化与安全过滤的白名单内置文本。变更字段键为 `owner:BuiltInParameter` 或 `shared:<哈希前缀>`；原始标识、显示名、共享 GUID 原文、共享文本、角色 `raw` 文本、被过滤或为空的文本均不进入对比输出。数值差容限仍为 1e-9，显式 0 与缺失分开；字段删除保留在 `modified` 事件中但不再生成“新值”题。新增 `change-field` 答案可为数值、字符串或布尔，仍是审核候选，不自动进入 PAL 打包。
 - **智能体受控操作沙盒（`sandbox-replay`）**：`node cli/dist/cli.js bim-dataset sandbox-replay <project-dir> <op.json> -o <report.json> [--allowed-tables door wall]`。在隔离临时副本中校验并回放白名单操作（`update-param` / `add-row` / `delete-row`），校验目标表范围、前置值（`expectedBefore`）、宿主依赖保护（未允许级联时拒绝删除仍有门窗引用的墙）与后置不变量，并自动执行回滚及逐文件 SHA-256 还原验证（`rollbackVerified`），绝不修改原始项目目录。

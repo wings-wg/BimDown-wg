@@ -1,42 +1,119 @@
 name: dataset_context
-version: 2
+version: 7
 profile: "../cli/src/bim-dataset/revit-profile.json (embedded in Revit and bundled into CLI)"
-compatibility: "CLI also accepts v1 door/window exports with no shared keys."
-description: Optional private Revit host snapshot for local review. Never a confirmed measurement.
+compatibility: "CLI also accepts v1 door/window exports, v2 exports with length parameters only, v3 exports with numeric typed parameters, v4 exports adding whitelisted text, v5 exports adding engineering quantities and v6 exports adding host link projection. Revit writes v7. Link facts are projected into review candidates only for v6+; v7 profile additions are required only for v7; older versions keep their frozen candidate projection."
+description: Optional private Revit host snapshot for local review. Parameters are raw model observations, never confirmed engineering measurements.
+profile_format:
+  fields:
+    label: "Local category label used only when generating de-identified review candidates."
+    instance: "Built-in length parameters read from the instance (feet raw, metres canonical)."
+    type: "Built-in length parameters read from the type (feet raw, metres canonical)."
+    typedInstance: "Optional map of built-in non-length parameter name to quantity kind, read from the instance."
+    typedType: "Optional map of built-in non-length parameter name to quantity kind, read from the type."
+    typedInstanceSince7: "v7 optional map of additional built-in numeric parameters read from the instance. Required by CLI only for v7+ so v3-v6 snapshots remain readable with the same profile."
+    typedTypeSince7: "v7 optional map of additional built-in numeric parameters read from the type, required only for v7+."
+    textInstance: "v4 optional map of built-in text parameter name on the instance to role: attribute (eligible for normalized text candidates) or raw (private snapshot only)."
+    textType: "v4 optional map of built-in text parameter name on the type to role attribute or raw."
+  quantity_kinds:
+    area: { raw: "internal square feet", unit: "m2", value: "raw * 0.09290304" }
+    volume: { raw: "internal cubic feet", unit: "m3", value: "raw * 0.028316846592" }
+    angle: { raw: "internal radians", unit: "rad", value: "raw" }
+    number: { raw: "dimensionless Revit number", unit: "1", value: "raw" }
+    integer: { raw: "Revit integer", unit: "count", value: "raw" }
+    boolean: { raw: "Revit Yes/No integer 0 or 1", unit: "bool", value: "raw == 1" }
+    text: { raw: "always null", unit: "text", value: "original Revit string, including explicit empty string; null when not present" }
+    flow: { raw: "internal cubic feet per second for HVAC or piping flow", unit: "m3/s", value: "raw * 0.028316846592" }
+    velocity: { raw: "internal feet per second", unit: "m/s", value: "raw * 0.3048" }
+    pressure: { raw: "internal HVAC pressure scale", unit: "Pa", value: "raw / 0.3048" }
+    friction: { raw: "internal HVAC friction scale", unit: "Pa/m", value: "raw / 0.09290304" }
+    roughness: { raw: "internal feet", unit: "m", value: "raw * 0.3048" }
+    power: { raw: "internal power scale for heat gain and electrical power", unit: "W", value: "raw * 0.09290304" }
+    powerDensity: { raw: "internal electrical or HVAC power density", unit: "W/m2", value: "raw" }
+    thermalResistance: { raw: "Revit analytical thermal resistance", unit: "m2K/W", value: "raw" }
+    heatTransferCoefficient: { raw: "Revit analytical heat transfer coefficient", unit: "W/m2K", value: "raw" }
+    thermalMass: { raw: "Revit heat capacity per area (SpecTypeId.HeatCapacityPerArea)", unit: "J/m2K", value: "raw" }
+    coolingLoadDensity: { raw: "Revit calculated cooling load divided by area", unit: "W/m2", value: "raw" }
+    heatingLoadDensity: { raw: "Revit calculated heating load divided by area", unit: "W/m2", value: "raw" }
+    airflowDensity: { raw: "Revit calculated supply air flow divided by area", unit: "m3/s/m2", value: "raw * 0.3048 (litres per second per square metre divided by 1000)" }
+  engineering_kinds_version: 5
+  tables: "All standard CSV tables except mesh: level, grid, architectural, structural and MEP tables, stair containers/runs/landings, openings and connectors. See the profile for the authoritative list."
 manifest:
   path: dataset_context/manifest.json
   fields:
-    version: 1
+    version: 7
     source: revit-host
     modelRevision: "Same as project_metadata.json engineering_revision"
     trainingPermission: pending
-    tables: "Selected subset of profile tables. Selection does not guarantee a nonempty export."
-    count: "All exported object rows, including failures"
+    tables: "Sorted tables actually present in objects.jsonl or examined by a profile exporter. Includes zero-row enabled tables."
+    count: "All exported object rows, including failed rows"
     failed: "Number of extraction-failed rows"
     priorWarnings: "Pipeline warnings before context extraction"
-    statuses: "Counts per observed parameter status, omit zero counts"
+    statuses: "Counts per observed parameter status, omit zero counts. Derived rows contribute no parameters."
     objectsSha256: "Lowercase SHA-256 of exact objects.jsonl bytes"
+    coverage:
+      basis: "Human-readable definition of the coverage counters."
+      nativeRows: "Observed rows backed by a Revit element."
+      derivedRows: "Observed rows backed by a synthetic key and a native derivedFrom source. Equal to the sum of byDerivation."
+      failedRows: "Extraction-failed native rows. Equal to failed."
+      invariant: "nativeRows + derivedRows + failedRows == count"
+      byDerivation: "Counts keyed by stair-placement, slab-opening and connector-port; zero counts omitted."
+      tables: "Raw Revit exporter statistics keyed by attempted profile table, including zero-row tables: examined (candidate elements or ports), emitted (raw exporter rows, native for opening), filtered (excluded by table predicates or missing host), failed (caught extraction errors)."
+      unprofiledTables: "Attempted tables outside the enhanced profile, e.g. mesh. They remain in the standard export but have no object rows."
+    linkedInstances:
+      description: "Host-document RevitLinkInstance descriptors. Present in raw exports since v3; CLI projects them into local graph nodes and candidates only for v6+. Linked document contents are not exported."
+      fields:
+        revitUniqueId: "Link instance UniqueId."
+        typeUniqueId: "RevitLinkType UniqueId when available."
+        documentTitle: "Loaded linked document title when available; sensitive, kept in the private source package only."
+        linkedFileStatus: "Revit LinkedFileStatus name, or extraction-failed."
+        isLoaded: "Whether the link resolves to a loaded document."
+        transform: "originM in metres from host internal coordinates; basisX/basisY/basisZ dimensionless Revit basis vectors. null when unavailable."
+      review_projection_v6:
+        nodes: "Each link instance gets one local E# alias and graph node with category 链接模型; typeUniqueId, when present, is aliased through instanceOf. No document names, paths, raw IDs or basis vectors enter candidates."
+        link-status: "For a controlled LinkedFileStatus enum name (Invalid, Loaded, Unloaded, Imported, NotFound, CanBeUpgraded, InClosedWorkset, LocallyUnloaded), evidence {object, category, status}; answer is the enum name. extraction-failed links get a node but no status question."
+        link-offset: "When transform is present, evidence {object, category, translationM:[x,y,z]} in metres; answer is the Euclidean vector length rounded to six decimals. Zero is explicit. This is not a distance to any element, clearance, collision or fit result."
+        relation: "Each link node with a type target emits the same 类型标识 relation question as native nodes. Questions involving counts include a link-category count only when links are present."
+        manifest_v6: "Review manifest adds linkNodes records (object, category, type, fileStatus, isLoaded, hasTransform, nonIdentityTransform, offsetM) and keeps the existing linkedInstances summary."
 objects:
   path: dataset_context/objects.jsonl
   encoding: "UTF-8 without BOM, one JSON object per line"
   fields:
     object: {scope: "CSV directory", table: "selected profile table", id: "CSV row ID"}
-    revitUniqueId: "Host document UniqueId bound through _IdMap.csv directory/id/uuid"
-    status: "observed or extraction-failed. Failed rows omit relations and parameters."
-    relations:
-      instanceOf: "GetTypeId resolved to UniqueId or null"
-      hostedBy: "FamilyInstance.Host UniqueId or null"
-      belongsToLevel: "LevelId resolved to UniqueId or null"
-    parameters:
-      cardinality: "One record per profile owner/key plus observed shared length parameters per owner."
-      owner: [instance, type]
-      key: "BuiltInParameter enum name in profile or shared:<lowercase GUID in D format>"
-      specs: [Length, DuctSize, PipeSize, CableTraySize, ConduitSize]
-      name: "Local definition name or null"
-      status: [present, absent, unset, unsupported, owner-unavailable, extraction-failed]
-      feet: "Raw finite Revit length when present, otherwise null"
-      metres: "Converted length when present, otherwise null"
+    revitUniqueId: "Native row: host element UniqueId bound through _IdMap.csv. Derived row: exporter mapping key bound through _IdMap.csv or _PlacementMap.csv; not an element UniqueId."
+    status: "observed or extraction-failed. Failed rows are native and omit parameters and relations."
+    origin: "element (native Revit element) or derived (row computed from a native element). v3 only."
+    parameters: "Native observed rows only. One record per profile owner/key plus supported shared numeric parameters."
+    relations: "Native observed rows only: instanceOf (GetTypeId), hostedBy (native host/stairs owner/or opening host), belongsToLevel (LevelId), each an element UniqueId or null."
+  derived_fields:
+    derivation: "stair-placement (multistory stair/run/landing copy), slab-opening (slab sketch inner loop) or connector-port (MEP connector)."
+    derivedFrom: "UniqueId of the native stair/run/landing, slab, or connector host element. May lie outside the exported scope, like other relation targets."
+    parameters: "Omitted. Derived rows carry no copied parameters and are not counted as native instances."
+  length_parameter_fields:
+    owner: [instance, type]
+    key: "BuiltInParameter enum name in profile or shared:<lowercase GUID in D format>"
+    name: "Local definition name or null"
+    status: [present, absent, unset, unsupported, owner-unavailable, extraction-failed]
+    feet: "Raw finite Revit length when present, otherwise null"
+    metres: "Converted length when present, otherwise null"
+    specs: [Length, DuctSize, PipeSize, CableTraySize, ConduitSize]
+  typed_parameter_fields:
+    owner: [instance, type]
+    key: "BuiltInParameter enum name in typedInstance/typedType, or shared:<lowercase GUID in D format>"
+    kind: [area, volume, angle, number, integer, boolean, text, flow, velocity, pressure, friction, roughness, power, powerDensity, thermalResistance, heatTransferCoefficient, thermalMass, coolingLoadDensity, heatingLoadDensity, airflowDensity]
+    unit: [m2, m3, rad, "1", count, bool, text, m3/s, m/s, Pa, Pa/m, m, W, W/m2, m2K/W, W/m2K, J/m2K, W/m2, m3/s/m2]
+    status: "Same status enumeration as length parameters. present requires raw and value; other statuses require null raw and value."
+    name: "Local definition name or null"
+    raw: "Finite raw Revit numeric value in internal units, or null. Always null for text and non-present records."
+    value: "Canonical converted numeric value in the unit above, true/false for boolean, original string for text, or null when not present."
+  shared_parameters: "Shared parameters are discovered by GUID and classified by actual storage type/spec, never by name. Supported: length-like doubles (length record); area, volume, angle, dimensionless Number or Factor, HVAC/piping flow and velocity, HVAC pressure and friction, HVAC/piping roughness, heat-gain/electrical power, electrical/HVAC power-density doubles (v5); thermal resistance, heat-transfer coefficient, heat capacity per area, cooling/heating load density and air-flow density (v7); integer and Yes/No booleans; plain or multiline text. URL-like shared text and other data types are not collected. One record per owner/GUID; kind must be consistent for a GUID. Shared text is always raw-only and never a review candidate."
+  engineering_whitelist: "v5 built-in quantities cover duct flow/additional flow, velocity, velocity pressure, pressure drop, friction and type roughness; pipe flow, velocity and roughness; duct-fitting pressure drop; terminal flow instance plus max/min type flow; room electrical design/actual lighting and power loads, corresponding power densities, and people total/sensible/latent heat gain. These are Revit parameter observations, including zeros and calculated/design values; they are not measured performance or compliance results. v3/v4 sources are validated without requiring these v5 fields."
+  thermal_whitelist_v7: "v7 type parameters cover analytical thermal resistance, heat-transfer coefficient and heat capacity per area on walls, curtain walls, structural walls, slabs, structural slabs, roofs and ceilings, plus analytical absorptance as dimensionless number; doors and windows cover thermal resistance, heat-transfer coefficient, solar heat gain coefficient and visual light transmittance. Room instance additions cover calculated cooling/heating load per area, calculated supply air flow per area and dimensionless plenum lighting factor. These are Revit analytical/calculated observations: unset fields are not zero, and values do not establish envelope compliance, HVAC sizing or measured performance."
+  text_candidates: "Only v4 built-in text entries with profile role attribute can become kind text-attribute candidates. Empty, control-character, over-64-code-point, path/URL/email-like, UUID, long-digit or file-extension-like values are skipped. Emitted candidate value is trimmed with horizontal-space runs collapsed; the raw snapshot keeps the original string. Shared text and role raw entries never reach candidates. The token filter is conservative hygiene, not proof of anonymity; training still requires authorization and review."
 limitations:
-  - "No linked instances. Relation targets need not have a CSV row."
-  - "Null relations mean no available target, not proof of absence."
-  - "Counts cover exported rows only. Dimensions do not establish passage or finished sill clearances."
+  - "No linked instance contents are exported. Host link descriptors and their v6 graph nodes describe the host-document link objects only; they do not expose or relate elements living inside linked documents."
+  - "Relation targets need not have a CSV row. Null relations mean no available target, not proof of absence."
+  - "Counts cover exported rows and examined candidates only; they do not establish completeness of the source model."
+  - "Emitted statistics are raw exporter output before derived row expansion, stair-copy expansion and removal of connectors whose host is outside the export."
+  - "Raw names, values, IDs and link titles remain in this private source package. Review candidates drop them and retain only local aliases and numeric/relational facts."
+  - "Whitelisted built-in text values can be copied into review candidates after normalization and a conservative token filter. Such values are model-entered text, may be wrong or sensitive, and are not authoritative fire ratings, finishes, occupancy or compliance conclusions. Shared text is never copied into candidates."
+  - "Host-area, host-volume, room-area and other native parameters keep their Revit definitions. They do not establish finished surfaces, usable area, clear height or other reviewed engineering quantities."

@@ -211,7 +211,7 @@ sealed class ExportSettingsForm : BaseForm
 
         _datasetCheck = new CheckBox
         {
-            Text = L.S("Dataset context (source IDs and shared lengths)", "数据集增强（含源模型标识及共享长度参数）"),
+            Text = L.S("Dataset context (typed values, source IDs and coverage)", "数据集增强（含数值与文本参数、源模型标识及覆盖统计）"),
             Location = new Point(15, y),
             Size = new Size(475, 22),
         };

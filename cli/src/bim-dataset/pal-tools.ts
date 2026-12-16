@@ -11,7 +11,7 @@ import type { Candidate } from './project.js';
  */
 export const PROJECT_TOOLSET = 'bim-project-tools@1';
 
-type PortKind = 'number' | 'id' | 'id-list' | 'rings' | 'side' | 'node' | 'rows' | 'edges' | 'elevation-pair';
+type PortKind = 'number' | 'text' | 'vector3' | 'id' | 'id-list' | 'rings' | 'side' | 'node' | 'rows' | 'edges' | 'elevation-pair';
 type ArgKind = 'id' | 'text';
 type Value = string | number;
 type Tool = {
@@ -44,6 +44,8 @@ const isRing = (r: unknown) => Array.isArray(r) && r.length >= 4 &&
 
 const kinds: Record<PortKind, (v: unknown) => boolean> = {
   number: v => typeof v === 'number' && Number.isFinite(v),
+  text: v => typeof v === 'string' && v.length > 0 && v.length <= 256,
+  vector3: v => Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n)),
   id: isId,
   'id-list': v => Array.isArray(v) && v.every(isId),
   rings: v => Array.isArray(v) && v.length > 0 && v.every(isRing),
@@ -67,6 +69,14 @@ function polygon(rings: number[][][]) {
 const tools: Tool[] = [
   { id: 'read_length_m@1', description: '读取一个以米为单位的长度参数', inputs: { value: 'number' }, args: {},
     run: ({ value }) => value },
+  { id: 'read_quantity@1', description: '读取一个已按证据单位换算的数值量（返回数值本身，单位见证据的 unit 字段）', inputs: { value: 'number' }, args: {},
+    run: ({ value }) => value },
+  { id: 'read_text@1', description: '读取一个经白名单和安全性过滤的规范化文本属性值（不做改写或解释）', inputs: { text: 'text' }, args: {},
+    run: ({ text }) => text },
+  { id: 'read_link_status@1', description: '读取宿主文档中链接实例的 Revit 链接文件状态枚举名', inputs: { status: 'text' }, args: {},
+    run: ({ status }) => status },
+  { id: 'vector_length_m@1', description: '计算三维平移向量（米）的长度，m，六位小数', inputs: { vector: 'vector3' }, args: {},
+    run: ({ vector }) => round6(Math.hypot(vector[0], vector[1], vector[2])) },
   { id: 'metres_to_mm@1', description: '米换算毫米，保留六位小数', inputs: { value: 'number' }, args: {},
     run: ({ value }) => round6(value * 1000) },
   { id: 'feet_to_mm@1', description: '英尺换算毫米（1 ft = 304.8 mm），保留六位小数', inputs: { value: 'number' }, args: {},
@@ -201,7 +211,7 @@ export function executePlan(evidence: unknown, plan: unknown): PlanExecution {
     executionDigest: digest({ toolset: PROJECT_TOOLSET, evidence: digest(evidence), steps }) };
 }
 
-const relationKeys: Record<string, string> = { 类型: 'instanceOf', 宿主: 'hostedBy', 所属楼层: 'belongsToLevel' };
+const relationKeys: Record<string, string> = { 类型: 'instanceOf', 宿主: 'hostedBy', 所属楼层: 'belongsToLevel', 派生来源: 'derivedFrom' };
 function match(question: string, pattern: RegExp) {
   const m = question.match(pattern);
   if (!m) throw new Error('无法从题面模板解析参考计划参数');
@@ -213,12 +223,17 @@ export function referencePlan(candidate: Candidate): PlanStep[] {
   const ev = candidate.evidence as Record<string, any>;
   const q = candidate.question;
   switch (candidate.kind) {
-    case 'attribute': return [{ tool: 'read_length_m@1', inputs: { value: '/metres' } }];
+    case 'attribute': return typeof ev.value === 'number'
+      ? [{ tool: 'read_quantity@1', inputs: { value: '/value' } }]
+      : [{ tool: 'read_length_m@1', inputs: { value: '/metres' } }];
+    case 'text-attribute': return [{ tool: 'read_text@1', inputs: { text: '/value' } }];
+    case 'link-status': return [{ tool: 'read_link_status@1', inputs: { status: '/status' } }];
+    case 'link-offset': return [{ tool: 'vector_length_m@1', inputs: { vector: '/translationM' } }];
     case 'conversion': return typeof ev.feet === 'number'
       ? [{ tool: 'feet_to_mm@1', inputs: { value: '/feet' } }]
       : [{ tool: 'metres_to_mm@1', inputs: { value: '/metres' } }];
     case 'relation': {
-      const key = relationKeys[match(q, /的(类型|宿主|所属楼层)标识是什么/)[1]];
+      const key = relationKeys[match(q, /的(类型|宿主|所属楼层|派生来源)标识是什么/)[1]];
       return [{ tool: 'read_edge@1', inputs: { target: '/edges/' + key } }];
     }
     case 'two-hop': return [{ tool: 'two_hop_level@1', inputs: { host: '/nodes/0/edges/hostedBy', hostNode: '/nodes/1' } }];

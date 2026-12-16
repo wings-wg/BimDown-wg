@@ -21,6 +21,7 @@ class MeshExporter : ITableExporter
         ["id", "category", "name", "level_id", "mesh_file", "x", "y", "z", "rotation"];
 
     public IReadOnlyList<string> CsvColumns => Columns;
+    public ExportStats? LastStats { get; private set; }
 
     // Store element references for GLB export after ID remapping
     readonly Dictionary<string, Element> _elementsByUid = new();
@@ -28,6 +29,7 @@ class MeshExporter : ITableExporter
     public List<Dictionary<string, string?>> Export(Document doc)
     {
         var rows = new List<Dictionary<string, string?>>();
+        int examined = 0, filtered = 0, failed = 0;
 
         foreach (var category in MeshCategories)
         {
@@ -39,6 +41,7 @@ class MeshExporter : ITableExporter
 
                 foreach (var element in collector)
                 {
+                    examined++;
                     try
                     {
                         var row = ExtractRow(element);
@@ -47,10 +50,12 @@ class MeshExporter : ITableExporter
                             _elementsByUid[element.UniqueId] = element;
                             rows.Add(row);
                         }
+                        else filtered++;
                     }
                     catch
                     {
                         // Skip elements that fail extraction
+                        failed++;
                     }
                 }
             }
@@ -60,6 +65,7 @@ class MeshExporter : ITableExporter
             }
         }
 
+        LastStats = new ExportStats(examined, rows.Count, filtered, failed);
         return rows;
     }
 

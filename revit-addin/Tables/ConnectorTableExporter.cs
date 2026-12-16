@@ -50,10 +50,12 @@ public class ConnectorTableExporter : ITableExporter
     public string TableName => "connector";
     public IReadOnlyList<string> Columns => AllColumns;
     public IReadOnlyList<string> CsvColumns => AllColumns;
+    public ExportStats? LastStats { get; private set; }
 
     public List<Dictionary<string, string?>> Export(Document doc)
     {
         var rows = new List<Dictionary<string, string?>>();
+        int examined = 0, failed = 0;
 
         foreach (var category in HostCategories)
         {
@@ -76,6 +78,7 @@ public class ConnectorTableExporter : ITableExporter
                 var index = 0;
                 foreach (Connector conn in connectors)
                 {
+                    examined++;
                     try
                     {
                         var name = DerivePortName(conn, index);
@@ -95,6 +98,8 @@ public class ConnectorTableExporter : ITableExporter
                         var row = new Dictionary<string, string?>
                         {
                             ["id"] = $"{hostId}.c{index}",
+                            ["_derived_kind"] = "connector-port",
+                            ["_derived_from"] = hostId,
                             ["host_id"] = hostId,
                             ["name"] = name,
                             ["offset_x"] = FormatMeters(localOffsetX),
@@ -115,12 +120,14 @@ public class ConnectorTableExporter : ITableExporter
                     catch
                     {
                         // Skip connectors that fail extraction (e.g. logical-only).
+                        failed++;
                     }
                     index++;
                 }
             }
         }
 
+        LastStats = new ExportStats(examined, rows.Count, 0, failed);
         return rows;
     }
 

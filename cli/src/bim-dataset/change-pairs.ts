@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { openProjectText } from '../utils/project-package.js';
 import { objectId, type ObjectRef } from '../engineering/model-catalog.js';
 import profiles from './revit-profile.json';
+import { normalizeTextCandidate } from './project.js';
 
 type Table = keyof typeof profiles;
 
@@ -9,8 +10,8 @@ export type ChangeKind = 'added' | 'deleted' | 'modified' | 'recreated';
 
 export interface FieldDelta {
   field: string;
-  before: string | number | null;
-  after: string | number | null;
+  before: string | number | boolean | null;
+  after: string | number | boolean | null;
 }
 
 export interface ChangeEvent {
@@ -28,9 +29,10 @@ export interface ChangeCandidate {
   kind: 'change-kind' | 'change-count' | 'change-field' | 'change-impact';
   evidence: object;
   question: string;
-  answer: string | number;
+  answer: string | number | boolean;
 }
 
+type ParamValue = string | number | boolean;
 type SnapshotRow = {
   stableId: string;
   refKey: string;
@@ -38,11 +40,19 @@ type SnapshotRow = {
   table: Table;
   category: string;
   hostedBy: string | null;
-  params: Record<string, number>;
+  params: Record<string, ParamValue>;
 };
 
 const sha = (v: string) => createHash('sha256').update(v).digest('hex');
 const valid = (v: unknown): v is string => typeof v === 'string' && !!v.trim();
+const numericKinds = new Set(['area', 'volume', 'angle', 'number', 'integer', 'flow', 'velocity', 'pressure',
+  'friction', 'roughness', 'power', 'powerDensity']);
+
+function changedValue(a: ParamValue | null, b: ParamValue | null) {
+  if (a === null || b === null) return a !== b;
+  if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) > 1e-9;
+  return a !== b;
+}
 
 function loadRevisionSnapshot(path: string): { source: 'revit-host' | 'ifc-import'; revision: string; rows: Map<string, SnapshotRow> } {
   const read = openProjectText(path);
@@ -67,11 +77,22 @@ function loadRevisionSnapshot(path: string): { source: 'revit-host' | 'ifc-impor
       const ref: ObjectRef = row.object;
       if (!Object.hasOwn(profiles, ref.table)) continue;
       const table = ref.table as Table;
-      const params: Record<string, number> = {};
+      const params: Record<string, ParamValue> = {};
+      const spec = profiles[table] as { textInstance?: Record<string, string>; textType?: Record<string, string> };
       for (const p of row.parameters ?? []) {
-        if (p.status === 'present' && typeof p.metres === 'number' && Number.isFinite(p.metres)) {
-          const key = /^shared:/.test(p.key) ? 'shared:' + sha(p.key).slice(0, 8) : p.owner + ':' + p.key;
-          params[key] = p.metres;
+        if (p.status !== 'present') continue;
+        const shared = /^shared:/.test(p.key);
+        const key = shared ? 'shared:' + sha(p.key).slice(0, 8) : p.owner + ':' + p.key;
+        if (typeof p.metres === 'number' && Number.isFinite(p.metres)) { params[key] = p.metres; continue; }
+        if (typeof p.kind !== 'string') continue;
+        if (numericKinds.has(p.kind) && typeof p.value === 'number' && Number.isFinite(p.value)) { params[key] = p.value; continue; }
+        if (p.kind === 'boolean' && typeof p.value === 'boolean') { params[key] = p.value; continue; }
+        // Text enters change comparisons only for whitelisted attribute fields that pass the candidate hygiene filter.
+        if (p.kind === 'text' && typeof p.value === 'string' && !shared) {
+          const role = p.owner === 'instance' ? spec.textInstance?.[p.key] : spec.textType?.[p.key];
+          if (role !== 'attribute') continue;
+          const normalized = normalizeTextCandidate(p.value);
+          if (normalized !== undefined) params[key] = normalized;
         }
       }
       rows.set(row.revitUniqueId, {
@@ -100,7 +121,7 @@ function loadRevisionSnapshot(path: string): { source: 'revit-host' | 'ifc-impor
     const table = ref.table as Table;
     const expressId = obs.ifcSourceObjects?.[0]?.expressId;
     const stableId = Number.isSafeInteger(expressId) && expressId > 0 ? 'ifc:' + expressId : 'ref:' + objectId(ref);
-    const params: Record<string, number> = {};
+    const params: Record<string, ParamValue> = {};
     const addParam = (key: string, val: unknown) => {
       if (typeof val === 'number' && Number.isFinite(val)) params[key] = val;
     };
@@ -180,7 +201,7 @@ export function buildChangePairs(
     for (const key of [...keys].sort()) {
       const a = rowA.params[key] ?? null;
       const b = rowB.params[key] ?? null;
-      if (a !== b && (a === null || b === null || Math.abs(a - b) > 1e-9)) {
+      if (changedValue(a, b)) {
         changedFields.push({ field: key, before: a, after: b });
       }
     }

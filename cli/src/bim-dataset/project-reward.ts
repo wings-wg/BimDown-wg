@@ -11,7 +11,7 @@ export const ROOM_STATUS_CODES = ['no-room', 'not-exported', 'missing-level-scop
   'no-space-boundary'] as const;
 const ABSTAIN = ['unknown', 'indeterminate', 'insufficient-evidence', 'cannot-determine'];
 const NUMERIC_KINDS = new Set<Candidate['kind']>(['attribute', 'conversion', 'count', 'filtered-count', 'boundary-count',
-  'neighbor-count', 'footprint-area', 'projection-area']);
+  'neighbor-count', 'footprint-area', 'projection-area', 'link-offset']);
 const LOCATION_KINDS = new Set<Candidate['kind']>(['relation', 'two-hop', 'room-side', 'room-chain', 'higher-level']);
 
 export const SYSTEM_PROMPTS: Record<ProjectView, string> = {
@@ -60,7 +60,8 @@ export function scoreAnswer(candidate: Pick<Candidate, 'kind' | 'answer'>, adopt
   const missing = candidate.kind === 'missing-room';
   const falseBinding = missing && !correct && adopted !== undefined && adopted !== null &&
     !(typeof adopted === 'string' && ((ROOM_STATUS_CODES as readonly string[]).includes(adopted.trim()) || ABSTAIN.includes(adopted.trim())));
-  const abstained = !missing && (adopted === null || (typeof adopted === 'string' && ABSTAIN.includes(adopted.trim())));
+  const abstained = !missing && candidate.kind !== 'text-attribute' &&
+    (adopted === null || (typeof adopted === 'string' && ABSTAIN.includes(adopted.trim())));
   return { correct, falseBinding, abstained };
 }
 

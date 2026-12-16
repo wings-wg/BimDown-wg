@@ -8,6 +8,7 @@ public class LevelTableExporter : ITableExporter
     public bool IsGlobal => true;
     public IReadOnlyList<string> Columns { get; } = ["id", "number", "name", "elevation"];
     public IReadOnlyList<string> CsvColumns => Columns;
+    public ExportStats? LastStats { get; private set; }
 
     public List<Dictionary<string, string?>> Export(Document doc)
     {
@@ -39,6 +40,7 @@ public class LevelTableExporter : ITableExporter
                 ["elevation"] = UnitConverter.FormatDouble(UnitConverter.Length(level.Elevation)),
             });
         }
+        LastStats = new ExportStats(levels.Count, rows.Count, 0, 0);
         return rows;
     }
 }
@@ -49,30 +51,38 @@ public class GridTableExporter : ITableExporter
     public bool IsGlobal => true;
     public IReadOnlyList<string> Columns { get; } = ["id", "number", "start_x", "start_y", "end_x", "end_y"];
     public IReadOnlyList<string> CsvColumns => Columns;
+    public ExportStats? LastStats { get; private set; }
 
     public List<Dictionary<string, string?>> Export(Document doc)
     {
         var rows = new List<Dictionary<string, string?>>();
+        int examined = 0, filtered = 0, failed = 0;
         var collector = new FilteredElementCollector(doc)
             .OfCategory(BuiltInCategory.OST_Grids)
             .WhereElementIsNotElementType();
 
         foreach (var element in collector.OrderBy(e => e.Id.Value))
         {
-            if (element is not Grid grid) continue;
-            var curve = grid.Curve;
-            var start = curve.GetEndPoint(0);
-            var end = curve.GetEndPoint(1);
-            rows.Add(new Dictionary<string, string?>
+            examined++;
+            try
             {
-                ["id"] = grid.UniqueId,
-                ["number"] = grid.Name,
-                ["start_x"] = UnitConverter.FormatDouble(UnitConverter.Length(start.X)),
-                ["start_y"] = UnitConverter.FormatDouble(UnitConverter.Length(start.Y)),
-                ["end_x"] = UnitConverter.FormatDouble(UnitConverter.Length(end.X)),
-                ["end_y"] = UnitConverter.FormatDouble(UnitConverter.Length(end.Y)),
-            });
+                if (element is not Grid grid) { filtered++; continue; }
+                var curve = grid.Curve;
+                var start = curve.GetEndPoint(0);
+                var end = curve.GetEndPoint(1);
+                rows.Add(new Dictionary<string, string?>
+                {
+                    ["id"] = grid.UniqueId,
+                    ["number"] = grid.Name,
+                    ["start_x"] = UnitConverter.FormatDouble(UnitConverter.Length(start.X)),
+                    ["start_y"] = UnitConverter.FormatDouble(UnitConverter.Length(start.Y)),
+                    ["end_x"] = UnitConverter.FormatDouble(UnitConverter.Length(end.X)),
+                    ["end_y"] = UnitConverter.FormatDouble(UnitConverter.Length(end.Y)),
+                });
+            }
+            catch { failed++; }
         }
+        LastStats = new ExportStats(examined, rows.Count, filtered, failed);
         return rows;
     }
 }

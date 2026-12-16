@@ -76,9 +76,31 @@ export function buildCandidateTrace(candidate: Candidate): { trace: string[]; ra
   const ev = candidate.evidence as Record<string, any>;
   switch (candidate.kind) {
     case 'attribute':
+      if (typeof ev.value === 'number') {
+        return {
+          trace: [`读取 ${ev.object} 的 ${ev.owner === 'type' ? '类型' : '实例'}参数 ${ev.key} = ${ev.value} ${ev.unit}（${ev.quantity}）`],
+          rationale: `证据直接记录 ${ev.object} 的参数 ${ev.key}，按 ${ev.unit} 计为 ${ev.value}。`,
+        };
+      }
       return {
         trace: [`读取 ${ev.object} 的 ${ev.owner === 'type' ? '类型' : '实例'}参数 ${ev.key} = ${ev.metres} m`],
         rationale: `证据直接记录 ${ev.object} 的参数 ${ev.key} 为 ${ev.metres} 米。`,
+      };
+    case 'text-attribute':
+      return {
+        trace: [`读取 ${ev.object} 的 ${ev.owner === 'type' ? '类型' : '实例'}文本属性 ${ev.key} 的规范化值 = ${ev.value}`],
+        rationale: `证据记录规范化后的文本属性 ${ev.key} 为“${ev.value}”。该值是模型原文观测，不是工程判定。`,
+      };
+    case 'link-status':
+      return {
+        trace: [`读取 ${ev.object}（${ev.category}）的 Revit 链接文件状态 = ${candidate.answer}`],
+        rationale: `证据记录链接实例 ${ev.object} 的文件状态为 ${candidate.answer}；该状态只说明宿主导出时的链接加载情况。`,
+      };
+    case 'link-offset':
+      return {
+        trace: [`读取 ${ev.object}（${ev.category}）的平移向量 [${(ev.translationM as number[]).join(', ')}] m`,
+          `计算向量长度 = ${candidate.answer} m`],
+        rationale: `按三维欧氏距离计算链接实例平移向量的长度并保留六位小数，得到 ${candidate.answer} 米；不等同于到某个构件的距离或碰撞结论。`,
       };
     case 'conversion':
       if (typeof ev.feet === 'number') {

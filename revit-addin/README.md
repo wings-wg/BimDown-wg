@@ -166,8 +166,18 @@ Copy `BimDown.addin` to `%AppData%\Autodesk\Revit\Addins\{version}\` and update 
 
 IFC 自定义属性按相同名称映射。房间装修做法可用 `BIMDown_FloorFinish`、`BIMDown_BaseFinish`、`BIMDown_WallFinish`、`BIMDown_CeilingFinish`。 [算量规则及对账](../cli/src/qto/README.md#revit-与-ifc-取量)
 
-## 数据集增强导出 v2
+## 数据集增强导出 v7
 
-在 Revit 常规导出窗口勾选「数据集增强」及需要的类别，建议同时选择楼层及宿主类别。默认关闭，补充导出不可选。仅处理宿主文档，增加 [dataset_context](../spec/dataset_context.schema.yaml) 清单和逐对象 JSONL。源包含原始标识、定义名、共享长度参数 GUID 和原有项目数据，应保留在受控环境内。参数为模型观测，不代表复核量测。后续处理见 [CLI](../cli/src/bim-dataset/README.md)。
+在 Revit 常规导出窗口勾选「数据集增强」及需要的类别，建议同时选择楼层及宿主类别。默认关闭，补充导出不可选。仅处理宿主文档，增加 [dataset_context](../spec/dataset_context.schema.yaml) 清单和逐对象 JSONL。源包含原始标识、定义名、参数值、共享数值参数 GUID、链接实例名称和原有项目数据，应保留在受控环境内。参数为模型观测，不代表复核量测。后续处理见 [CLI](../cli/src/bim-dataset/README.md)。
 
-[共用清单](../cli/src/bim-dataset/revit-profile.json) 配置 27 张原生对象表及内置长度参数。类型与实例分别读取，额外采集共享长度及机电尺寸参数。未覆盖楼梯及派生放置、洞口、连接器和网格模型。修改清单后需重新构建插件及 CLI。
+[共用清单](../cli/src/bim-dataset/revit-profile.json) 配置 32 张对象表：27 张原有原生表，加上 `stair`、`stair_run`、`stair_landing`、`opening` 和 `connector`。修改清单后需重新构建插件及 CLI；CLI 继续接受旧版 v1/v2/v3/v4/v5/v6 增强包。
+
+- **原生行与派生行。** 原生行带 `origin: "element"`，以 Revit UniqueId 绑定 `_IdMap.csv`；关系 `instanceOf`、`hostedBy`、`belongsToLevel` 来自 Revit API。平台的 `hostedBy` 也识别楼梯梯段/平台的所属楼梯和洞口的宿主。派生行带 `origin: "derived"`、`derivation` 和 `derivedFrom`（原生源对象 UniqueId），不带参数副本：多层楼梯组按放置楼层展开的梯段、平台和楼梯本体（`stair-placement`，键在 `_PlacementMap.csv`），楼板内环派生洞口（`slab-opening`），以及设备、末端和附件端口（`connector-port`，后两者在 `_IdMap.csv`）。派生行不是额外的原生实例，不计入原生关系的分母。
+- **带类型的数值参数。** 长度参数仍同时写 `feet` 与 `metres`。白名单新增面积、体积、角度、无量纲数、整数和是/否：原生内置参数按清单的 `typedInstance` 逐项读取；共享参数按实际存储类型与数据类型分类（不按名称），数值采集长度、面积、体积、角度、数和整数/布尔，文本见下条，其他类型不采集。每条带 `kind`、`unit`、`status`、`raw` 与换算后的 `value`（面积 m²、体积 m³、角度 rad、无量纲 `1`、整数 `count`、布尔 `bool`）。`present` 以外的状态保留空值，不补零。主机面积、体积、房间面积等仍只是 Revit 原始定义，不替代完成面、可使用面积或工程复核量测。
+- **白名单文本属性与共享文本（v4）。** 内置文本按清单 `textInstance`/`textType` 读取并标注角色：`attribute` 表示可经 CLI 规范化后进入文本候选（当前为门的耐火等级原文、开启操作、构造类型、面层与框材，墙类型的 `Fire Rating` 原文，以及房间用途、部门与四项装修做法）；`raw` 表示仅保存在私有源包。共享文本参数按 GUID 与纯文本/多行文本数据类型采集，值可为显式空字符串。文本记录带 `kind: "text"`、`unit: "text"`、`raw: null` 与原始 `value`；未设置时 `value` 为 null。URL 类共享文本不采集，房间名称、编号、注释、标记等标识性字段不在白名单内。文本均为模型原始录入，不是工程复核结论。
+- **多专业工程物理量（v5）。** 在 v3 的面积、体积、角度等基础上，新增流量 `flow`（m³/s）、速度 `velocity`（m/s）、压力 `pressure`（Pa）、比摩阻 `friction`（Pa/m）、粗糙度 `roughness`（m）、功率/得热 `power`（W）与功率密度 `powerDensity`（W/m²）。白名单读取风管流量与附加流量、风速、动压、压降、比摩阻及类型粗糙度；管道流量、流速、粗糙度；管件压降；末端实例流量及类型最大/最小流量；房间照明/电力设计及实际负荷、对应功率密度和人员总/显热/潜热得热。共享参数按实际 HVAC/管道等数据类型同样分类采集。规范值由 Revit `UnitUtils.ConvertFromInternalUnits` 换算，同时保留内部 `raw`；零值与未设置分开。负荷、得热、流量等可能是设计参数、计算值或零值，不证明实测性能、水力平衡或规范达标。
+- **热工与房间负荷密度（v7）。** 清单新增 `typedInstanceSince7`/`typedTypeSince7`，仅 v7+ 要求这些字段，旧包仍按各自版次校验。新增 `thermalResistance`（m²K/W，Revit 解析热阻）、`heatTransferCoefficient`（W/m²K，解析传热系数）、`thermalMass`（J/m²K，按面积热容 `HeatCapacityPerArea`，不是按质量比热容）、`coolingLoadDensity`/`heatingLoadDensity`（W/m²，计算冷/热负荷密度）与 `airflowDensity`（(m³/s)/m²，计算送风量密度）。白名单读取墙/幕墙/结构墙/板/结构板/屋顶/天花类型的解析热阻、传热系数、按面积热容及吸收比；门/窗类型的解析热阻、传热系数、太阳得热系数与可见光透射比（后四类无量纲参数沿用 `number`）；房间的计算冷/热负荷密度、计算送风密度及吊顶静压箱照明系数（`Factor` 作为无量纲 `number`）。值为 Revit 解析/计算参数，未设置不等同于零；不能据此断言围护结构合规、负荷计算完成或设备选型成立。
+- **覆盖与缺口统计。** `coverage` 按检查候选数、导出器原始输出行、被表条件过滤数及提取失败数记录每张已尝试的表，并列出 `nativeRows`、`derivedRows`、`failedRows` 与按派生类型汇总。显式洞口只计原生部分，楼板内环行计入派生。`emitted` 是流水线后续展开/移除前的原始行数，例如宿主未导出的连接件会被移除。未纳入增强契约的表（如 `mesh`）列在 `unprofiledTables`。这些计数只说明本次导出检查范围，不证明源模型完整。
+- **链接实例描述（v6）。** `linkedInstances` 列出宿主文档中的 `RevitLinkInstance`：实例与类型标识、链接文件状态、是否已加载、已加载文档标题及总变换（平移换算为米，基向量为 Revit 原始方向）。不打开或导出链接文档内容。v6 起 CLI 将宿主链接实例投影为独立的局部 `E#` 图节点（类别“链接模型”），输出类型关系、受控 `LinkedFileStatus` 状态题及有变换时的平移向量长度题；标题、原始标识与旋转基向量不进入候选，也不建立链接文档内部构件的关系。v1–v5 导出保持各自冻结的候选投影，不新增链接题。
+
+CLI 评审输出只把角色为 `attribute` 的内置文本转为 `text-attribute` 候选，并先剔除空值、控制字符、过长文本、路径/URL/邮箱样式、UUID、长数字串和文件扩展名样式；规范化仅去除首尾空白并合并水平空格。其余原文只留在受控的私有源包，供补证或后续受控标注。共享文本永不生成候选。该过滤是保守卫生措施，不构成匿名化证明。

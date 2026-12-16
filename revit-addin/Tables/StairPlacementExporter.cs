@@ -96,6 +96,8 @@ internal static class StairPlacementExporter
         var copy = new Row(source)
         {
             ["id"] = $"{source["id"]}@{placement.Base.UniqueId}",
+            ["_derived_kind"] = "stair-placement",
+            ["_derived_from"] = source["id"],
             ["level_id"] = placement.Base.UniqueId,
             ["_stair_copy"] = "true",
         };

@@ -93,6 +93,380 @@ public class EngineeringExportTests : RevitApiTest
     }
 
     [Test]
+    [Explicit]
+    public async Task DatasetContext_ReadsTypedBuiltInsAndSharedValues()
+    {
+        var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+            $"Revit {Application.VersionNumber}", "Samples", "Snowdon Towers Sample Facades.rvt");
+        var doc = Application.OpenDocumentFile(input);
+        var directory = Directory.CreateTempSubdirectory("bimdown-context-shared-");
+        var previous = Application.SharedParametersFilename;
+        try
+        {
+            var window = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Windows)
+                .OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().First();
+            var parameterFile = Path.Combine(directory.FullName, "shared-parameters.txt");
+            File.WriteAllText(parameterFile, "");
+            Application.SharedParametersFilename = parameterFile;
+            var group = Application.OpenSharedParameterFile().Groups.Create("Dataset typed values");
+            var fields = new (string Name, ForgeTypeId Spec, double Raw)[]
+            {
+                ("ProbeArea", SpecTypeId.Area, 10d),
+                ("ProbeVolume", SpecTypeId.Volume, 10d),
+                ("ProbeAngle", SpecTypeId.Angle, 0.5d),
+                ("ProbeNumber", SpecTypeId.Number, 0.25d),
+                ("ProbeFlow", SpecTypeId.AirFlow, 1.5d),
+                ("ProbeVelocity", SpecTypeId.HvacVelocity, 2d),
+                ("ProbePressure", SpecTypeId.HvacPressure, 0.5d),
+                ("ProbeFriction", SpecTypeId.HvacFriction, 0.1d),
+                ("ProbeRoughness", SpecTypeId.PipingRoughness, 0.00015d),
+                ("ProbePower", SpecTypeId.ElectricalPower, 100d),
+                ("ProbePowerDensity", SpecTypeId.ElectricalPowerDensity, 12.5d),
+                ("ProbeThermalResistance", SpecTypeId.ThermalResistance, 7.3435d),
+                ("ProbeHeatTransferCoefficient", SpecTypeId.HeatTransferCoefficient, 0.136d),
+                ("ProbeThermalMass", SpecTypeId.HeatCapacityPerArea, 482573.5d),
+                ("ProbeCoolingLoadDensity", SpecTypeId.CoolingLoadDividedByArea, 45d),
+                ("ProbeHeatingLoadDensity", SpecTypeId.HeatingLoadDividedByArea, 30d),
+                ("ProbeAirflowDensity", SpecTypeId.AirFlowDensity, 0.5d),
+                ("ProbeFactor", SpecTypeId.Factor, 0.2d),
+            };
+            var definitions = new Dictionary<string, ExternalDefinition>();
+            using (var tx = new Transaction(doc, "Add typed shared parameters"))
+            {
+                tx.Start();
+                foreach (var field in fields)
+                {
+                    using var options = new ExternalDefinitionCreationOptions(field.Name, field.Spec);
+                    var definition = (ExternalDefinition)group.Definitions.Create(options);
+                    var categories = Application.Create.NewCategorySet();
+                    categories.Insert(doc.Settings.Categories.get_Item(BuiltInCategory.OST_Windows));
+                    if (!doc.ParameterBindings.Insert(definition,
+                        Application.Create.NewInstanceBinding(categories), GroupTypeId.IdentityData))
+                        throw new InvalidOperationException("Could not bind a typed shared parameter.");
+                    definitions[field.Name] = definition;
+                }
+                using (var textOptions = new ExternalDefinitionCreationOptions("ProbeText", SpecTypeId.String.Text))
+                {
+                    var definition = (ExternalDefinition)group.Definitions.Create(textOptions);
+                    var categories = Application.Create.NewCategorySet();
+                    categories.Insert(doc.Settings.Categories.get_Item(BuiltInCategory.OST_Windows));
+                    if (!doc.ParameterBindings.Insert(definition,
+                        Application.Create.NewInstanceBinding(categories), GroupTypeId.IdentityData))
+                        throw new InvalidOperationException("Could not bind a typed shared text parameter.");
+                    definitions["ProbeText"] = definition;
+                }
+                doc.Regenerate();
+                foreach (var field in fields)
+                    if (!window.get_Parameter(definitions[field.Name].GUID).Set(field.Raw))
+                        throw new InvalidOperationException("Could not set a typed shared parameter.");
+                if (!window.get_Parameter(definitions["ProbeText"].GUID).Set("Controlled   Text"))
+                    throw new InvalidOperationException("Could not set a typed shared text parameter.");
+                tx.Commit();
+            }
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "window"], DatasetContext = true, ExportMesh = false, WriteIdsToModel = false
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+            var context = Path.Combine(directory.FullName, "dataset_context");
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(context, "manifest.json")));
+            await Assert.That(manifest.RootElement.GetProperty("version").GetInt32()).IsEqualTo(7);
+            await Assert.That(manifest.RootElement.GetProperty("coverage").GetProperty("byDerivation").EnumerateObject().Count()).IsEqualTo(0);
+            var rows = File.ReadLines(Path.Combine(context, "objects.jsonl"))
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+            var row = rows.Single(item => item.GetProperty("revitUniqueId").GetString() == window.UniqueId);
+            await Assert.That(row.GetProperty("origin").GetString()).IsEqualTo("element");
+            var parameters = row.GetProperty("parameters").EnumerateArray().ToArray();
+            var area = parameters.Single(p => p.GetProperty("key").GetString() == "HOST_AREA_COMPUTED");
+            await Assert.That(area.GetProperty("kind").GetString()).IsEqualTo("area");
+            await Assert.That(area.GetProperty("unit").GetString()).IsEqualTo("m2");
+            RevitTestHelper.AssertClose(area.GetProperty("raw").GetDouble() * 0.09290304, area.GetProperty("value").GetDouble(), 1e-9);
+            var volume = parameters.Single(p => p.GetProperty("key").GetString() == "HOST_VOLUME_COMPUTED");
+            await Assert.That(volume.GetProperty("kind").GetString()).IsEqualTo("volume");
+            RevitTestHelper.AssertClose(volume.GetProperty("raw").GetDouble() * 0.028316846592, volume.GetProperty("value").GetDouble(), 1e-9);
+            foreach (var field in fields)
+            {
+                var expected = field.Name switch
+                {
+                    "ProbeArea" => "area", "ProbeVolume" => "volume", "ProbeAngle" => "angle", "ProbeNumber" => "number",
+                    "ProbeFlow" => "flow", "ProbeVelocity" => "velocity", "ProbePressure" => "pressure",
+                    "ProbeFriction" => "friction", "ProbeRoughness" => "roughness", "ProbePower" => "power",
+                    "ProbePowerDensity" => "powerDensity", "ProbeThermalResistance" => "thermalResistance",
+                    "ProbeHeatTransferCoefficient" => "heatTransferCoefficient", "ProbeThermalMass" => "thermalMass",
+                    "ProbeCoolingLoadDensity" => "coolingLoadDensity", "ProbeHeatingLoadDensity" => "heatingLoadDensity",
+                    "ProbeAirflowDensity" => "airflowDensity", _ => "number",
+                };
+                var expectedUnit = expected switch
+                {
+                    "area" => "m2", "volume" => "m3", "angle" => "rad", "number" => "1", "flow" => "m3/s",
+                    "velocity" => "m/s", "pressure" => "Pa", "friction" => "Pa/m", "roughness" => "m", "power" => "W",
+                    "powerDensity" => "W/m2", "thermalResistance" => "m2K/W", "heatTransferCoefficient" => "W/m2K",
+                    "thermalMass" => "J/m2K", "coolingLoadDensity" => "W/m2", "heatingLoadDensity" => "W/m2", _ => "m3/s/m2",
+                };
+                var expectedValue = expected switch
+                {
+                    "area" => field.Raw * 0.09290304, "volume" => field.Raw * 0.028316846592,
+                    "flow" => field.Raw * 0.028316846592, "velocity" => field.Raw * 0.3048,
+                    "pressure" => field.Raw / 0.3048, "friction" => field.Raw / 0.09290304,
+                    "roughness" => field.Raw * 0.3048, "power" => field.Raw * 0.09290304,
+                    "airflowDensity" => field.Raw * 0.3048, _ => field.Raw,
+                };
+                var key = "shared:" + definitions[field.Name].GUID.ToString("D");
+                var shared = parameters.Single(p => p.GetProperty("key").GetString() == key);
+                await Assert.That(shared.GetProperty("owner").GetString()).IsEqualTo("instance");
+                await Assert.That(shared.GetProperty("status").GetString()).IsEqualTo("present");
+                await Assert.That(shared.GetProperty("kind").GetString()).IsEqualTo(expected);
+                await Assert.That(shared.GetProperty("unit").GetString()).IsEqualTo(expectedUnit);
+                RevitTestHelper.AssertClose(expectedValue, shared.GetProperty("value").GetDouble(), 1e-9);
+            }
+            var sharedText = parameters.Single(p => p.GetProperty("key").GetString() ==
+                "shared:" + definitions["ProbeText"].GUID.ToString("D"));
+            await Assert.That(sharedText.GetProperty("status").GetString()).IsEqualTo("present");
+            await Assert.That(sharedText.GetProperty("kind").GetString()).IsEqualTo("text");
+            await Assert.That(sharedText.GetProperty("unit").GetString()).IsEqualTo("text");
+            await Assert.That(sharedText.GetProperty("raw").ValueKind).IsEqualTo(JsonValueKind.Null);
+            await Assert.That(sharedText.GetProperty("value").GetString()).IsEqualTo("Controlled   Text");
+        }
+        finally
+        {
+            Application.SharedParametersFilename = previous;
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
+    public async Task DatasetContext_ExpandsDerivedRowsAndReportsCoverage()
+    {
+        var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+            $"Revit {Application.VersionNumber}", "Samples", "Snowdon Towers Sample Architectural.rvt");
+        var doc = Application.OpenDocumentFile(input);
+        var directory = Directory.CreateTempSubdirectory("bimdown-context-v3-derived-");
+        try
+        {
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "space", "slab", "opening", "stair", "door"], DatasetContext = true,
+                ExportMesh = false, WriteIdsToModel = false,
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+            var context = Path.Combine(directory.FullName, "dataset_context");
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(context, "manifest.json")));
+            var root = manifest.RootElement;
+            var rows = File.ReadLines(Path.Combine(context, "objects.jsonl"))
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+            var coverage = root.GetProperty("coverage");
+            await Assert.That(root.GetProperty("version").GetInt32()).IsEqualTo(7);
+            await Assert.That(root.GetProperty("count").GetInt32()).IsEqualTo(rows.Length);
+            await Assert.That(coverage.GetProperty("nativeRows").GetInt32() +
+                coverage.GetProperty("derivedRows").GetInt32() + coverage.GetProperty("failedRows").GetInt32()).IsEqualTo(rows.Length);
+            var expectedTables = new[] { "door", "level", "opening", "slab", "space", "stair", "stair_landing", "stair_run" };
+            await Assert.That(root.GetProperty("tables").EnumerateArray().Select(t => t.GetString()).SequenceEqual(expectedTables)).IsTrue();
+            var derived = rows.Where(r => r.GetProperty("origin").GetString() == "derived").ToArray();
+            await Assert.That(derived.Length).IsEqualTo(coverage.GetProperty("derivedRows").GetInt32());
+            var groups = derived.GroupBy(r => r.GetProperty("derivation").GetString()!).ToDictionary(g => g.Key, g => g.Count());
+            var declared = coverage.GetProperty("byDerivation").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetInt32());
+            await Assert.That(groups.Count).IsEqualTo(declared.Count);
+            foreach (var (kind, count) in groups) await Assert.That(declared[kind]).IsEqualTo(count);
+            await Assert.That(groups.GetValueOrDefault("slab-opening")).IsGreaterThan(0);
+            await Assert.That(groups.GetValueOrDefault("stair-placement")).IsGreaterThan(0);
+            var expectedDerivation = new Dictionary<string, string> {
+                ["stair"] = "stair-placement", ["stair_run"] = "stair-placement", ["stair_landing"] = "stair-placement",
+                ["opening"] = "slab-opening" };
+            foreach (var row in derived)
+            {
+                var table = row.GetProperty("object").GetProperty("table").GetString()!;
+                var uid = row.GetProperty("revitUniqueId").GetString()!;
+                var parent = row.GetProperty("derivedFrom").GetString()!;
+                await Assert.That(row.GetProperty("status").GetString()).IsEqualTo("observed");
+                await Assert.That(row.GetProperty("derivation").GetString()).IsEqualTo(expectedDerivation[table]);
+                await Assert.That(parent == uid).IsFalse();
+                await Assert.That(row.TryGetProperty("parameters", out _)).IsFalse();
+            }
+            var stairIds = rows.Where(r => r.GetProperty("object").GetProperty("table").GetString() is "stair" or "stair_run" or "stair_landing")
+                .Select(r => r.GetProperty("revitUniqueId").GetString()!).ToHashSet();
+            await Assert.That(derived.All(r => stairIds.Contains(r.GetProperty("derivedFrom").GetString()!) ||
+                r.GetProperty("object").GetProperty("table").GetString() == "opening")).IsTrue();
+            var slabIds = rows.Where(r => r.GetProperty("object").GetProperty("table").GetString() == "slab")
+                .Select(r => r.GetProperty("revitUniqueId").GetString()!).ToHashSet();
+            await Assert.That(derived.Where(r => r.GetProperty("object").GetProperty("table").GetString() == "opening")
+                .All(r => slabIds.Contains(r.GetProperty("derivedFrom").GetString()!))).IsTrue();
+            var nativeRuns = rows.Where(r => r.GetProperty("origin").GetString() == "element" &&
+                r.GetProperty("object").GetProperty("table").GetString() == "stair_run").ToArray();
+            await Assert.That(nativeRuns.Length).IsGreaterThan(0);
+            await Assert.That(nativeRuns.Any(r => r.GetProperty("relations").GetProperty("hostedBy").ValueKind == JsonValueKind.String)).IsTrue();
+            var typedAreas = rows.Where(r => r.GetProperty("object").GetProperty("table").GetString() == "space" &&
+                    r.GetProperty("origin").GetString() == "element")
+                .SelectMany(r => r.GetProperty("parameters").EnumerateArray())
+                .Where(p => p.GetProperty("key").GetString() == "ROOM_AREA" && p.GetProperty("status").GetString() == "present").ToArray();
+            await Assert.That(typedAreas.Length).IsGreaterThan(0);
+            foreach (var area in typedAreas)
+            {
+                await Assert.That(area.GetProperty("kind").GetString()).IsEqualTo("area");
+                RevitTestHelper.AssertClose(area.GetProperty("raw").GetDouble() * 0.09290304, area.GetProperty("value").GetDouble(), 1e-9);
+            }
+            var spaceText = rows.Where(r => r.GetProperty("object").GetProperty("table").GetString() == "space" &&
+                    r.GetProperty("origin").GetString() == "element")
+                .SelectMany(r => r.GetProperty("parameters").EnumerateArray())
+                .Where(p => p.TryGetProperty("kind", out var kind) && kind.GetString() == "text" && p.GetProperty("status").GetString() == "present").ToArray();
+            await Assert.That(spaceText.Length).IsGreaterThan(0);
+            await Assert.That(spaceText.Any(p => p.GetProperty("key").GetString() is "ROOM_FINISH_FLOOR" or "ROOM_FINISH_CEILING")).IsTrue();
+            var doorText = rows.Where(r => r.GetProperty("object").GetProperty("table").GetString() == "door" &&
+                    r.GetProperty("origin").GetString() == "element")
+                .SelectMany(r => r.GetProperty("parameters").EnumerateArray())
+                .Where(p => p.GetProperty("key").GetString() == "DOOR_FIRE_RATING" && p.GetProperty("owner").GetString() == "type").ToArray();
+            await Assert.That(doorText.Any(p => p.GetProperty("status").GetString() == "present" &&
+                p.GetProperty("kind").GetString() == "text" && p.GetProperty("unit").GetString() == "text" &&
+                p.GetProperty("raw").ValueKind == JsonValueKind.Null && !string.IsNullOrWhiteSpace(p.GetProperty("value").GetString()))).IsTrue();
+            var openingStats = coverage.GetProperty("tables").GetProperty("opening");
+            await Assert.That(openingStats.GetProperty("examined").GetInt32()).IsGreaterThan(0);
+            await Assert.That(openingStats.GetProperty("emitted").GetInt32()).IsGreaterThan(0);
+            await Assert.That(openingStats.GetProperty("filtered").GetInt32() + openingStats.GetProperty("failed").GetInt32()).IsGreaterThan(0);
+            var links = root.GetProperty("linkedInstances").EnumerateArray().ToArray();
+            await Assert.That(links.Length).IsGreaterThan(0);
+            await Assert.That(links.Any(link => link.GetProperty("isLoaded").GetBoolean())).IsTrue();
+            foreach (var link in links.Where(link => link.TryGetProperty("transform", out _)))
+                await Assert.That(link.GetProperty("transform").GetProperty("originM").GetArrayLength()).IsEqualTo(3);
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
+    public async Task DatasetContext_ReadsEngineeringQuantities()
+    {
+        var samples = new (string Model, string[] Tables, string Table, string[] Kinds)[]
+        {
+            ("HVAC", ["level", "duct", "mep_node", "terminal"], "duct", ["flow", "velocity", "pressure", "friction", "roughness"]),
+            ("Plumbing", ["level", "pipe"], "pipe", ["flow", "velocity", "roughness"]),
+        };
+        var expectedUnits = new Dictionary<string, string> {
+            ["flow"] = "m3/s", ["velocity"] = "m/s", ["pressure"] = "Pa", ["friction"] = "Pa/m", ["roughness"] = "m",
+        };
+        foreach (var (model, tables, table, kinds) in samples)
+        {
+            var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+                $"Revit {Application.VersionNumber}", "Samples", $"Snowdon Towers Sample {model}.rvt");
+            var doc = Application.OpenDocumentFile(input);
+            var directory = Directory.CreateTempSubdirectory("bimdown-context-quantities-");
+            try
+            {
+                var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+                {
+                    EnabledTables = [.. tables], DatasetContext = true, ExportMesh = false, WriteIdsToModel = false,
+                }, directory.FullName);
+                if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+                var context = Path.Combine(directory.FullName, "dataset_context");
+                using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(context, "manifest.json")));
+                await Assert.That(manifest.RootElement.GetProperty("version").GetInt32()).IsEqualTo(7);
+                var rows = File.ReadLines(Path.Combine(context, "objects.jsonl"))
+                    .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+                var typed = rows.Where(row => row.GetProperty("object").GetProperty("table").GetString() == table &&
+                        row.GetProperty("origin").GetString() == "element")
+                    .SelectMany(row => row.GetProperty("parameters").EnumerateArray())
+                    .Where(p => p.TryGetProperty("kind", out var kind) && expectedUnits.ContainsKey(kind.GetString()!)).ToArray();
+                var nonzeroKinds = new HashSet<string>();
+                foreach (var p in typed)
+                {
+                    var kind = p.GetProperty("kind").GetString()!;
+                    await Assert.That(p.GetProperty("unit").GetString()).IsEqualTo(expectedUnits[kind]);
+                    if (p.GetProperty("status").GetString() != "present") continue;
+                    var raw = p.GetProperty("raw").GetDouble();
+                    var value = p.GetProperty("value").GetDouble();
+                    var expected = kind switch
+                    {
+                        "flow" => raw * 0.028316846592,
+                        "velocity" or "roughness" => raw * 0.3048,
+                        "pressure" => raw / 0.3048,
+                        _ => raw / 0.09290304,
+                    };
+                    RevitTestHelper.AssertClose(expected, value, 1e-9 * Math.Max(1, Math.Abs(expected)), kind);
+                    if (Math.Abs(raw) > 1e-12) nonzeroKinds.Add(kind);
+                }
+                await Assert.That(nonzeroKinds.SetEquals(kinds)).IsTrue();
+                // Optional handoff for the CLI smoke test. Never overwrite an existing archive.
+                if (Environment.GetEnvironmentVariable("BIMDOWN_SAMPLE_CONTEXT_ZIP") is { Length: > 0 } zip)
+                    ZipFile.CreateFromDirectory(directory.FullName, Path.ChangeExtension(zip, model + ".zip"));
+            }
+            finally
+            {
+                doc.Close(false);
+                directory.Delete(true);
+            }
+        }
+    }
+
+    [Test]
+    [Explicit]
+    public async Task DatasetContext_V7_ReadsThermalAndLoadDensities()
+    {
+        var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+            $"Revit {Application.VersionNumber}", "Samples", "Snowdon Towers Sample Architectural.rvt");
+        var doc = Application.OpenDocumentFile(input);
+        var directory = Directory.CreateTempSubdirectory("bimdown-context-v7-");
+        try
+        {
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "space", "wall", "window", "door", "roof", "ceiling", "slab"],
+                DatasetContext = true, ExportMesh = false, WriteIdsToModel = false,
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+            var context = Path.Combine(directory.FullName, "dataset_context");
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(context, "manifest.json")));
+            await Assert.That(manifest.RootElement.GetProperty("version").GetInt32()).IsEqualTo(7);
+            var rows = File.ReadLines(Path.Combine(context, "objects.jsonl"))
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+            var expectedUnits = new Dictionary<string, string> {
+                ["thermalResistance"] = "m2K/W", ["heatTransferCoefficient"] = "W/m2K", ["thermalMass"] = "J/m2K",
+                ["coolingLoadDensity"] = "W/m2", ["heatingLoadDensity"] = "W/m2", ["airflowDensity"] = "m3/s/m2", ["number"] = "1",
+            };
+            var native = rows.Where(row => row.GetProperty("origin").GetString() == "element")
+                .SelectMany(row => row.GetProperty("parameters").EnumerateArray())
+                .Where(p => p.TryGetProperty("kind", out var kind) && expectedUnits.ContainsKey(kind.GetString()!)).ToArray();
+            var nonzeroKinds = new HashSet<string>();
+            var roomLoads = new HashSet<string>();
+            foreach (var p in native)
+            {
+                var kind = p.GetProperty("kind").GetString()!;
+                var key = p.GetProperty("key").GetString()!;
+                if (kind == "number" && !key.StartsWith("ANALYTICAL_", StringComparison.Ordinal) && key != "ROOM_PLENUM_LIGHTING_PARAM" &&
+                    !key.StartsWith("ROOM_", StringComparison.Ordinal)) continue;
+                await Assert.That(p.GetProperty("unit").GetString()).IsEqualTo(expectedUnits[kind]);
+                if (kind is "coolingLoadDensity" or "heatingLoadDensity" or "airflowDensity") roomLoads.Add(kind);
+                var status = p.GetProperty("status").GetString()!;
+                if (status is not ("present" or "unset" or "absent"))
+                {
+                    Console.WriteLine($"v7 non-observed value state: {kind} {key} -> {status}");
+                    continue;
+                }
+                if (status != "present") continue;
+                var raw = p.GetProperty("raw").GetDouble();
+                var value = p.GetProperty("value").GetDouble();
+                var expected = kind == "airflowDensity" ? raw * 0.3048 : raw;
+                RevitTestHelper.AssertClose(expected, value, 1e-9 * Math.Max(1, Math.Abs(expected)), kind + ":" + key);
+                if (Math.Abs(raw) > 1e-12) nonzeroKinds.Add(kind);
+            }
+            foreach (var kind in new[] { "thermalResistance", "heatTransferCoefficient", "thermalMass", "number" })
+                await Assert.That(nonzeroKinds.Contains(kind)).IsTrue();
+            // The sample may leave calculated room loads unset or zero, but every whitelisted entry must be exported with its kind.
+            await Assert.That(roomLoads.SetEquals(["coolingLoadDensity", "heatingLoadDensity", "airflowDensity"])).IsTrue();
+            if (Environment.GetEnvironmentVariable("BIMDOWN_SAMPLE_CONTEXT_ZIP") is { Length: > 0 } zip)
+                ZipFile.CreateFromDirectory(directory.FullName, zip);
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
     public async Task Supplement_PreservesWebRoomsAcrossRepeatedExports()
     {
         var doc = RevitTestHelper.CreateTempDocument(Application);

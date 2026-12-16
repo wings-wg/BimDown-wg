@@ -6,7 +6,8 @@ import type { Candidate } from './project.js';
 export type Perturbation =
   | 'unit-confusion' | 'holes-not-subtracted' | 'lower-area-as-intersection' | 'single-filter' | 'double-count'
   | 'parallel-doors-not-deduplicated' | 'wrong-edge' | 'stopped-after-one-hop' | 'stopped-at-middle-room'
-  | 'other-side' | 'inferred-exterior' | 'reversed-elevation' | 'wrong-evidence-pointer' | 'unregistered-tool-version';
+  | 'other-side' | 'inferred-exterior' | 'reversed-elevation' | 'wrong-evidence-pointer' | 'unregistered-tool-version'
+  | 'wrong-link-status' | 'wrong-vector-length';
 
 export type PreferencePair = {
   view: ProjectView;
@@ -24,8 +25,36 @@ function perturbAnswer(candidate: Candidate): { answer: string | number; perturb
   const ev = candidate.evidence as Record<string, any>;
   const answer = candidate.answer;
   switch (candidate.kind) {
-    case 'attribute':
-      return { answer: round6(ev.metres * 1000), perturbation: 'unit-confusion', note: '把毫米数值当作米输出' };
+    case 'attribute': {
+      if (typeof ev.metres === 'number')
+        return { answer: round6(ev.metres * 1000), perturbation: 'unit-confusion', note: '把毫米数值当作米输出' };
+      if (typeof ev.value !== 'number') return undefined;
+      // Canonical SI = internal raw * factor for the Revit quantities below.
+      const internalFactors: Record<string, number> = {
+        flow: 0.028316846592, velocity: 0.3048, pressure: 1 / 0.3048,
+        friction: 1 / 0.09290304, roughness: 0.3048, power: 0.09290304,
+        airflowDensity: 0.3048,
+      };
+      const factor = internalFactors[ev.quantity];
+      const wrong = ev.quantity === 'area' ? round6(ev.value / 0.09290304)
+        : ev.quantity === 'volume' ? round6(ev.value / 0.028316846592)
+        : ev.quantity === 'angle' ? round6(ev.value * 180 / Math.PI)
+        : factor !== undefined ? round6(ev.value / factor) : ev.value + 1;
+      if (!Number.isFinite(wrong) || wrong === ev.value) return undefined;
+      const note = ev.quantity === 'area' || ev.quantity === 'volume' ? '误把平方英尺或立方英尺的数值当作公制值输出'
+        : ev.quantity === 'angle' ? '把弧度值当作角度值输出'
+        : factor !== undefined ? '把英制内部单位的数值当作已换算的公制值输出' : '读取了错误的数值量';
+      return { answer: wrong, perturbation: 'unit-confusion', note };
+    }
+    case 'text-attribute':
+      // No safe single-token perturbation exists for arbitrary normalized text; PAL pairs still use a wrong pointer.
+      return undefined;
+    case 'link-status':
+      return { answer: ev.status === 'Loaded' ? 'Unloaded' : 'Loaded', perturbation: 'wrong-link-status',
+        note: '把链接实例的文件加载状态判为另一种状态' };
+    case 'link-offset':
+      return { answer: round6((answer as number) + 1), perturbation: 'wrong-vector-length',
+        note: '把平移向量的长度多计 1 米' };
     case 'conversion':
       return typeof ev.feet === 'number'
         ? { answer: round6(ev.feet * 1000), perturbation: 'unit-confusion', note: '把英尺当作米换算' }
@@ -120,4 +149,3 @@ export function buildPreferencePairs(candidate: Candidate, chosenQra: { trace: s
   pairs.push({ view: 'pal-qra', perturbation: wrong.perturbation, chosen, rejected, chosenReward: c.reward, rejectedReward: r.reward });
   return pairs;
 }
-
