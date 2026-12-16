@@ -1,3 +1,4 @@
+import { registerBimDataset } from './bim-dataset/command.js';
 import { Command } from 'commander';
 import { basename, dirname, resolve } from 'node:path';
 import { build, validateOnly } from './build/index.js';
@@ -684,6 +685,8 @@ async function engineeringAction(work: () => Promise<void>) {
     process.exitCode = 1;
   }
 }
+
+registerBimDataset(program, engineeringAction);
 
 program.command('engineering-catalog <project>')
   .description('Inspect scoped objects and evidence references in a BIMDown directory or ZIP')
