@@ -1,0 +1,305 @@
+import { createHash } from 'node:crypto';
+import { openProjectText } from '../utils/project-package.js';
+import { objectId, type ObjectRef } from '../engineering/model-catalog.js';
+import profiles from './revit-profile.json';
+
+type Table = keyof typeof profiles;
+
+export type ChangeKind = 'added' | 'deleted' | 'modified' | 'recreated';
+
+export interface FieldDelta {
+  field: string;
+  before: string | number | null;
+  after: string | number | null;
+}
+
+export interface ChangeEvent {
+  kind: ChangeKind;
+  object: string;
+  replacedBy?: string;
+  category: string;
+  changedFields: FieldDelta[];
+  impactedChildren: string[];
+  reasonSource: 'change-log' | 'unrecorded';
+  reason: string | null;
+}
+
+export interface ChangeCandidate {
+  kind: 'change-kind' | 'change-count' | 'change-field' | 'change-impact';
+  evidence: object;
+  question: string;
+  answer: string | number;
+}
+
+type SnapshotRow = {
+  stableId: string;
+  refKey: string;
+  slashKey: string;
+  table: Table;
+  category: string;
+  hostedBy: string | null;
+  params: Record<string, number>;
+};
+
+const sha = (v: string) => createHash('sha256').update(v).digest('hex');
+const valid = (v: unknown): v is string => typeof v === 'string' && !!v.trim();
+
+function loadRevisionSnapshot(path: string): { source: 'revit-host' | 'ifc-import'; revision: string; rows: Map<string, SnapshotRow> } {
+  const read = openProjectText(path);
+  const rawMeta = read('project_metadata.json');
+  if (rawMeta === undefined) throw new Error('缺少项目文件 project_metadata.json');
+  const meta = JSON.parse(rawMeta);
+  if (!valid(meta?.engineering_revision)) throw new Error('缺少有效的 engineering_revision');
+  const revision = meta.engineering_revision;
+
+  const rawManifest = read('dataset_context/manifest.json');
+  const rows = new Map<string, SnapshotRow>();
+
+  if (rawManifest !== undefined) {
+    const manifest = JSON.parse(rawManifest);
+    const rawObjects = read('dataset_context/objects.jsonl');
+    if (rawObjects === undefined || manifest.modelRevision !== revision || manifest.objectsSha256 !== sha(rawObjects))
+      throw new Error('Revit 增强导出版本或摘要不一致');
+    for (const line of rawObjects.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const row = JSON.parse(line);
+      if (row.status !== 'observed') continue;
+      const ref: ObjectRef = row.object;
+      if (!Object.hasOwn(profiles, ref.table)) continue;
+      const table = ref.table as Table;
+      const params: Record<string, number> = {};
+      for (const p of row.parameters ?? []) {
+        if (p.status === 'present' && typeof p.metres === 'number' && Number.isFinite(p.metres)) {
+          const key = /^shared:/.test(p.key) ? 'shared:' + sha(p.key).slice(0, 8) : p.owner + ':' + p.key;
+          params[key] = p.metres;
+        }
+      }
+      rows.set(row.revitUniqueId, {
+        stableId: row.revitUniqueId,
+        refKey: objectId(ref),
+        slashKey: `${ref.scope}/${ref.table}/${ref.id}`,
+        table,
+        category: profiles[table].label,
+        hostedBy: valid(row.relations?.hostedBy) ? row.relations.hostedBy : null,
+        params,
+      });
+    }
+    return { source: 'revit-host', revision, rows };
+  }
+
+  const rawEvidence = read('engineering_evidence.json');
+  if (rawEvidence === undefined) throw new Error('缺少增强导出或 IFC 工程证据');
+  const evidence = JSON.parse(rawEvidence);
+  if (evidence?.version !== 1 || evidence.modelRevision !== revision || evidence.planarFrame !== 'ifc-import-xy' ||
+      !Array.isArray(evidence.observations))
+    throw new Error('IFC 工程证据版本或坐标系不一致');
+
+  for (const obs of evidence.observations) {
+    const ref: ObjectRef = obs?.object;
+    if (!ref || !Object.hasOwn(profiles, ref.table) || obs.qto?.synthetic === true) continue;
+    const table = ref.table as Table;
+    const expressId = obs.ifcSourceObjects?.[0]?.expressId;
+    const stableId = Number.isSafeInteger(expressId) && expressId > 0 ? 'ifc:' + expressId : 'ref:' + objectId(ref);
+    const params: Record<string, number> = {};
+    const addParam = (key: string, val: unknown) => {
+      if (typeof val === 'number' && Number.isFinite(val)) params[key] = val;
+    };
+    addParam('IFC_EXPORTED_ELEVATION', obs.modelFacts?.exportedElevationM);
+    addParam('IFC_NOMINAL_THICKNESS', obs.modelFacts?.nominalThicknessM);
+    addParam('IFC_NOMINAL_WIDTH', obs.modelFacts?.nominalWidthM);
+    addParam('IFC_NOMINAL_HEIGHT', obs.modelFacts?.nominalHeightM);
+    addParam('IFC_HOST_BASE_OFFSET', obs.modelFacts?.ifcOpeningPlacement?.hostBaseOffsetM);
+    addParam('IFC_ROOM_FINISH_HEIGHT', obs.qto?.finishHeightM);
+    const hostExpress = obs.modelFacts?.hostIfcObject?.expressId;
+    rows.set(stableId, {
+      stableId,
+      refKey: objectId(ref),
+      slashKey: `${ref.scope}/${ref.table}/${ref.id}`,
+      table,
+      category: profiles[table].label,
+      hostedBy: Number.isSafeInteger(hostExpress) && hostExpress > 0 ? 'ifc:' + hostExpress : null,
+      params,
+    });
+  }
+  return { source: 'ifc-import', revision, rows };
+}
+
+/**
+ * Compare two revisions of a project by stable source identity, distinguishing
+ * in-place modification from delete+recreate at the same scoped ref, and generating
+ * de-identified change & impact analysis candidates.
+ */
+export function buildChangePairs(
+  beforePath: string,
+  afterPath: string,
+  projectGroup: string,
+  options: { changeReasons?: Record<string, string> } = {},
+) {
+  if (!valid(projectGroup)) throw new Error('需要同源项目组');
+  const before = loadRevisionSnapshot(beforePath);
+  const after = loadRevisionSnapshot(afterPath);
+  if (before.source !== after.source) throw new Error('跨版本对比需要同源格式（Revit 或 IFC）');
+  if (before.revision === after.revision) throw new Error('两版修订号相同，无法构建跨版本变更对');
+
+  const aliases = new Map<string, string>();
+  const alias = (stableId: string) => {
+    if (!aliases.has(stableId)) aliases.set(stableId, 'E' + (aliases.size + 1));
+    return aliases.get(stableId)!;
+  };
+  for (const id of [...before.rows.keys(), ...after.rows.keys()].sort()) alias(id);
+
+  const reasons = options.changeReasons ?? {};
+  const lookupReason = (row: SnapshotRow): { reasonSource: 'change-log' | 'unrecorded'; reason: string | null } => {
+    const text = reasons[row.stableId] ?? reasons[row.refKey] ?? reasons[row.slashKey];
+    return valid(text) ? { reasonSource: 'change-log', reason: text.trim() } : { reasonSource: 'unrecorded', reason: null };
+  };
+
+  // Index hosted children by host stableId across both revisions for impact analysis
+  const childrenOf = new Map<string, Set<string>>();
+  for (const snap of [before.rows, after.rows]) {
+    for (const row of snap.values()) {
+      if (!row.hostedBy) continue;
+      let set = childrenOf.get(row.hostedBy);
+      if (!set) { set = new Set(); childrenOf.set(row.hostedBy, set); }
+      set.add(alias(row.stableId));
+    }
+  }
+
+  const deletedOnly = new Map<string, SnapshotRow>(); // refKey -> row
+  const addedOnly = new Map<string, SnapshotRow>();   // refKey -> row
+  const events: ChangeEvent[] = [];
+
+  for (const [id, rowA] of before.rows) {
+    const rowB = after.rows.get(id);
+    if (!rowB) {
+      deletedOnly.set(rowA.refKey, rowA);
+      continue;
+    }
+    const changedFields: FieldDelta[] = [];
+    const keys = new Set([...Object.keys(rowA.params), ...Object.keys(rowB.params)]);
+    for (const key of [...keys].sort()) {
+      const a = rowA.params[key] ?? null;
+      const b = rowB.params[key] ?? null;
+      if (a !== b && (a === null || b === null || Math.abs(a - b) > 1e-9)) {
+        changedFields.push({ field: key, before: a, after: b });
+      }
+    }
+    if (rowA.hostedBy !== rowB.hostedBy) {
+      changedFields.push({
+        field: 'hostedBy',
+        before: rowA.hostedBy ? alias(rowA.hostedBy) : null,
+        after: rowB.hostedBy ? alias(rowB.hostedBy) : null,
+      });
+    }
+    if (changedFields.length > 0) {
+      events.push({
+        kind: 'modified',
+        object: alias(id),
+        category: rowB.category,
+        changedFields,
+        impactedChildren: [...(childrenOf.get(id) ?? [])].sort(),
+        ...lookupReason(rowB),
+      });
+    }
+  }
+
+  for (const [id, rowB] of after.rows) {
+    if (!before.rows.has(id)) addedOnly.set(rowB.refKey, rowB);
+  }
+
+  // Detect delete + recreate at the same scoped ref with different stable identity
+  for (const [refKey, rowA] of deletedOnly) {
+    const rowB = addedOnly.get(refKey);
+    if (rowB && rowA.table === rowB.table) {
+      addedOnly.delete(refKey);
+      const impacted = new Set([...(childrenOf.get(rowA.stableId) ?? []), ...(childrenOf.get(rowB.stableId) ?? [])]);
+      events.push({
+        kind: 'recreated',
+        object: alias(rowA.stableId),
+        replacedBy: alias(rowB.stableId),
+        category: rowB.category,
+        changedFields: [],
+        impactedChildren: [...impacted].sort(),
+        ...lookupReason(rowB),
+      });
+    } else {
+      events.push({
+        kind: 'deleted',
+        object: alias(rowA.stableId),
+        category: rowA.category,
+        changedFields: [],
+        impactedChildren: [...(childrenOf.get(rowA.stableId) ?? [])].sort(),
+        ...lookupReason(rowA),
+      });
+    }
+  }
+
+  for (const rowB of addedOnly.values()) {
+    events.push({
+      kind: 'added',
+      object: alias(rowB.stableId),
+      category: rowB.category,
+      changedFields: [],
+      impactedChildren: [],
+      ...lookupReason(rowB),
+    });
+  }
+
+  // Generate change & impact QA candidates
+  const candidates: ChangeCandidate[] = [];
+  const byChangeKind: Record<ChangeKind, number> = { added: 0, deleted: 0, modified: 0, recreated: 0 };
+
+  for (const ev of events) {
+    byChangeKind[ev.kind]++;
+    candidates.push({
+      kind: 'change-kind',
+      evidence: ev,
+      question: `在前后版本变更记录中，对象 ${ev.object}（${ev.category}）的变更类型是什么？（added / deleted / modified / recreated）`,
+      answer: ev.kind,
+    });
+    for (const delta of ev.changedFields) {
+      if (delta.after === null) continue;
+      candidates.push({
+        kind: 'change-field',
+        evidence: { object: ev.object, category: ev.category, delta },
+        question: `对象 ${ev.object} 的字段 ${delta.field} 在变更后的新值是什么？`,
+        answer: delta.after,
+      });
+    }
+    if (ev.impactedChildren.length > 0) {
+      candidates.push({
+        kind: 'change-impact',
+        evidence: { object: ev.object, kind: ev.kind, impactedChildren: ev.impactedChildren },
+        question: `对象 ${ev.object} 发生 ${ev.kind} 变更时，受影响的宿主子对象共有几个？`,
+        answer: ev.impactedChildren.length,
+      });
+    }
+  }
+
+  for (const kind of ['added', 'deleted', 'modified', 'recreated'] as const) {
+    if (byChangeKind[kind] === 0) continue;
+    candidates.push({
+      kind: 'change-count',
+      evidence: { events: events.map(e => ({ object: e.object, kind: e.kind, category: e.category })) },
+      question: `所列跨版本变更记录中，类型为 ${kind} 的对象有几个？`,
+      answer: byChangeKind[kind],
+    });
+  }
+
+  return {
+    manifest: {
+      version: 1,
+      source: before.source,
+      projectGroup: sha(projectGroup.trim()),
+      beforeRevisionDigest: sha(before.revision),
+      afterRevisionDigest: sha(after.revision),
+      beforeCount: before.rows.size,
+      afterCount: after.rows.size,
+      byChangeKind,
+      recordedReasons: events.filter(e => e.reasonSource === 'change-log').length,
+      candidates: candidates.length,
+    },
+    events,
+    candidates,
+  };
+}

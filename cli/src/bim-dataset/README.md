@@ -98,3 +98,47 @@ node cli/dist/cli.js bim-dataset project .data/export.zip .data/review-v1 --grou
 ```sh
 node scripts/check-dataset-geometry.mjs .data/review-v1
 ```
+
+### IFC 导出接入共用关系图（`source: "ifc-import"`）
+
+`bim-dataset project` 现可自动识别两类输入包：含 `dataset_context/manifest.json` 的 Revit 增强导出，以及由 `bimdown import-ifc` 生成、含 `engineering_evidence.json`（`planarFrame: "ifc-import-xy"`）与 `underlays/ifc/<scope>/space.geojson` 的 IFC 导出（目录或 ZIP）。
+
+- `graph.jsonl` 与 Revit 共用 `instanceOf`、`hostedBy`、`belongsToLevel` 边及局部 `E#` 编号，不暴露 `expressId`、`globalId`、对象名或作用域路径。多目标冲突的 `expressId` 不做猜测，合成机电节点（`qto.synthetic`）跳过不计为原生对象。
+- 参数读取 `IFC_EXPORTED_ELEVATION`、`IFC_NOMINAL_THICKNESS`、`IFC_NOMINAL_WIDTH`、`IFC_NOMINAL_HEIGHT`、`IFC_HOST_BASE_OFFSET`、`IFC_ROOM_FINISH_HEIGHT`，保留显式零值，缺失值记为 `absent` 不补零，支持米到毫米换算。
+- `spatial.jsonl` 基于 `IfcRelSpaceBoundary` 输出无阶段（`unphased`）门邻接边与房间-墙边界引用，复用 `boundary-count`、`neighbor-count`、`room-chain`、`filtered-count`；未绑定或超上下文端点输出显式状态码（`no-space-boundary`、`not-exported`、`outside-context`）。
+- `geometry.jsonl` 采用 `ifc-space-footprint-xy@1` 与 `underlays/ifc/<scope>/space.geojson`（`boundary_basis: "ifc-space-footprint"`），不与 Revit 完成面轮廓混同，支持孔洞扣减、跨层投影求交、高低标高比较与 `scripts/check-dataset-geometry.mjs` 独立复算。
+- 跨楼栋与阶段适用性：当楼层或房间证据包含楼栋归属（如 IFC `IfcBuilding` 聚合或 `buildingAmbiguous`）或阶段标识时，跨楼栋（`different-buildings`）、楼栋归属冲突（`ambiguous-building`）及跨阶段（`different-phases`）房间对会自动阻断投影求交并记录诊断。
+
+### 计算轨迹、项目级切分与冻结打包（manifest v2）
+
+`bim-dataset package`（库函数 `packageProjectDataset`）将一份或多份 `bim-dataset project` 审核目录（兼容 Revit 与 IFC 混合输入）打包为三视图 SFT（`text-qa`、`text-qra`、`pal-qra`）、受控偏好对（`preference`）和可验证奖励（`rlvr`）数据集：
+
+```sh
+node cli/dist/cli.js bim-dataset package .data/frozen-v1 .data/review-a .data/review-b \
+  --approved-groups P000128 P000256
+```
+
+- **授权门禁**：默认拒绝 `trainingPermission: "pending"` 的未授权项目组；仅当通过 `--approved-groups` 显式授权时分配至 `train` / `val` / `test`。本地开发试跑可加 `--allow-pending`，但只输出 `dev-unapproved` 集合。
+- **项目组隔离与去重**：按 `projectGroup` 哈希确定性分配集合，同一项目组的不同版本或 Revit/IFC 双源不跨集合，且在组内按内容摘要去重。
+- **C3 注册工具与可复核轨迹**：为全部 14 类候选生成逐步 `trace` 与 `rationale`（轮廓面积题会独立复算外环与孔洞面积），并通过 `bim-project-tools@1`（13 个纯函数工具，JSON Pointer 绑定证据）执行复算验证参考计划，记录 `executionDigest`。
+- **受控偏好对与可验证奖励**：`preference.jsonl` 为每题生成经 `bim-project-reward@1` 复核的 `text-qra` 与 `pal-qra` 正负对比样本（涵盖单位混淆、漏扣孔洞、单条件过滤、缺证推断室外、错误证据指针、未注册工具版本等单点扰动）；`rlvr.jsonl` 冻结参考答案、计划与执行摘要。
+- **脱敏审计**：逐条扫描宿主机路径（`/Users/`、`/home/`、`C:\`）、源文件后缀（`.rvt` / `.ifc` / `.dwg`）、原始 UUID 及 `--forbid` 指定禁用词，命中即失败关闭；清单记录每个输出文件的 SHA-256 摘要。
+
+### 冻结项目集评测与 C3 受控执行
+
+`bim-dataset evaluate-project`（库函数 `loadProjectSplit` / `evaluateProjectSplit`）读取 `bim-dataset package` 产出的冻结留出集，对本机 Ollama 模型执行独立零样本评测：
+
+```sh
+node cli/dist/cli.js bim-dataset evaluate-project .data/frozen-v1 \
+  --split test --model gemma4:12b -o .data/frozen-v1/eval-gemma4-12b.json
+```
+
+- 拒绝加载 `train` 集合，加载前逐文件核对 SHA-256 摘要并重新执行每条参考计划校验 `executionDigest`。
+- `pal-qra` 视图只执行通过 C3 门禁（`C3-03` / `C3-04` / `C3-06` / `C3-07`）的注册工具计划，以工具执行结果作为采纳答案，不采信模型自述数值。
+- 报告汇总 `correct`、`localization`、`numerical`、`falseBindingOnMissing`（缺证误绑定，奖励 `-1`）、`abstainedOnComputable`、`formatFailures`（奖励 `-0.5`）、`meanReward`、`planExecuted`、`planRejectedByGate` 及按 `byKind` / `bySource` 分层指标。
+
+### 阶段 4：图模对齐、跨版本变更对与受控操作沙盒
+
+- **视图对象对齐（`view-align`）**：`node cli/dist/cli.js bim-dataset view-align <project-dir> <level-id> <output-dir> [--image-size 1024]`。调用现有 `renderLevel` 渲染平面 SVG，按 `viewBox` 与 `scale(1,-1)` 映射每个可见对象到局部米制包围盒、像素包围盒及归一化包围盒，标记后绘制重叠的遮挡抽检项（`needsOcclusionReview`），输出去标识的 `view-locate` / `view-count` / `view-overlap` 候选，默认状态为 `pending-human-spot-check`。
+- **跨版本变更对（`diff-revisions`）**：`node cli/dist/cli.js bim-dataset diff-revisions <before> <after> <output-dir> --group <code> [--reasons reasons.json]`。兼容 Revit 与 IFC 双源（目录或 ZIP），按稳定源标识（`revitUniqueId` / `expressId`）对比前后两版，区分 `added`、`deleted`、`modified` 与同位置不同稳定标识的 `recreated`（复制重建），追踪宿主变更波及的子构件（`impactedChildren`）；变更原因仅引用显式传入的变更记录（否则为 `unrecorded`）。
+- **智能体受控操作沙盒（`sandbox-replay`）**：`node cli/dist/cli.js bim-dataset sandbox-replay <project-dir> <op.json> -o <report.json> [--allowed-tables door wall]`。在隔离临时副本中校验并回放白名单操作（`update-param` / `add-row` / `delete-row`），校验目标表范围、前置值（`expectedBefore`）、宿主依赖保护（未允许级联时拒绝删除仍有门窗引用的墙）与后置不变量，并自动执行回滚及逐文件 SHA-256 还原验证（`rollbackVerified`），绝不修改原始项目目录。

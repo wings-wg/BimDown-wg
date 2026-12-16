@@ -1,0 +1,269 @@
+import { createHash } from 'node:crypto';
+import { polygonArea } from '../area/index.js';
+import { readPropertyPolygon } from '../area/property-room-evidence.js';
+import type { Candidate } from './project.js';
+
+/**
+ * C3 registered tools for project review candidates. Tools are pure functions over the
+ * candidate's own local evidence. A plan may only reference evidence through JSON pointers
+ * and literal arguments that pass the registered contract; nothing proposed by a model is
+ * evaluated as code.
+ */
+export const PROJECT_TOOLSET = 'bim-project-tools@1';
+
+type PortKind = 'number' | 'id' | 'id-list' | 'rings' | 'side' | 'node' | 'rows' | 'edges' | 'elevation-pair';
+type ArgKind = 'id' | 'text';
+type Value = string | number;
+type Tool = {
+  id: string;
+  description: string;
+  inputs: Readonly<Record<string, PortKind>>;
+  args: Readonly<Record<string, ArgKind>>;
+  run: (inputs: Record<string, any>, args: Record<string, string>) => Value;
+};
+
+export type PlanStep = { tool: string; inputs: Record<string, string>; args?: Record<string, string> };
+export type Gate = 'C3-03' | 'C3-04' | 'C3-06' | 'C3-07';
+export type PlanExecution =
+  | { status: 'executed'; result: Value; steps: ExecutedStep[]; executionDigest: string }
+  | { status: 'rejected' | 'execution-failed'; gate: Gate; code: string; step?: number };
+export type ExecutedStep = {
+  tool: string;
+  inputs: Record<string, { path: string; digest: string }>;
+  args: Record<string, string>;
+  output: Value;
+};
+
+const ID = /^[A-Z]{1,2}\d+$/;
+const round6 = (n: number) => Number(n.toFixed(6));
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
+const isId = (v: unknown): v is string => typeof v === 'string' && ID.test(v);
+const isRing = (r: unknown) => Array.isArray(r) && r.length >= 4 &&
+  r.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite));
+
+const kinds: Record<PortKind, (v: unknown) => boolean> = {
+  number: v => typeof v === 'number' && Number.isFinite(v),
+  id: isId,
+  'id-list': v => Array.isArray(v) && v.every(isId),
+  rings: v => Array.isArray(v) && v.length > 0 && v.every(isRing),
+  side: v => isObj(v) && typeof v.status === 'string' && (v.room === undefined || isId(v.room)),
+  node: v => isObj(v) && isId(v.object) && isObj(v.edges),
+  rows: v => Array.isArray(v) && v.every(r => isObj(r) && isId(r.object) && typeof r.category === 'string' && isId(r.level)),
+  edges: v => Array.isArray(v) && v.every(e => isObj(e) && isId(e.door) && Array.isArray(e.rooms) &&
+    e.rooms.length === 2 && e.rooms.every(isId)),
+  'elevation-pair': v => Array.isArray(v) && v.length === 2 &&
+    v.every(p => isObj(p) && isId(p.room) && typeof p.projectElevationM === 'number' && Number.isFinite(p.projectElevationM)),
+};
+const argKinds: Record<ArgKind, (v: unknown) => boolean> = {
+  id: isId,
+  text: v => typeof v === 'string' && v.length > 0 && v.length <= 32,
+};
+
+function polygon(rings: number[][][]) {
+  return readPropertyPolygon({ type: 'Polygon', coordinates: rings }, 1).polygon;
+}
+
+const tools: Tool[] = [
+  { id: 'read_length_m@1', description: '读取一个以米为单位的长度参数', inputs: { value: 'number' }, args: {},
+    run: ({ value }) => value },
+  { id: 'metres_to_mm@1', description: '米换算毫米，保留六位小数', inputs: { value: 'number' }, args: {},
+    run: ({ value }) => round6(value * 1000) },
+  { id: 'feet_to_mm@1', description: '英尺换算毫米（1 ft = 304.8 mm），保留六位小数', inputs: { value: 'number' }, args: {},
+    run: ({ value }) => round6(value * 304.8) },
+  { id: 'read_edge@1', description: '读取一条原生关系边的目标标识', inputs: { target: 'id' }, args: {},
+    run: ({ target }) => target },
+  { id: 'two_hop_level@1', description: '沿 hostedBy 到宿主节点，再读取宿主的 belongsToLevel',
+    inputs: { host: 'id', hostNode: 'node' }, args: {},
+    run: ({ host, hostNode }) => {
+      if (hostNode.object !== host || !isId(hostNode.edges.belongsToLevel)) throw new Error('host-mismatch');
+      return hostNode.edges.belongsToLevel;
+    } },
+  { id: 'count_distinct@1', description: '统计标识列表中不同标识的数量', inputs: { items: 'id-list' }, args: {},
+    run: ({ items }) => new Set(items).size },
+  { id: 'filter_count@1', description: '按楼层和类别双条件统计对象', inputs: { rows: 'rows' },
+    args: { level: 'id', category: 'text' },
+    run: ({ rows }, { level, category }) =>
+      new Set(rows.filter((r: any) => r.level === level && r.category === category).map((r: any) => r.object)).size },
+  { id: 'read_room_side@1', description: '读取门窗一侧的房间绑定；未绑定时返回状态码', inputs: { side: 'side' }, args: {},
+    run: ({ side }) => side.room ?? side.status },
+  { id: 'neighbor_count@1', description: '按门邻接边统计某房间不同相邻房间数', inputs: { edges: 'edges' }, args: { room: 'id' },
+    run: ({ edges }, { room }) => new Set(edges.filter((e: any) => e.rooms.includes(room))
+      .flatMap((e: any) => e.rooms).filter((r: string) => r !== room)).size },
+  { id: 'walk_rooms@1', description: '从起点房间依次沿两扇门对应的无向边行走，返回终点房间',
+    inputs: { edges: 'edges' }, args: { start: 'id', door1: 'id', door2: 'id' },
+    run: ({ edges }, { start, door1, door2 }) => {
+      let at = start;
+      for (const door of [door1, door2]) {
+        const edge = edges.find((e: any) => e.door === door && e.rooms.includes(at));
+        if (!edge || edge.rooms[0] === edge.rooms[1]) throw new Error('no-edge');
+        at = edge.rooms[0] === at ? edge.rooms[1] : edge.rooms[0];
+      }
+      return at;
+    } },
+  { id: 'polygon_area@1', description: '计算多边形（首环外环、其余孔洞）水平面积，m²，六位小数',
+    inputs: { rings: 'rings' }, args: {},
+    run: ({ rings }) => {
+      const area = polygonArea(rings);
+      if (!Number.isFinite(area) || area <= 0) throw new Error('invalid-polygon');
+      return round6(area);
+    } },
+  { id: 'polygon_intersection_area@1', description: '计算两个同坐标多边形的水平交集面积，m²，六位小数',
+    inputs: { a: 'rings', b: 'rings' }, args: {},
+    run: ({ a, b }) => round6(polygon(a).intersection(polygon(b)).getArea()) },
+  { id: 'higher_room@1', description: '比较两房间项目标高，返回较高者；相等时失败',
+    inputs: { pair: 'elevation-pair' }, args: {},
+    run: ({ pair }) => {
+      const [x, y] = pair;
+      if (x.projectElevationM === y.projectElevationM) throw new Error('equal-elevations');
+      return x.projectElevationM > y.projectElevationM ? x.room : y.room;
+    } },
+];
+export const projectTools: ReadonlyMap<string, Tool> = new Map(tools.map(t => [t.id, t]));
+
+/** Contract text for prompts. Executors are intentionally not exposed. */
+export function toolCatalog() {
+  return tools.map(({ id, description, inputs, args }) => ({ id, description, inputs, args }));
+}
+
+/** Resolve an RFC 6901 JSON pointer against own properties only. */
+export function resolvePointer(root: unknown, pointer: string): { found: boolean; value?: unknown } {
+  if (pointer === '') return { found: true, value: root };
+  if (typeof pointer !== 'string' || !pointer.startsWith('/')) return { found: false };
+  let current: unknown = root;
+  for (const raw of pointer.slice(1).split('/')) {
+    const key = raw.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') return { found: false };
+    if (Array.isArray(current)) {
+      if (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= current.length) return { found: false };
+      current = current[Number(key)];
+    } else if (isObj(current) && Object.hasOwn(current, key)) {
+      current = current[key];
+    } else return { found: false };
+  }
+  return { found: true, value: current };
+}
+
+/** Enumerate pointers (depth-limited) whose values satisfy a port kind. */
+export function pointersOfKind(root: unknown, kind: PortKind, depth = 4): string[] {
+  const out: string[] = [];
+  const walk = (value: unknown, path: string, level: number) => {
+    if (kinds[kind](value)) out.push(path);
+    if (level >= depth) return;
+    if (Array.isArray(value)) value.forEach((v, i) => walk(v, path + '/' + i, level + 1));
+    else if (isObj(value)) for (const [k, v] of Object.entries(value))
+      walk(v, path + '/' + k.replace(/~/g, '~0').replace(/\//g, '~1'), level + 1);
+  };
+  walk(root, '', 0);
+  return out;
+}
+
+/** Validate every step against the registered contracts, then execute deterministically. */
+export function executePlan(evidence: unknown, plan: unknown): PlanExecution {
+  if (!Array.isArray(plan) || plan.length < 1 || plan.length > 4)
+    return { status: 'rejected', gate: 'C3-06', code: 'invalid-plan-shape' };
+  const resolved: { tool: Tool; inputs: Record<string, unknown>; args: Record<string, string>; paths: Record<string, string> }[] = [];
+  for (const [index, step] of plan.entries()) {
+    if (!isObj(step) || typeof step.tool !== 'string' || !projectTools.has(step.tool))
+      return { status: 'rejected', gate: 'C3-03', code: 'unregistered-tool-version', step: index };
+    const tool = projectTools.get(step.tool)!;
+    const inputs = step.inputs, args = step.args ?? {};
+    if (!isObj(inputs) || !isObj(args) ||
+        Object.keys(inputs).sort().join() !== Object.keys(tool.inputs).sort().join() ||
+        Object.keys(args).sort().join() !== Object.keys(tool.args).sort().join())
+      return { status: 'rejected', gate: 'C3-04', code: 'invalid-ports', step: index };
+    const values: Record<string, unknown> = {};
+    for (const [port, kind] of Object.entries(tool.inputs)) {
+      const ref = resolvePointer(evidence, inputs[port]);
+      if (!ref.found || !kinds[kind](ref.value))
+        return { status: 'rejected', gate: 'C3-04', code: 'invalid-input-type-or-reference', step: index };
+      values[port] = ref.value;
+    }
+    for (const [name, kind] of Object.entries(tool.args)) {
+      if (!argKinds[kind](args[name])) return { status: 'rejected', gate: 'C3-04', code: 'invalid-argument', step: index };
+    }
+    resolved.push({ tool, inputs: values, args: args as Record<string, string>, paths: inputs as Record<string, string> });
+  }
+  const steps: ExecutedStep[] = [];
+  for (const [index, { tool, inputs, args, paths }] of resolved.entries()) {
+    let output: Value;
+    try { output = tool.run(inputs, args); }
+    catch (error) {
+      return { status: 'execution-failed', gate: 'C3-07', code: error instanceof Error ? error.message : 'tool-error', step: index };
+    }
+    if (!(typeof output === 'string' || (typeof output === 'number' && Number.isFinite(output))))
+      return { status: 'execution-failed', gate: 'C3-07', code: 'invalid-output', step: index };
+    steps.push({ tool: tool.id, args: { ...args }, output,
+      inputs: Object.fromEntries(Object.keys(tool.inputs).map(port => [port, { path: paths[port], digest: digest(inputs[port]) }])) });
+  }
+  const result = steps[steps.length - 1].output;
+  return { status: 'executed', result, steps,
+    executionDigest: digest({ toolset: PROJECT_TOOLSET, evidence: digest(evidence), steps }) };
+}
+
+const relationKeys: Record<string, string> = { 类型: 'instanceOf', 宿主: 'hostedBy', 所属楼层: 'belongsToLevel' };
+function match(question: string, pattern: RegExp) {
+  const m = question.match(pattern);
+  if (!m) throw new Error('无法从题面模板解析参考计划参数');
+  return m;
+}
+
+/** Deterministic reference plan per candidate kind. Verified by execution against the candidate answer. */
+export function referencePlan(candidate: Candidate): PlanStep[] {
+  const ev = candidate.evidence as Record<string, any>;
+  const q = candidate.question;
+  switch (candidate.kind) {
+    case 'attribute': return [{ tool: 'read_length_m@1', inputs: { value: '/metres' } }];
+    case 'conversion': return typeof ev.feet === 'number'
+      ? [{ tool: 'feet_to_mm@1', inputs: { value: '/feet' } }]
+      : [{ tool: 'metres_to_mm@1', inputs: { value: '/metres' } }];
+    case 'relation': {
+      const key = relationKeys[match(q, /的(类型|宿主|所属楼层)标识是什么/)[1]];
+      return [{ tool: 'read_edge@1', inputs: { target: '/edges/' + key } }];
+    }
+    case 'two-hop': return [{ tool: 'two_hop_level@1', inputs: { host: '/nodes/0/edges/hostedBy', hostNode: '/nodes/1' } }];
+    case 'count': return [{ tool: 'count_distinct@1', inputs: { items: '/objects' } }];
+    case 'boundary-count': return [{ tool: 'count_distinct@1', inputs: { items: '/walls' } }];
+    case 'filtered-count': {
+      const [, level, category] = match(q, /所属楼层为 (\S+) 且类别为“([^”]+)”/);
+      return [{ tool: 'filter_count@1', inputs: { rows: '/rows' }, args: { level, category } }];
+    }
+    case 'room-side':
+    case 'missing-room': {
+      if (ev.from !== undefined || ev.to !== undefined) {
+        const label = match(q, /的 (FromRoom|ToRoom) 对应/)[1];
+        return [{ tool: 'read_room_side@1', inputs: { side: label === 'FromRoom' ? '/from' : '/to' } }];
+      }
+      return [{ tool: 'read_room_side@1', inputs: { side: '' } }];
+    }
+    case 'neighbor-count': {
+      const room = match(q, /两侧绑定，(E\d+) 与几个不同的房间直接相邻/)[1];
+      return [{ tool: 'neighbor_count@1', inputs: { edges: '/edges' }, args: { room } }];
+    }
+    case 'room-chain': {
+      const [, start, door1, door2] = match(q, /从 (\S+) 依次沿门 (\S+) 和 (\S+) 对应的边/);
+      return [{ tool: 'walk_rooms@1', inputs: { edges: '/edges' }, args: { start, door1, door2 } }];
+    }
+    case 'footprint-area': return [{ tool: 'polygon_area@1', inputs: { rings: '/ringsM' } }];
+    case 'projection-area':
+      return [{ tool: 'polygon_intersection_area@1', inputs: { a: '/footprints/0/ringsM', b: '/footprints/1/ringsM' } }];
+    case 'higher-level': return [{ tool: 'higher_room@1', inputs: { pair: '/pair' } }];
+  }
+}
+
+const NUMERIC_TOLERANCE = 1e-6 + 1e-9;
+export function sameAnswer(left: unknown, right: unknown) {
+  if (typeof right === 'number') return typeof left === 'number' && Math.abs(left - right) <= NUMERIC_TOLERANCE;
+  return typeof left === 'string' && typeof right === 'string' && left.trim() === right;
+}
+
+/** Build and verify the reference plan; fail closed if re-execution disagrees with the frozen answer. */
+export function verifiedReferencePlan(candidate: Candidate) {
+  const plan = referencePlan(candidate);
+  const execution = executePlan(candidate.evidence, plan);
+  if (execution.status !== 'executed' || !sameAnswer(execution.result, candidate.answer))
+    throw new Error('参考计划复算与答案不一致：' + candidate.kind);
+  return { plan, execution };
+}
+
+export { kinds as portKinds, type PortKind };

@@ -6,6 +6,13 @@ import { evaluateDataset, openOllamaBaseline } from './evaluate.js';
 import { compareRsi, prepareRsi } from './rsi.js';
 import { buildPilotDataset } from './pilot.js';
 import { buildProjectCandidates } from './project.js';
+import { packageProjectDataset, type DatasetSplit, type PackageView } from './package.js';
+import { evaluateProjectSplit, loadProjectSplit } from './project-evaluate.js';
+import type { ProjectView } from './project-reward.js';
+import { buildViewAlignment } from './view-alignment.js';
+import { buildChangePairs } from './change-pairs.js';
+import { replayAgentOperation } from './agent-sandbox.js';
+import { createHash } from 'node:crypto';
 
 const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
 const write = (file: string, data: unknown) => writeFileSync(file, JSON.stringify(data, null, 2) + '\n', { flag: 'wx' });
@@ -24,6 +31,33 @@ export function registerBimDataset(program: Command, action: (work: () => Promis
       writeFileSync(join(output, 'candidates.jsonl'), candidates.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' });
       write(join(output, 'manifest.json'), manifest);
       console.log(`${candidates.length} review candidates, ${manifest.failed} failed objects, training permission pending`);
+    }));
+  dataset.command('package <output-dir> <review-dirs...>')
+    .description('Freeze project-group-isolated, trace-verified Text-QA & Text-QRA datasets from review directories')
+    .option('--approved-groups <codes...>', 'Authorized project group codes or SHA-256 digests')
+    .option('--allow-pending', 'Package unapproved review directories into a local dev-unapproved split only')
+    .option('--forbid <tokens...>', 'Extra forbidden tokens that must fail de-identification audit')
+    .action((output, reviewDirs, options) => action(async () => {
+      const result = packageProjectDataset(reviewDirs, {
+        approvedGroups: options.approvedGroups,
+        allowPending: Boolean(options.allowPending),
+        forbidPatterns: options.forbid,
+      });
+      mkdirSync(output);
+      const files: Record<string, string> = {};
+      const emit = (name: string, rows: unknown[]) => {
+        if (!rows.length) return;
+        const text = rows.map(row => JSON.stringify(row)).join('\n') + '\n';
+        writeFileSync(join(output, name), text, { flag: 'wx' });
+        files[name] = createHash('sha256').update(text).digest('hex');
+      };
+      for (const split of Object.keys(result.splits) as DatasetSplit[]) {
+        for (const view of ['text-qa', 'text-qra', 'pal-qra'] as PackageView[]) emit(`${split}.${view}.jsonl`, result.splits[split][view]);
+        emit(`${split}.preference.jsonl`, result.preference[split]);
+        emit(`${split}.rlvr.jsonl`, result.rlvr[split]);
+      }
+      write(join(output, 'manifest.json'), { ...result.manifest, files });
+      console.log(`${result.manifest.emitted} examples packaged (${result.manifest.deduplicated} deduplicated), audit passed`);
     }));
   dataset.command('build <benchmarks> <output-dir>')
     .description('Build the JT-11, GG-12 and JG-03 synthetic pilot dataset')
@@ -57,6 +91,61 @@ export function registerBimDataset(program: Command, action: (work: () => Promis
         onRow: row => process.stderr.write(`${row.family} ${row.view} ${row.status}\n`) });
       write(opts.output, report);
       if (report.rows.some(row => row.status === 'request-error')) process.exitCode = 1;
+    }));
+  dataset.command('evaluate-project <package-dir>')
+    .description('Evaluate an installed Ollama model on a frozen project split with verifiable rewards and C3 execution')
+    .requiredOption('--model <name>', 'Exact installed Ollama model tag')
+    .requiredOption('-o, --output <file>', 'New JSON report path')
+    .option('--split <name>', 'Frozen split (val, test or dev-unapproved; train is refused)', 'test')
+    .option('--endpoint <url>', 'Local Ollama endpoint', 'http://127.0.0.1:11434')
+    .option('--timeout-ms <ms>', 'Per-request timeout', '120000')
+    .option('--limit <n>', 'Evaluate only the first n frozen items')
+    .option('--views <names...>', 'Requested views (text-qa, text-qra, pal-qra)', ['text-qra', 'pal-qra'])
+    .action((packageDir, opts) => action(async () => {
+      const { rows, datasetDigest } = loadProjectSplit(packageDir, opts.split);
+      const limit = opts.limit === undefined ? rows.length : Number(opts.limit);
+      if (!Number.isInteger(limit) || limit < 1) throw new Error('--limit 须为正整数');
+      const { model, complete } = await openOllamaBaseline(opts.endpoint, opts.model, Number(opts.timeoutMs));
+      const report = await evaluateProjectSplit(rows.slice(0, limit), complete, { views: opts.views as ProjectView[],
+        model: { ...model, limit }, datasetDigest, split: opts.split,
+        onRow: row => process.stderr.write(`${row.kind} ${row.view} ${row.status}\n`) });
+      write(opts.output, report);
+      if (report.rows.some(row => row.status === 'request-error')) process.exitCode = 1;
+    }));
+  dataset.command('view-align <project-dir> <level-id> <output-dir>')
+    .description('Align rendered SVG plan primitives with level GeoJSON objects for multimodal grounding')
+    .option('--image-size <px>', 'Target max pixel dimension (64-8192)', '1024')
+    .action((projectDir, levelId, outputDir, opts) => action(async () => {
+      const result = buildViewAlignment(projectDir, levelId, { imageSize: Number(opts.imageSize) });
+      mkdirSync(outputDir);
+      writeFileSync(join(outputDir, 'plan.svg'), result.svg, { flag: 'wx' });
+      writeFileSync(join(outputDir, 'objects.jsonl'), result.objects.map(r => JSON.stringify(r)).join('\n') + '\n', { flag: 'wx' });
+      writeFileSync(join(outputDir, 'candidates.jsonl'), result.candidates.map(r => JSON.stringify(r)).join('\n') + '\n', { flag: 'wx' });
+      write(join(outputDir, 'manifest.json'), result.manifest);
+      console.log(`${result.manifest.visibleObjects} aligned objects, ${result.manifest.occlusionFlagged} flagged for occlusion review`);
+    }));
+  dataset.command('diff-revisions <before-dir-or-zip> <after-dir-or-zip> <output-dir>')
+    .description('Build de-identified cross-revision change pairs distinguishing modify vs recreate')
+    .requiredOption('--group <code>', 'Opaque group code shared by both revisions')
+    .option('--reasons <json-file>', 'Optional JSON map of recorded change reasons (refKey or stableId -> reason)')
+    .action((beforePath, afterPath, outputDir, opts) => action(async () => {
+      const changeReasons = opts.reasons ? read(opts.reasons) : undefined;
+      const result = buildChangePairs(beforePath, afterPath, opts.group, { changeReasons });
+      mkdirSync(outputDir);
+      writeFileSync(join(outputDir, 'events.jsonl'), result.events.map(r => JSON.stringify(r)).join('\n') + '\n', { flag: 'wx' });
+      writeFileSync(join(outputDir, 'candidates.jsonl'), result.candidates.map(r => JSON.stringify(r)).join('\n') + '\n', { flag: 'wx' });
+      write(join(outputDir, 'manifest.json'), result.manifest);
+      console.log(`${result.events.length} change events, ${result.candidates.length} candidates`);
+    }));
+  dataset.command('sandbox-replay <project-dir> <operation-json>')
+    .description('Replay a typed agent edit operation in an isolated sandbox and verify rollback')
+    .requiredOption('-o, --output <file>', 'New JSON replay report path')
+    .option('--allowed-tables <tables...>', 'Optional whitelist of tables allowed for mutation')
+    .action((projectDir, opPath, opts) => action(async () => {
+      const result = replayAgentOperation(projectDir, read(opPath), { allowedTables: opts.allowedTables });
+      write(opts.output, result);
+      if (result.status !== 'applied-and-rolled-back') process.exitCode = 1;
+      console.log(`${result.status} (${result.code}), rollbackVerified=${result.rollbackVerified}`);
     }));
   const rsi = dataset.command('rsi').description('Prepare development pairs and compare the structured PAL experiment');
   rsi.command('prepare <dataset-json> <baseline-report> <output-dir>')

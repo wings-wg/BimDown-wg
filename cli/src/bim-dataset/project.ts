@@ -3,6 +3,7 @@ import { openProjectText } from '../utils/project-package.js';
 import { parseCsvText } from '../utils/csv-text.js';
 import { spatialEvidence, type SourceNode } from './spatial.js';
 import { geometryEvidence } from './geometry.js';
+import { buildIfcProjectCandidates } from './ifc-project.js';
 import profiles from './revit-profile.json';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -10,7 +11,8 @@ const valid = (value: unknown): value is string => typeof value === 'string' && 
 const statuses = ['present', 'absent', 'unset', 'unsupported', 'owner-unavailable', 'extraction-failed'];
 const relations = { instanceOf: '类型', hostedBy: '宿主', belongsToLevel: '所属楼层' };
 type Table = keyof typeof profiles;
-type Node = { object: string; category: string; edges: Record<string, string> };
+export type GraphNode = { object: string; category: string; edges: Record<string, string> };
+type Node = GraphNode;
 export type Candidate = {
   kind: 'attribute' | 'conversion' | 'relation' | 'count' | 'two-hop' | 'filtered-count' |
     'room-side' | 'missing-room' | 'neighbor-count' | 'boundary-count' | 'room-chain' |
@@ -58,7 +60,15 @@ export function buildProjectCandidates(path: string, projectGroup: string) {
     return text;
   }
   const meta = JSON.parse(required('project_metadata.json'));
-  const manifest = JSON.parse(required('dataset_context/manifest.json'));
+  const rawContextManifest = read('dataset_context/manifest.json');
+  if (rawContextManifest === undefined) {
+    const rawEvidence = read('engineering_evidence.json');
+    if (rawEvidence !== undefined) {
+      return buildIfcProjectCandidates(read, meta, rawEvidence, projectGroup, { csvIds: ids, filteredCounts });
+    }
+    throw new Error('缺少项目文件 dataset_context/manifest.json');
+  }
+  const manifest = JSON.parse(rawContextManifest);
   const text = required('dataset_context/objects.jsonl');
   if (![1, 2].includes(manifest.version) || manifest.source !== 'revit-host' || !valid(meta.engineering_revision) ||
       manifest.modelRevision !== meta.engineering_revision || manifest.objectsSha256 !== hash(text) ||
@@ -183,7 +193,7 @@ export function buildProjectCandidates(path: string, projectGroup: string) {
   const byKind: Record<string, number> = {};
   for (const { kind } of candidates) byKind[kind] = (byKind[kind] ?? 0) + 1;
   return {
-    manifest: { version: 4, contextVersion: manifest.version, byTable, edgeCount, resolvedEdges, geometry: geometry.summary,
+    manifest: { version: 4, source: 'revit-host' as const, contextVersion: manifest.version, byTable, edgeCount, resolvedEdges, geometry: geometry.summary,
       spatial: spatial.summary, evidenceSha256: raw === undefined ? null : hash(raw), byKind,
       sharedKeys: sharedKeys.size, split: 'review-only', trainingPermission: 'pending', projectGroup: hash(projectGroup.trim()),
       revisionDigest: hash(meta.engineering_revision), objectsSha256: hash(text), count: seen.size, failed, missingRelations,

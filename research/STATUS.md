@@ -877,3 +877,58 @@ CLI ESM 与类型声明构建通过，81 个 Vitest 文件的 358 项测试通�
 2026-12-16，从冻结的 Gemma 试跑报告生成 12 组工具计划对比、5 组同对象单字段证据对比，并关联 11 条失败记录。计划对比采用已有引擎核对的参考计划，分别构造一个输入映射形状错误或一个证据绑定错误的拒绝项。证据对比覆盖 JT-11 与 GG-12 的过期证据，以及 JG-03 的底面标高缺失、测点基准冲突和旧版适用性。开发配对保留原始任务来源，与后续独立留出隔离。
 
 在冻结 15 道 PAL-QRA 任务上，固定 `gemma4:12b` 权重摘要、Ollama 版本、提示及推理参数，仅改变响应 schema。格式合格由 8/15 升至 15/15，结论正确由 3/15 升至 4/15，可执行题正确覆盖由 3/6 升至 4/6。原始回复在缺证题上的无依据判定仍为 8/9、误放行为 2/9，完整工具计划仍为 1/15。JG-03 的等限和低于限值两题在基线中正确输出 `derivable`，在结构化条件下均退化为 `ready`。本轮触发回归门槛，保留实验输出及旧格式回退目标，默认输出格式未切换。此次为输出约束消融，未进行权重训练，独立留出集仍待完成。 [协议和复现命令](../cli/src/bim-dataset/README.md#rsi-第一轮)
+
+
+## 阶段 2：IFC 接入共用关系图与空间几何投影
+
+2026-12-16，`bim-dataset project` 接入 IFC 导出适配（`cli/src/bim-dataset/ifc-project.ts`），与 Revit 增强导出共用 `graph.jsonl`、`spatial.jsonl`、`geometry.jsonl`、`candidates.jsonl` 及 `manifest.json`（清单增加 `source: "revit-host" | "ifc-import"` 区分来源）。`ifc-import/engineering-evidence.ts` 同步补充基于物理 `IfcRelSpaceBoundary` 的房间-墙边界引用（`boundaryIfcExpressIds`）。
+
+- IFC 路径自动校验 `engineering_revision`、`planarFrame: "ifc-import-xy"` 及 CSV 存在性与唯一性，跳过合成机电节点，将对象、类型、宿主与楼层映射为局部 `E#` 编号并隔离 `expressId` / `globalId` / 名称 / 作用域；冲突 `expressId` 不猜测关系目标。
+- 复用共享图生成器输出 `relation`、`two-hop`、`count`、`filtered-count`、`attribute` 及米到毫米 `conversion` 候选（保留显式零值，缺值记为 `absent` 不补零）；空间拓扑基于 `IfcRelSpaceBoundary` 生成无阶段（`unphased`）门邻接边、`boundary-count`、`neighbor-count`、`room-chain` 与显式缺失状态码（`no-space-boundary`、`not-exported`、`outside-context`）。
+- 几何计算扩展为双口径配置（`revit-room-finish-xy@1` 与 `ifc-space-footprint-xy@1`），读取 `underlays/ifc/<scope>/space.geojson`，支持孔洞扣减、跨层投影求交与高低标高比较，`scripts/check-dataset-geometry.mjs` 同步支持两类口径独立复算。
+- 验证：新增 `cli/src/bim-dataset/ifc-project.test.ts` 覆盖目录与 ZIP 同构、m/mm 单位、孔洞与跨层投影、同号跨层作用域、单字段证据扰动（过期版本、错误坐标系、缺标高、等标高、缺轮廓路径、边界口径错配、未绑定门侧、冲突 `expressId`）以及 `web-ifc` `importIfc` → `buildProjectCandidates` → `check-dataset-geometry.mjs` 端到端闭环。CLI ESM 与类型声明构建通过，6 个测试文件 36 项测试通过。真实授权 IFC/RVT 项目验收及跨楼栋/阶段适用性仍待开展。 [使用说明](../cli/src/bim-dataset/README.md#ifc-导出接入共用关系图source-ifc-import)
+
+
+## 阶段 2 补齐：跨楼栋/阶段适用性与项目级切分打包
+
+2026-12-16，补齐阶段 2 的跨楼栋/阶段适用性阻断及面向阶段 3 的项目级切分、计算轨迹与脱敏审计打包流水线。
+
+- **跨楼栋与阶段适用性**：`ifc-import/engineering-evidence.ts` 沿 `IfcRelAggregates` 为楼层补充 `buildingIfcObject` 及多楼栋合并冲突标记 `buildingAmbiguous`。`geometry.ts` 在跨层投影扫掠中新增 `different-buildings`、`ambiguous-building` 与 `different-phases` 诊断，阻断不同楼栋、归属不明或不同施工阶段房间之间的投影与高低标高推断。
+- **计算轨迹与冻结打包**：新增 `cli/src/bim-dataset/package.ts` 与 CLI `bim-dataset package`（并导出 `packageProjectDataset`、`buildCandidateTrace`）。支持混合读取 Revit 与 IFC 审核目录，强制校验项目组训练授权（未授权默认阻断，`--allow-pending` 仅限输出 `dev-unapproved`），按 `projectGroup` 哈希确定性隔离切分与组内去重，为全部 14 类候选生成逐步计算轨迹（含轮廓外环/孔洞面积复算校验），并在输出前执行路径、源文件后缀、UUID 及自定义禁用词脱敏审计。
+- **验证**：新增 `cli/src/bim-dataset/package.test.ts` 并扩充 `geometry.test.ts`、`ifc-project.test.ts`。CLI ESM/DTS 构建通过，7 个测试文件 40 项测试全部通过。真实授权项目的正式验收与权重微调/偏好优化仍待后续开展。 [使用说明](../cli/src/bim-dataset/README.md#计算轨迹项目级切分与冻结打包)
+
+
+## 阶段 3：C3 注册工具执行、可验证奖励、偏好对与冻结留出评测
+
+2026-12-16，完成阶段 3 核心 CLI 基础设施：将项目候选打包升级为三视图 SFT + 偏好对 + RLVR 冻结包（manifest v2），并接入基于 C3 门禁与可验证奖励的独立留出评测命令 `bim-dataset evaluate-project`。
+
+- **C3 注册工具与受控执行**（`cli/src/bim-dataset/pal-tools.ts`）：注册 `bim-project-tools@1`（13 个覆盖全部 14 类候选的纯函数工具），以 RFC 6901 JSON Pointer（拒绝原型链键）绑定局部证据，按 `C3-03`（未注册工具/版本）、`C3-04`（端口与类型/参数校验）、`C3-06`（计划结构）与 `C3-07`（执行后异常）门禁校验并生成 `executionDigest`。不执行任何模型生成的自由代码。
+- **可验证奖励与受控偏好对**（`cli/src/bim-dataset/project-reward.ts`、`cli/src/bim-dataset/preference.ts`）：实现 `bim-project-reward@1`（正确 `1`、缺证误绑定 `-1`、格式失败 `-0.5`、其余 `0`；`pal-qra` 仅采纳通过门禁的工具执行结果）。基于单点受控扰动（单位混淆、漏扣孔洞、低层面积冒充交集、单条件过滤、一跳截断、缺证推断室外、错误证据指针、未注册工具版本等）生成经奖励复核的 `text-qra` 与 `pal-qra` 偏好对。
+- **打包升级与独立留出评测**（`cli/src/bim-dataset/package.ts`、`cli/src/bim-dataset/project-evaluate.ts`、`cli/src/bim-dataset/command.ts`）：`bim-dataset package` 同步输出 `text-qa` / `text-qra` / `pal-qra`、`preference` 与 `rlvr` JSONL 及每文件 SHA-256 摘要；`bim-dataset evaluate-project` 拒绝加载 `train` 集、加载前复核文件摘要与参考计划执行，输出按视图/题型/来源分层的定位、数值、缺证误绑定、可计算弃答、格式失败、平均奖励及 C3 门禁拒批统计。
+- **验证**：新增 `cli/src/bim-dataset/phase3.test.ts`，覆盖全部 14 类参考计划复算、四类 C3 门禁拒批、奖励与偏好对校验、冻结包防篡改与 `train` 集拒绝、模拟模型端到端评测。CLI ESM/DTS 构建通过，8 个测试文件 44 项测试全部通过。真实授权项目的独立人工标注/裁决、本机 Ollama 大规模实跑及权重微调/RLVR 训练仍待开展。 [使用说明](../cli/src/bim-dataset/README.md#计算轨迹项目级切分与冻结打包manifest-v2)
+
+
+## 阶段 4：图模对齐、跨版本变更对与受控操作沙盒
+
+2026-12-16，完成阶段 4 核心 CLI 基础设施：SVG 平面视图对象对齐、跨版本变更对（含复制重建识别与影响分析）以及隔离沙盒操作回放与回滚验证。
+
+- **图模对齐**（`cli/src/bim-dataset/view-alignment.ts`，`bim-dataset view-align`）：复用 `renderLevel` 渲染 SVG，解析 `viewBox` 与 `scale(1,-1)` 坐标变换，将可见图元对齐至 GeoJSON 对象并输出去标识局部米制包围盒、像素包围盒与归一化包围盒；按绘制顺序检测像素重叠并标记 `needsOcclusionReview`，生成 `view-locate` / `view-count` / `view-overlap` 候选，清单标记 `pending-human-spot-check`。
+- **跨版本变更对**（`cli/src/bim-dataset/change-pairs.ts`，`bim-dataset diff-revisions`）：支持 Revit 增强导出与 IFC 工程证据双源（目录/ZIP），按稳定源标识匹配对象，区分 `added`、`deleted`、`modified` 与同作用域同短号但不同稳定标识的 `recreated`（复制重建）；记录字段变更与受影响宿主子构件（`impactedChildren`），变更原因仅引用显式传入的变更日志或人工标注（缺省为 `unrecorded`）。
+- **智能体受控操作沙盒**（`cli/src/bim-dataset/agent-sandbox.ts`，`bim-dataset sandbox-replay`）：在不修改原始目录的前提下于临时副本中回放白名单操作（`update-param` / `add-row` / `delete-row`），强制校验表白名单、路径安全、前置值（`expectedBefore`）、宿主依赖保护（未授权级联时拒绝删除仍有门窗引用的墙）与后置不变量，自动回滚并核验逐文件 SHA-256 还原（`rollbackVerified`）。
+- **验证**：新增 `cli/src/bim-dataset/phase4.test.ts` 覆盖 SVG 对齐与遮挡标记、跨版本四类变更与影响分析、沙盒执行/拒批/回滚验证。CLI ESM/DTS 构建通过，9 个测试文件 47 项测试全部通过。真实项目图模人工抽检、完整变更记录接入与多模态视觉模型实跑仍待开展。 [使用说明](../cli/src/bim-dataset/README.md#阶段-4图模对齐跨版本变更对与受控操作沙盒)
+
+
+## 41 道全量合成冻结集零样本基线（gemma4:12b）
+
+2026-12-16，使用本机 Ollama `0.40.22` 的 `gemma4:12b`（摘要 `c7597fc90b86`，JSON 模式）在完整 41 道合成任务（JT-11 28 道、GG-12 8 道、JG-03 5 道，SHA-256 `cdf5e3b0...`）上完成 82 次独立零样本调用（0 次请求错误，耗时 10 分 37 秒）。
+
+- **Text-QRA（41 题）**：格式合格 41/41，对象定位 41/41，结论正确 17/41（41.5%），可执行题正确 6/8（75.0%），数值容差内正确 5/6（83.3%），可执行弃答 0/8；但 31 道缺证题中误放行 12/31（38.7%）、无依据断言 19/31（61.3%），应判不通过题误放行 1/4。
+- **PAL-QRA（41 题，JSON 模式）**：格式合格 14/41（34.1%，27 条格式失败，其中 JT-11 占 24/28），结论正确 5/41（12.2%），可执行题正确 3/8（37.5%），首工具正确 4/8（50.0%），完整计划精确匹配 4/41（9.8%），C2 状态正确 7/41（17.1%）；按原始回复统计，31 道缺证题的原始误放行为 4/31（12.9%）、原始无依据断言为 14/31（45.2%），显著低于 Text-QRA。报告保存在本地 `.data/bim-dataset/synthetic-v1/gemma4-12b-full-zero-shot.json`（未入库）。
+
+
+## 41 道全量 PAL 结构化 Schema 消融（gemma4:12b）
+
+2026-12-16，在相同 41 道冻结集、模型摘要（`c7597fc90b86`）与推理配置下，运行 `--views pal-qra --structured-pal`（耗时 6 分 3 秒，0 次请求错误，报告保存于本地 `.data/bim-dataset/synthetic-v1/gemma4-12b-full-pal-schema.json`）。注：`rsi compare` 命令限定 15 题 `--pilot` 集合，全量 41 题按相同口径逐题核对。
+
+- **改善项**：格式合格 `14/41 → 41/41`（100%），结论正确 `5/41 → 13/41`（31.7%），可执行题正确 `3/8 → 5/8`（62.5%），数值正确 `0/6 → 4/6`（66.7%），首工具正确 `4/8 → 7/8`（87.5%），C2 状态正确 `7/41 → 10/41`，原因正确 `6/41 → 11/41`。
+- **局限与回归**：完整计划精确匹配仍为 `4/41`（9.8%）；31 道缺证题原始误放行保持 `4/31`（12.9%），但原始无依据断言由 `14/31` 升至 `21/31`（67.7%，多为缺证直接判 `fail`）；且 JG-03 等限与低于限值两题的 C2 状态再次出现 `derivable → ready` 退化，确认仅靠输出 schema 约束不能替代后训练。

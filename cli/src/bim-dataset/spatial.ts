@@ -4,9 +4,49 @@ import type { Candidate } from './project.js';
 export type SourceNode = { ref: ObjectRef; alias: string; level?: string };
 type Side = { status: string; room?: string };
 type Opening = { kind: 'opening'; object: string; category: '门' | '窗'; phase: string; from: Side; to: Side };
-type Boundary = { kind: 'boundary'; room: string; wall: string };
-type Adjacency = { kind: 'adjacency'; phase: string; door: string; rooms: [string, string] };
-type RecordRow = Opening | Boundary | Adjacency;
+export type Boundary = { kind: 'boundary'; room: string; wall: string };
+export type Adjacency = { kind: 'adjacency'; phase: string; door: string; rooms: [string, string] };
+export type SpatialRecord = Opening | Boundary | Adjacency;
+
+export function buildSpatialGraphCandidates(
+  records: SpatialRecord[],
+  sources: Map<string, SourceNode>,
+  candidates: Candidate[],
+) {
+  const rooms = new Map<string, string[]>();
+  const neighbors = new Map<string, Adjacency[]>();
+  for (const row of records) {
+    if (row.kind === 'boundary') {
+      if (!rooms.has(row.room)) rooms.set(row.room, []);
+      rooms.get(row.room)!.push(row.wall);
+    }
+    if (row.kind !== 'adjacency') continue;
+    for (const room of row.rooms) {
+      const key = row.phase + '/' + room;
+      if (!neighbors.has(key)) neighbors.set(key, []);
+      neighbors.get(key)!.push(row);
+    }
+  }
+  const unavailableBoundaries = [...sources.values()].filter(n => n.ref.table === 'space' && !rooms.has(n.alias)).length;
+  for (const [room, walls] of rooms) candidates.push({ kind: 'boundary-count', evidence: { room, walls },
+    question: '所列记录中，房间 ' + room + ' 的边界引用了几个不同的墙对象？', answer: walls.length });
+  for (const [key, edges] of neighbors) {
+    const [phase, room] = key.split('/');
+    const prefix = phase === 'unphased' ? '' : phase + ' 阶段，';
+    const others = new Set(edges.flatMap(edge => edge.rooms).filter(id => id !== room));
+    candidates.push({ kind: 'neighbor-count', evidence: { edges },
+      question: prefix + '按所列门的两侧绑定，' + room + ' 与几个不同的房间直接相邻？', answer: others.size });
+    // One simple two-edge walk per middle room. Parallel doors alone cannot supply a third room.
+    if (others.size < 2) continue;
+    const [start, end] = others;
+    const first = edges.find(e => e.rooms.includes(start))!;
+    const second = edges.find(e => e.rooms.includes(end))!;
+    candidates.push({ kind: 'room-chain', evidence: { edges: [second, first] },
+      question: prefix + '在所列无向邻接图中，从 ' + start + ' 依次沿门 ' +
+        first.door + ' 和 ' + second.door + ' 对应的边，终点房间标识是什么？', answer: end });
+  }
+  return unavailableBoundaries;
+}
 
 const nonempty = (v: unknown): v is string => typeof v === 'string' && !!v.trim();
 const unbound = ['no-room', 'not-exported', 'missing-level-scope', 'ambiguous'];
@@ -27,10 +67,17 @@ function resolveSide(side: { status: string; object?: ObjectRef; revitUniqueId?:
 
 /** Keep phase-local room topology separate from unphased finish boundary observations. */
 export function spatialEvidence(raw: string | undefined, revision: string, sources: Map<string, SourceNode>) {
-  const records: RecordRow[] = [];
-  const geometryInputs = { hostXY: false, footprints: new Set<string>(), elevations: new Map<string, number>() };
+  const records: SpatialRecord[] = [];
+  const geometryInputs = {
+    hostXY: false,
+    footprints: new Set<string>(),
+    elevations: new Map<string, number>(),
+    buildings: new Map<string, string | 'ambiguous'>(),
+    phases: new Map<string, string>(),
+  };
   const candidates: Candidate[] = [];
   const phases = new Map<string, string>();
+  const buildings = new Map<string, string>();
   const byRef = new Map([...sources].map(([uid, node]) => [objectId(node.ref), uid]));
   const seen = new Set<string>();
   const diagnostics = { missingOpeningEvidence: 0, unavailableBoundaries: 0, unresolvedBoundaryTargets: 0,
@@ -54,12 +101,25 @@ export function spatialEvidence(raw: string | undefined, revision: string, sourc
       if (ref.table === 'level') {
         const z = observation.modelFacts?.projectElevationM;
         if (ref.scope === 'global' && Number.isFinite(z)) geometryInputs.elevations.set(node.alias, z);
+        if (ref.scope === 'global') {
+          if (observation.modelFacts?.buildingAmbiguous === true) {
+            geometryInputs.buildings.set(node.alias, 'ambiguous');
+          } else if (nonempty(observation.modelFacts?.buildingId)) {
+            const bKey = observation.modelFacts.buildingId;
+            if (!buildings.has(bKey)) buildings.set(bKey, 'B' + (buildings.size + 1));
+            geometryInputs.buildings.set(node.alias, buildings.get(bKey)!);
+          }
+        }
         continue;
       }
       if (ref.table === 'space') {
         const facts = observation.modelFacts;
         if (ref.scope === 'global' || facts?.footprintPath !== ref.scope + '/space.geojson') continue;
         geometryInputs.footprints.add(node.alias);
+        if (nonempty(facts.phaseRevitUniqueId)) {
+          if (!phases.has(facts.phaseRevitUniqueId)) phases.set(facts.phaseRevitUniqueId, 'P' + (phases.size + 1));
+          geometryInputs.phases.set(node.alias, phases.get(facts.phaseRevitUniqueId)!);
+        }
         if (!Array.isArray(facts.boundaryRevitUniqueIds)) continue;
         for (const id of new Set<unknown>(facts.boundaryRevitUniqueIds)) {
           if (!nonempty(id)) throw new Error('无效的房间边界标识');
@@ -101,37 +161,7 @@ export function spatialEvidence(raw: string | undefined, revision: string, sourc
     }
   }
   diagnostics.missingOpeningEvidence = expected.length - withPhases.size;
-  const rooms = new Map<string, string[]>();
-  const neighbors = new Map<string, Adjacency[]>();
-  for (const row of records) {
-    if (row.kind === 'boundary') {
-      if (!rooms.has(row.room)) rooms.set(row.room, []);
-      rooms.get(row.room)!.push(row.wall);
-    }
-    if (row.kind !== 'adjacency') continue;
-    for (const room of row.rooms) {
-      const key = row.phase + '/' + room;
-      if (!neighbors.has(key)) neighbors.set(key, []);
-      neighbors.get(key)!.push(row);
-    }
-  }
-  diagnostics.unavailableBoundaries = [...sources.values()].filter(n => n.ref.table === 'space' && !rooms.has(n.alias)).length;
-  for (const [room, walls] of rooms) candidates.push({ kind: 'boundary-count', evidence: { room, walls },
-    question: '所列记录中，房间 ' + room + ' 的完成面边界引用了几个不同的墙对象？', answer: walls.length });
-  for (const [key, edges] of neighbors) {
-    const [phase, room] = key.split('/');
-    const others = new Set(edges.flatMap(edge => edge.rooms).filter(id => id !== room));
-    candidates.push({ kind: 'neighbor-count', evidence: { edges },
-      question: phase + ' 阶段，按所列门的两侧绑定，' + room + ' 与几个不同的房间直接相邻？', answer: others.size });
-    // One simple two-edge walk per middle room. Parallel doors alone cannot supply a third room.
-    if (others.size < 2) continue;
-    const [start, end] = others;
-    const first = edges.find(e => e.rooms.includes(start))!;
-    const second = edges.find(e => e.rooms.includes(end))!;
-    candidates.push({ kind: 'room-chain', evidence: { edges: [second, first] },
-      question: phase + ' 阶段，在所列无向邻接图中，从 ' + start + ' 依次沿门 ' +
-        first.door + ' 和 ' + second.door + ' 对应的边，终点房间标识是什么？', answer: end });
-  }
+  diagnostics.unavailableBoundaries = buildSpatialGraphCandidates(records, sources, candidates);
   return { records, candidates, geometryInputs, summary: { status: raw === undefined ? 'missing' : 'observations',
     phases: phases.size, openings: records.filter(r => r.kind === 'opening').length,
     doorPairs: records.filter(r => r.kind === 'adjacency').length,

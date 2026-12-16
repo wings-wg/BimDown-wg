@@ -12,8 +12,34 @@ type Measurement = { kind: 'footprint'; footprint: Footprint; areaM2: number } |
   { kind: 'projection'; lower: string; upper: string; areaM2: number; elevationDifferenceM: number } |
   { kind: 'diagnostic'; room: string; other?: string; reason: string };
 
+export type GeometryProfile = {
+  method: 'revit-room-finish-xy@1' | 'ifc-space-footprint-xy@1';
+  frame: 'revit-host-internal-xy' | 'ifc-import-xy';
+  boundaryBasis: 'revit-room-finish' | 'ifc-space-footprint';
+  approximations: readonly string[];
+  footprintPath: (scope: string) => string;
+  label: string;
+};
+
+export const REVIT_GEOMETRY_PROFILE: GeometryProfile = {
+  method: 'revit-room-finish-xy@1',
+  frame: 'revit-host-internal-xy',
+  boundaryBasis: 'revit-room-finish',
+  approximations: ['linear', 'revit-curve-tessellation'],
+  footprintPath: scope => scope + '/space.geojson',
+  label: '完成面轮廓',
+};
+
+export const IFC_GEOMETRY_PROFILE: GeometryProfile = {
+  method: 'ifc-space-footprint-xy@1',
+  frame: 'ifc-import-xy',
+  boundaryBasis: 'ifc-space-footprint',
+  approximations: ['body-derived', 'footprint-representation'],
+  footprintPath: scope => 'underlays/ifc/' + scope + '/space.geojson',
+  label: 'IFC 空间轮廓',
+};
+
 const round = (n: number) => Number(n.toFixed(6));
-const frame = 'revit-host-internal-xy';
 const tolerance = 1e-6;
 
 function features(text: string | undefined) {
@@ -41,7 +67,7 @@ function measure(ringsM: Point[][]) {
 }
 
 export function geometryEvidence(read: (name: string) => string | undefined, units: unknown,
-  sources: Map<string, SourceNode>, input: Inputs) {
+  sources: Map<string, SourceNode>, input: Inputs, profile: GeometryProfile = REVIT_GEOMETRY_PROFILE) {
   const records: Measurement[] = [];
   const candidates: Candidate[] = [];
   const files = new Map<string, ReturnType<typeof features>>();
@@ -66,16 +92,17 @@ export function geometryEvidence(read: (name: string) => string | undefined, uni
     if (!scale || !input.hostXY) { skip(room, 'unsupported-unit-or-frame'); continue; }
     if (!safeScopeSegment(ref.scope)) throw new Error('房间目录无效');
     if (!files.has(ref.scope)) {
-      const raw = read(ref.scope + '/space.geojson');
-      digest.update(JSON.stringify([ref.scope, raw ?? null]));
+      const path = profile.footprintPath(ref.scope);
+      const raw = read(path);
+      digest.update(JSON.stringify([path, raw ?? null]));
       files.set(ref.scope, features(raw));
     }
     const feature = files.get(ref.scope)!.get(ref.id);
     if (!feature) { skip(room, 'missing-feature'); continue; }
     const props = feature.properties;
     const approximation = props?.boundary_approximation;
-    if (props?.frame !== frame || props.boundary_basis !== 'revit-room-finish' ||
-        (approximation !== 'linear' && approximation !== 'revit-curve-tessellation')) {
+    if (props?.frame !== profile.frame || props.boundary_basis !== profile.boundaryBasis ||
+        typeof approximation !== 'string' || !profile.approximations.includes(approximation)) {
       skip(room, 'incompatible-boundary'); continue;
     }
     const levelBound = level && levels.get(ref.scope) === level ? level : null;
@@ -94,7 +121,7 @@ export function geometryEvidence(read: (name: string) => string | undefined, uni
       footprints++;
       records.push({ kind: 'footprint', footprint, areaM2 });
       candidates.push({ kind: 'footprint-area', evidence: { room, approximation, ringsM },
-        question: room + ' 的完成面轮廓以米为单位，第一环为外环，其余为孔洞。水平投影面积是多少平方米？保留六位小数。',
+        question: room + ' 的' + profile.label + '以米为单位，第一环为外环，其余为孔洞。水平投影面积是多少平方米？保留六位小数。',
         answer: areaM2 });
       if (elevationM === null) skip(room, 'missing-level-datum');
       else rooms.push({ ...result, footprint: { ...footprint, elevationM } });
@@ -113,6 +140,13 @@ export function geometryEvidence(read: (name: string) => string | undefined, uni
           a.footprint.level === b.footprint.level) continue;
       const [low, high] = a.footprint.elevationM < b.footprint.elevationM ? [a, b] : [b, a];
       const lower = low.footprint.room, upper = high.footprint.room;
+      const lowBld = low.footprint.level ? input.buildings?.get(low.footprint.level) : undefined;
+      const highBld = high.footprint.level ? input.buildings?.get(high.footprint.level) : undefined;
+      if (lowBld === 'ambiguous' || highBld === 'ambiguous') { skip(lower, 'ambiguous-building', upper); continue; }
+      if (lowBld && highBld && lowBld !== highBld) { skip(lower, 'different-buildings', upper); continue; }
+      const lowPhase = input.phases?.get(lower);
+      const highPhase = input.phases?.get(upper);
+      if (lowPhase && highPhase && lowPhase !== highPhase) { skip(lower, 'different-phases', upper); continue; }
       const dz = high.footprint.elevationM - low.footprint.elevationM;
       if (dz <= tolerance) { skip(lower, 'indistinguishable-elevations', upper); continue; }
       let area: number;
@@ -130,7 +164,7 @@ export function geometryEvidence(read: (name: string) => string | undefined, uni
         zeroExamples.add(upper);
       } else positive++;
       candidates.push({ kind: 'projection-area', evidence: { footprints: [low.footprint, high.footprint] },
-        question: lower + ' 与 ' + upper + ' 的完成面轮廓使用同一局部米制坐标，首环外其余为孔洞。水平投影交集面积是多少平方米？保留六位小数。',
+        question: lower + ' 与 ' + upper + ' 的' + profile.label + '使用同一局部米制坐标，首环外其余为孔洞。水平投影交集面积是多少平方米？保留六位小数。',
         answer: areaM2 });
       if (area > 0) {
         const pair = [low, high].map(({ footprint: f }) => ({ room: f.room, projectElevationM: f.elevationM }));
@@ -140,6 +174,6 @@ export function geometryEvidence(read: (name: string) => string | undefined, uni
       }
     }
   }
-  return { records, candidates, summary: { method: 'revit-room-finish-xy@1', spaces, footprints,
+  return { records, candidates, summary: { method: profile.method, spaces, footprints,
     withElevation: rooms.length, positive, zero, diagnostics, geoJsonSha256: files.size ? digest.digest('hex') : null } };
 }

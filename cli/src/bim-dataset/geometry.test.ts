@@ -76,4 +76,26 @@ describe('unreviewed Revit finish projections', () => {
     expect(() => spatialEvidence(JSON.stringify({ version: 1, modelRevision: 'r', observations: [obs, obs] }),
       'r', f.sources)).toThrow('重复');
   });
+
+  it('blocks cross-building, ambiguous-building and cross-phase projections with explicit diagnostics', () => {
+    const f1 = fixture();
+    f1.geometryInputs.buildings.set('L1', 'B1');
+    f1.geometryInputs.buildings.set('L2', 'B2');
+    const r1 = f1.run();
+    expect(r1.summary.diagnostics['different-buildings']).toBe(1);
+    expect(r1.candidates.some(c => c.kind === 'projection-area' || c.kind === 'higher-level')).toBe(false);
+
+    const f2 = fixture();
+    f2.geometryInputs.buildings.set('L1', 'ambiguous');
+    const r2 = f2.run();
+    expect(r2.summary.diagnostics['ambiguous-building']).toBe(1);
+    expect(r2.candidates.some(c => c.kind === 'projection-area')).toBe(false);
+
+    const f3 = fixture();
+    f3.geometryInputs.phases.set('RL1', 'P1');
+    f3.geometryInputs.phases.set('RL2', 'P2');
+    const r3 = f3.run();
+    expect(r3.summary.diagnostics['different-phases']).toBe(1);
+    expect(r3.candidates.some(c => c.kind === 'projection-area')).toBe(false);
+  });
 });

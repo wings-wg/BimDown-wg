@@ -179,3 +179,12 @@ export {
   type RunQtoOptions,
 } from './qto/index.js';
 export { buildProjectCandidates } from './bim-dataset/project.js';
+export { buildCandidateTrace, packageProjectDataset, type DatasetSplit, type PackageOptions, type PackageView, type PackagedRow,
+  type PreferenceRow, type RlvrRow } from './bim-dataset/package.js';
+export { PROJECT_TOOLSET, executePlan, referencePlan, toolCatalog, verifiedReferencePlan, type PlanExecution, type PlanStep } from './bim-dataset/pal-tools.js';
+export { REWARD_VERSION, projectMessages, scoreAnswer, scoreProjectResponse, type ProjectScore, type ProjectView } from './bim-dataset/project-reward.js';
+export { buildPreferencePairs, type PreferencePair } from './bim-dataset/preference.js';
+export { evaluateProjectSplit, loadProjectSplit, type ProjectEvalRow } from './bim-dataset/project-evaluate.js';
+export { buildViewAlignment, type AlignedViewObject, type PixelBox, type ViewAlignmentCandidate, type ViewAlignmentResult } from './bim-dataset/view-alignment.js';
+export { buildChangePairs, type ChangeCandidate, type ChangeEvent, type ChangeKind, type FieldDelta } from './bim-dataset/change-pairs.js';
+export { replayAgentOperation, type AgentOperation, type SandboxOptions, type SandboxReplayResult } from './bim-dataset/agent-sandbox.js';

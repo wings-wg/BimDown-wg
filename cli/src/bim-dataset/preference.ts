@@ -1,0 +1,123 @@
+import { polygonArea } from '../area/index.js';
+import { executePlan, pointersOfKind, projectTools, sameAnswer, verifiedReferencePlan, type PlanStep } from './pal-tools.js';
+import { scoreProjectResponse, type ProjectView } from './project-reward.js';
+import type { Candidate } from './project.js';
+
+export type Perturbation =
+  | 'unit-confusion' | 'holes-not-subtracted' | 'lower-area-as-intersection' | 'single-filter' | 'double-count'
+  | 'parallel-doors-not-deduplicated' | 'wrong-edge' | 'stopped-after-one-hop' | 'stopped-at-middle-room'
+  | 'other-side' | 'inferred-exterior' | 'reversed-elevation' | 'wrong-evidence-pointer' | 'unregistered-tool-version';
+
+export type PreferencePair = {
+  view: ProjectView;
+  perturbation: Perturbation;
+  chosen: string;
+  rejected: string;
+  chosenReward: number;
+  rejectedReward: number;
+};
+
+const round6 = (n: number) => Number(n.toFixed(6));
+
+/** Single controlled error per candidate. Returns undefined when no realistic distinct error exists. */
+function perturbAnswer(candidate: Candidate): { answer: string | number; perturbation: Perturbation; note: string } | undefined {
+  const ev = candidate.evidence as Record<string, any>;
+  const answer = candidate.answer;
+  switch (candidate.kind) {
+    case 'attribute':
+      return { answer: round6(ev.metres * 1000), perturbation: 'unit-confusion', note: '把毫米数值当作米输出' };
+    case 'conversion':
+      return typeof ev.feet === 'number'
+        ? { answer: round6(ev.feet * 1000), perturbation: 'unit-confusion', note: '把英尺当作米换算' }
+        : { answer: round6(ev.metres * 100), perturbation: 'unit-confusion', note: '按厘米换算' };
+    case 'footprint-area': {
+      if ((ev.ringsM as unknown[]).length < 2) return undefined;
+      return { answer: round6(polygonArea([ev.ringsM[0]])), perturbation: 'holes-not-subtracted', note: '未扣减孔洞' };
+    }
+    case 'projection-area':
+      return { answer: round6(polygonArea(ev.footprints[0].ringsM)), perturbation: 'lower-area-as-intersection',
+        note: '把较低房间面积当作交集' };
+    case 'filtered-count': {
+      const level = candidate.question.match(/所属楼层为 (\S+) 且/)?.[1];
+      return { answer: (ev.rows as any[]).filter(r => r.level === level).length, perturbation: 'single-filter',
+        note: '只按楼层筛选，遗漏类别条件' };
+    }
+    case 'count':
+    case 'boundary-count':
+      return { answer: (answer as number) + 1, perturbation: 'double-count', note: '重复计入一个对象' };
+    case 'neighbor-count': {
+      const room = candidate.question.match(/两侧绑定，(E\d+) 与/)?.[1];
+      const edges = (ev.edges as any[]).filter(e => e.rooms.includes(room)).length;
+      return { answer: edges !== answer ? edges : (answer as number) + 1, perturbation: 'parallel-doors-not-deduplicated',
+        note: '按门数而非不同房间计数' };
+    }
+    case 'relation': {
+      const other = Object.values(ev.edges as Record<string, string>).find(v => v !== answer);
+      return other ? { answer: other, perturbation: 'wrong-edge', note: '读取了另一条关系边' } : undefined;
+    }
+    case 'two-hop':
+      return { answer: ev.nodes[0].edges.hostedBy, perturbation: 'stopped-after-one-hop', note: '只走了一跳，返回宿主' };
+    case 'room-chain': {
+      const [a, b] = ev.edges as { rooms: string[] }[];
+      const middle = a.rooms.find(r => b.rooms.includes(r));
+      return middle && middle !== answer ? { answer: middle, perturbation: 'stopped-at-middle-room', note: '停在中间房间' } : undefined;
+    }
+    case 'room-side': {
+      const label = candidate.question.match(/的 (FromRoom|ToRoom) 对应/)?.[1];
+      const other = label === 'FromRoom' ? ev.to : ev.from;
+      const value = other?.room ?? other?.status;
+      return value && value !== answer ? { answer: value, perturbation: 'other-side', note: '读取了门的另一侧' } : undefined;
+    }
+    case 'missing-room': {
+      const label = candidate.question.match(/的 (FromRoom|ToRoom) 对应/)?.[1];
+      const other = label === 'FromRoom' ? ev.to : label === 'ToRoom' ? ev.from : undefined;
+      if (other?.room) return { answer: other.room, perturbation: 'other-side', note: '用另一侧房间填补缺失绑定' };
+      return { answer: 'exterior', perturbation: 'inferred-exterior', note: '把未绑定一侧推断为室外' };
+    }
+    case 'higher-level': {
+      const other = (ev.pair as { room: string }[]).find(p => p.room !== answer)?.room;
+      return other ? { answer: other, perturbation: 'reversed-elevation', note: '比较方向颠倒' } : undefined;
+    }
+  }
+}
+
+/** Prefer a kind-valid wrong pointer whose execution yields a wrong answer; else downgrade the tool version. */
+function perturbPlan(candidate: Candidate, plan: PlanStep[]): { plan: PlanStep[]; perturbation: Perturbation } {
+  const step = plan[0];
+  const tool = projectTools.get(step.tool)!;
+  for (const [port, kind] of Object.entries(tool.inputs)) {
+    for (const pointer of pointersOfKind(candidate.evidence, kind)) {
+      if (pointer === step.inputs[port]) continue;
+      const altered = [{ ...step, inputs: { ...step.inputs, [port]: pointer } }];
+      const run = executePlan(candidate.evidence, altered);
+      if (run.status === 'executed' && !sameAnswer(run.result, candidate.answer))
+        return { plan: altered, perturbation: 'wrong-evidence-pointer' };
+    }
+  }
+  return { plan: [{ ...step, tool: step.tool.replace(/@\d+$/, '@0') }], perturbation: 'unregistered-tool-version' };
+}
+
+/** Build verified text-QRA and PAL-QRA preference pairs. Every pair is re-scored with the reward function. */
+export function buildPreferencePairs(candidate: Candidate, chosenQra: { trace: string[]; rationale: string }): PreferencePair[] {
+  const pairs: PreferencePair[] = [];
+  const text = perturbAnswer(candidate);
+  if (text) {
+    const chosen = JSON.stringify({ answer: candidate.answer, ...chosenQra });
+    const rejected = JSON.stringify({ answer: text.answer, trace: [text.note], rationale: text.note + '，得到 ' + text.answer + '。' });
+    const c = scoreProjectResponse(candidate, chosen, 'text-qra');
+    const r = scoreProjectResponse(candidate, rejected, 'text-qra');
+    if (c.correct && !r.correct)
+      pairs.push({ view: 'text-qra', perturbation: text.perturbation, chosen, rejected, chosenReward: c.reward, rejectedReward: r.reward });
+  }
+  const { plan } = verifiedReferencePlan(candidate);
+  const wrong = perturbPlan(candidate, plan);
+  const rationale = '按注册工具契约引用证据。';
+  const chosen = JSON.stringify({ plan, rationale });
+  const rejected = JSON.stringify({ plan: wrong.plan, rationale });
+  const c = scoreProjectResponse(candidate, chosen, 'pal-qra');
+  const r = scoreProjectResponse(candidate, rejected, 'pal-qra');
+  if (!c.correct || r.correct) throw new Error('PAL 偏好对未通过奖励复核：' + candidate.kind);
+  pairs.push({ view: 'pal-qra', perturbation: wrong.perturbation, chosen, rejected, chosenReward: c.reward, rejectedReward: r.reward });
+  return pairs;
+}
+

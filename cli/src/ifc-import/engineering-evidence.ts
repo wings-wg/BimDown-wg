@@ -114,8 +114,23 @@ export function emitEngineeringEvidence(
     ids.push(id);
     storeys.set(index, ids);
   }
+  const buildingOf = (storeyId: number): number | null => {
+    let cur: number | undefined = storeyId;
+    const visited = new Set<number>();
+    while (cur !== undefined && !visited.has(cur)) {
+      visited.add(cur);
+      const parent = model.parent.get(cur);
+      if (parent === undefined) return null;
+      if (model.className(parent) === 'IfcBuilding') return parent;
+      cur = parent;
+    }
+    return null;
+  };
   for (const [index, level] of ctx.levels.entries()) {
     const ids = storeys.get(index) ?? [];
+    const buildings = new Set(ids.map(buildingOf).filter((id): id is number => id !== null));
+    const buildingIfcObject = buildings.size === 1 ? sourceObject([...buildings][0]) : null;
+    const buildingAmbiguous = buildings.size > 1;
     observations.push({
       object: { scope: 'global', table: 'level', id: level.id },
       ifcSourceObjects: ids.map(sourceObject),
@@ -124,9 +139,27 @@ export function emitEngineeringEvidence(
         exportedElevationM: level.elevation,
         candidateLowerLevelId: ctx.levels[index - 1]?.id ?? null,
         candidateUpperLevelId: ctx.levels[index + 1]?.id ?? null,
+        ...(buildingIfcObject ? { buildingIfcObject } : {}),
+        ...(buildingAmbiguous ? { buildingAmbiguous: true } : {}),
       },
       reviewRequired: ['Confirm storey grouping, the elevation datum and the real adjacent storey.'],
     });
+  }
+
+  const wallIds = new Set(ctx.out.filter(el => el.src && ['wall', 'structure_wall', 'curtain_wall'].includes(el.table)).map(el => el.src));
+  const spaceWallBoundaries = new Map<number, Set<number>>();
+  const spaceSet = new Set(options.spaceRefs.map(room => room.el.src));
+  if (spaceSet.size && wallIds.size) {
+    for (const relation of model.idsOfType(W.IFCRELSPACEBOUNDARY, true)) {
+      const line = model.line(relation);
+      const element = line?.RelatedBuildingElement?.value;
+      const space = line?.RelatingSpace?.value;
+      if (typeof element !== 'number' || !wallIds.has(element) || typeof space !== 'number' ||
+          !spaceSet.has(space) || enumValue(line.PhysicalOrVirtualBoundary) === 'VIRTUAL') continue;
+      const walls = spaceWallBoundaries.get(space) ?? new Set<number>();
+      walls.add(element);
+      spaceWallBoundaries.set(space, walls);
+    }
   }
 
   const footprints = new Map<string, unknown[]>();
@@ -148,6 +181,7 @@ export function emitEngineeringEvidence(
       geometry: { type: 'Polygon', coordinates },
     });
     footprints.set(ref.scope, features);
+    const boundaryIfcExpressIds = [...(spaceWallBoundaries.get(room.el.src) ?? [])].sort((a, b) => a - b);
     observations.push({
       object: ref, qto, ifcSourceObjects: [sourceObject(room.el.src)],
       modelFacts: {
@@ -155,6 +189,7 @@ export function emitEngineeringEvidence(
         source: 'IfcSpace geometry (largest planar component)',
         name: room.el.attrs.name, number: room.el.attrs.number, ifcFootprintAreaM2: room.ifcArea,
         footprintPath: `underlays/ifc/${ref.scope}/space.geojson`, boundaryBasis,
+        ...(boundaryIfcExpressIds.length ? { boundaryIfcExpressIds } : {}),
       },
       reviewRequired: ['Confirm room use, measurement boundary and completeness of the IFC space footprint.'],
     });

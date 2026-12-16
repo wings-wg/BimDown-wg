@@ -48,7 +48,8 @@ function area(left, right) {
 
 const dir = process.argv[2];
 const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
-assert.equal(manifest.geometry.method, 'revit-room-finish-xy@1');
+assert.ok(['revit-room-finish-xy@1', 'ifc-space-footprint-xy@1'].includes(manifest.geometry.method),
+  'unsupported geometry method: ' + manifest.geometry.method);
 const counts = { 'footprint-area': 0, 'projection-area': 0, 'higher-level': 0 };
 let maxError = 0;
 const lines = createInterface({ input: createReadStream(join(dir, 'candidates.jsonl')), crlfDelay: Infinity });
