@@ -8,6 +8,7 @@ sealed class ExportSettings
     public SupplementExport? Supplement { get; set; }
     public HashSet<string> EnabledTables { get; set; } = [];
     public bool ExportMesh { get; set; } = true;
+    public bool DatasetContext { get; set; }
     public bool WriteIdsToModel { get; set; } = true;
     public bool Confirmed { get; set; }
 }
@@ -57,13 +58,14 @@ sealed class ExportSettingsForm : BaseForm
     readonly CheckedListBox _categoryList;
     readonly CheckBox _meshCheck;
     readonly CheckBox _writeIdsCheck;
+    readonly CheckBox _datasetCheck;
 
     public ExportSettings Result { get; } = new();
 
     public ExportSettingsForm()
     {
         Text = L.ExportSettingsTitle;
-        Size = new Size(520, 660);
+        Size = new Size(520, 686);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -207,6 +209,13 @@ sealed class ExportSettingsForm : BaseForm
         };
         y += 26;
 
+        _datasetCheck = new CheckBox
+        {
+            Text = L.S("Dataset context (source IDs and shared lengths)", "数据集增强（含源模型标识及共享长度参数）"),
+            Location = new Point(15, y),
+            Size = new Size(475, 22),
+        };
+        y += 26;
         _writeIdsCheck = new CheckBox
         {
             Text = L.OptionWriteIds,
@@ -251,11 +260,12 @@ sealed class ExportSettingsForm : BaseForm
             _pathBox.Text = update ? projectPath : zipPath;
             folderLabel.Text = update ? L.S("Existing project folder", "已有项目文件夹") : L.SelectOutputFolder;
             _writeIdsCheck.Enabled = !update;
+            _datasetCheck.Enabled = !update;
             _writeIdsCheck.Checked = !update && UserSettings.GetBool("WriteIdsToModel", true);
             exportBtn.Text = update ? L.S("Update", "补充导出") : L.Export;
         };
         Controls.AddRange([_supplement, folderLabel, _pathBox, browseBtn, catLabel, selectAllBtn, deselectAllBtn,
-            _categoryList, _meshCheck, _writeIdsCheck, exportBtn, cancelBtn]);
+            _categoryList, _meshCheck, _datasetCheck, _writeIdsCheck, exportBtn, cancelBtn]);
     }
 
     void SetAllChecked(bool check)
@@ -299,6 +309,7 @@ sealed class ExportSettingsForm : BaseForm
 
         Result.OutputFile = outputFile;
         Result.ExportMesh = _meshCheck.Checked;
+        Result.DatasetContext = !_supplement.Checked && _datasetCheck.Checked;
         Result.WriteIdsToModel = _writeIdsCheck.Checked;
 
         // Map checked items back to table names

@@ -87,6 +87,11 @@ internal static class ExportPipeline
         }
         var exported = ExportTables(doc, withMesh, errors);
         RunStep("Stair placements", errors, () => StairPlacementExporter.Expand(doc, exported));
+        // Capture native identities before IDs are replaced. Do not expand engineering evidence scope.
+        if (settings.DatasetContext)
+            foreach (var table in exported.Where(t => DatasetContextExporter.Supports(t.Exporter.TableName)))
+                foreach (var row in table.Rows)
+                    row["_dataset_uid"] = row["id"];
 
         // ID remapping in two passes so references resolve regardless of table order:
         //   1. assign global ids (level, grid)
@@ -114,14 +119,19 @@ internal static class ExportPipeline
         RunStep("Revit area plan evidence", errors, () =>
             Engineering.RevitAreaPlanExporter.Write(doc, outputDir, engineeringRevision, idGen.Mappings));
         Engineering.EngineeringEvidenceExporter.RoomExportSummary? roomExport = null;
-        RunStep("Engineering evidence", errors, () =>
-            roomExport = Engineering.EngineeringEvidenceExporter.Write(doc, outputDir, engineeringRevision, sourceRevision,
-                exported.SelectMany(table => table.Rows
-                    .Where(row => row.ContainsKey("_engineering_uid"))
+        IEnumerable<Engineering.ExportObject> SourceObjects(string key) =>
+            exported.SelectMany(table => table.Rows
+                    .Where(row => row.ContainsKey(key))
                     .Select(row => new Engineering.ExportObject(
                         new Engineering.ObjectRef(table.Exporter.IsGlobal ? "global" : GetPartitionDir(row, levelIndex),
-                            table.Exporter.TableName, row["id"]!), row["_engineering_uid"]!, row))),
+                            table.Exporter.TableName, row["id"]!), row[key]!, row)));
+        RunStep("Engineering evidence", errors, () =>
+            roomExport = Engineering.EngineeringEvidenceExporter.Write(doc, outputDir, engineeringRevision, sourceRevision,
+                SourceObjects("_engineering_uid"),
                 enabled.Contains("space"), enabled.Contains("level")));
+        if (settings.DatasetContext)
+            RunStep("Dataset context", errors, () => DatasetContextExporter.Write(doc, outputDir,
+                engineeringRevision, SourceObjects("_dataset_uid"), enabled, errors.Count));
         WriteGeometry(outputDir, exported, levelIndex, errors);
         WriteMetadata(outputDir, doc, engineeringRevision, errors);
         if (settings.WriteIdsToModel && settings.Supplement == null)

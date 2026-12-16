@@ -165,3 +165,9 @@ Copy `BimDown.addin` to `%AppData%\Autodesk\Revit\Addins\{version}\` and update 
 | 机电节点 | `BIMDown_AccessoryKind`、`BIMDown_Specification`、`BIMDown_Connection`、`BIMDown_PressureClass`（文字）。规格可取实例计算尺寸，类别可取族名 |
 
 IFC 自定义属性按相同名称映射。房间装修做法可用 `BIMDown_FloorFinish`、`BIMDown_BaseFinish`、`BIMDown_WallFinish`、`BIMDown_CeilingFinish`。 [算量规则及对账](../cli/src/qto/README.md#revit-与-ifc-取量)
+
+## 数据集增强导出 v2
+
+在 Revit 常规导出窗口勾选「数据集增强」及需要的类别，建议同时选择楼层及宿主类别。默认关闭，补充导出不可选。仅处理宿主文档，增加 [dataset_context](../spec/dataset_context.schema.yaml) 清单和逐对象 JSONL。源包含原始标识、定义名、共享长度参数 GUID 和原有项目数据，应保留在受控环境内。参数为模型观测，不代表复核量测。后续处理见 [CLI](../cli/src/bim-dataset/README.md)。
+
+[共用清单](../cli/src/bim-dataset/revit-profile.json) 配置 27 张原生对象表及内置长度参数。类型与实例分别读取，额外采集共享长度及机电尺寸参数。未覆盖楼梯及派生放置、洞口、连接器和网格模型。修改清单后需重新构建插件及 CLI。

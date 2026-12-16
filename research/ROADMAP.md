@@ -8,6 +8,8 @@
 
 ## 当前基线
 
+领域后训练的增强导出、样本构建与独立评测按 [数据集四阶段计划](BIM_DATASET_ROADMAP.md) 推进。
+
 | 工作线 | 已有可复用实现 | 下一道接口验收 |
 |---|---|---|
 | 对象与证据 | CLI 面积与 `engineering-catalog` 共用目录/ZIP 读取器。Web 核查与量测问答共用 `ObjectRef` 索引和工程证据包级版本检查。`engineering-rule-set --project` 可校验对象唯一性和工程版本。 | 统一证据加载、任务口径校验、跨入口查询及版本适配。 [对象目录](../cli/src/engineering/project-catalog.ts) |

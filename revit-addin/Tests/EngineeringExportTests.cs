@@ -11,6 +11,88 @@ namespace BimDown.RevitTests;
 public class EngineeringExportTests : RevitApiTest
 {
     [Test]
+    [Explicit]
+    public async Task DatasetContext_ExportsHostWindows()
+    {
+        var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+            $"Revit {Application.VersionNumber}", "Samples", "Snowdon Towers Sample Facades.rvt");
+        var directory = Directory.CreateTempSubdirectory("bimdown-context-");
+        var doc = Application.OpenDocumentFile(input);
+        try
+        {
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "window", "wall", "curtain_wall"], DatasetContext = true, ExportMesh = false, WriteIdsToModel = false
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+            var dir = Path.Combine(directory.FullName, "dataset_context");
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json")));
+            var rows = File.ReadAllLines(Path.Combine(dir, "objects.jsonl"));
+            await Assert.That(rows.Length).IsGreaterThan(0);
+            await Assert.That(manifest.RootElement.GetProperty("count").GetInt32()).IsEqualTo(rows.Length);
+            await Assert.That(manifest.RootElement.GetProperty("failed").GetInt32()).IsEqualTo(0);
+            foreach (var key in DatasetContextExporter.ParameterKeys)
+                _ = Enum.Parse<BuiltInParameter>(key);
+            using var first = JsonDocument.Parse(rows.First(line => line.Contains("\"table\":\"window\"")));
+            var row = first.RootElement;
+            var window = (FamilyInstance)doc.GetElement(row.GetProperty("revitUniqueId").GetString()!);
+            await Assert.That(row.GetProperty("relations").GetProperty("instanceOf").GetString()).IsEqualTo(window.Symbol.UniqueId);
+            await Assert.That(row.GetProperty("parameters").GetArrayLength()).IsGreaterThanOrEqualTo(5);
+            // Optional handoff for the CLI smoke test. Never overwrite an existing archive.
+            if (Environment.GetEnvironmentVariable("BIMDOWN_SAMPLE_CONTEXT_ZIP") is { Length: > 0 } zip)
+                ZipFile.CreateFromDirectory(directory.FullName, zip);
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
+    public async Task DatasetContext_ExportsDisciplines()
+    {
+        foreach (var (model, required, tables) in new (string, string, string[])[]
+        {
+            ("Structural", "beam", ["level", "beam", "structure_slab", "structure_column", "foundation", "brace"]),
+            ("HVAC", "duct", ["level", "duct", "equipment", "terminal", "mep_node"]),
+            ("Architectural", "door", ["level", "wall", "door", "window", "space", "slab", "ceiling"])
+        })
+        {
+            var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+                $"Revit {Application.VersionNumber}", "Samples", $"Snowdon Towers Sample {model}.rvt");
+            var doc = Application.OpenDocumentFile(input);
+            var directory = Directory.CreateTempSubdirectory("bimdown-discipline-");
+            try
+            {
+                var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+                {
+                    EnabledTables = [.. tables], DatasetContext = true, ExportMesh = false, WriteIdsToModel = false
+                }, directory.FullName);
+                if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+                var file = Path.Combine(directory.FullName, "dataset_context", "objects.jsonl");
+                var rows = File.ReadLines(file).Select(line => JsonSerializer.Deserialize<JsonElement>(line))
+                    .Where(r => r.GetProperty("object").GetProperty("table").GetString() == required).ToArray();
+                await Assert.That(rows.Length).IsGreaterThan(0);
+                await Assert.That(rows.Any(r => r.GetProperty("parameters").EnumerateArray()
+                    .Any(p => p.GetProperty("status").GetString() == "present"))).IsTrue();
+                if (required == "duct")
+                    await Assert.That(rows.Any(r => r.GetProperty("parameters").EnumerateArray()
+                        .Any(p => p.GetProperty("key").GetString() == "RBS_CURVE_DIAMETER_PARAM" &&
+                            p.GetProperty("status").GetString() == "present"))).IsTrue();
+                if (Environment.GetEnvironmentVariable("BIMDOWN_SAMPLE_CONTEXT_ZIP") is { Length: > 0 } zip)
+                    ZipFile.CreateFromDirectory(directory.FullName, Path.ChangeExtension(zip, model + ".zip"));
+            }
+            finally
+            {
+                doc.Close(false);
+                directory.Delete(true);
+            }
+        }
+    }
+
+    [Test]
     public async Task Supplement_PreservesWebRoomsAcrossRepeatedExports()
     {
         var doc = RevitTestHelper.CreateTempDocument(Application);

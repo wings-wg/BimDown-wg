@@ -55,3 +55,46 @@ node cli/dist/cli.js bim-dataset rsi compare \
 ```
 
 验收检查格式是否改善、缺证与已知不满足题的原始误放行是否增加、可执行覆盖是否下降，以及原来格式合格任务中既有的正确结论、诊断或完整计划是否退化。比较报告会在试跑未通过时照常输出，并以非零状态退出。报告保留更新台账和基线摘要，默认评测配置继续使用 JSON 模式。合成试跑通过后仍需独立留出评价和人工审核。
+
+## 从增强导出生成多专业审核候选
+
+按 [Revit 增强导出](../../../revit-addin/README.md#数据集增强导出-v2) 准备目录或根级 ZIP。使用尚不存在的输出目录，给同源项目及其不同版本分配同一个不含身份信息的随机组码。
+
+```sh
+node cli/dist/cli.js bim-dataset project .data/export.zip .data/review-v1 --group P000128
+```
+
+公共函数为 `buildProjectCandidates(path, projectGroup)`。读取 [v2 契约](../../../spec/dataset_context.schema.yaml)，兼容 v1 门窗包。检查工程版本、JSONL 摘要、ID 映射、涉及的 CSV 文件、参数状态和单位。空导出、缺少增强包或绑定不一致时拒绝生成。源包摘要用于发现不一致，不证明来源真实性。
+
+- `manifest.json` 标记 review-only 和 pending，包含项目组摘要、版本与对象文件摘要、对象失败数、关系空值数、参数状态统计和候选数。分母限于增强导出覆盖的行。未核对源文档全部构件。
+- `graph.jsonl` 逐行保存已观测节点 object、category 和 edges。instanceOf、hostedBy、belongsToLevel 仅来自 Revit 原生引用。目标可在导出范围外，例如类型，仍保留局部代号。edgeCount 统计非空引用，resolvedEdges 只计目标也有节点的引用。missingRelations 统计空槽位，含不适用槽位，不是缺陷数。
+- `byTable` 统计实际导出的各表行数。内置参数按 [共用清单](revit-profile.json) 校验，v2 额外接收共享长度参数并将 GUID 映射为包内 S 编号。共享参数名与 GUID 均不进入候选。清单中的空数组表示未配置该归属的内置参数。
+- `candidates.jsonl` 每行含 kind、evidence、question 和 answer。支持参数读取、英尺转毫米（保留至小数点后六位）、关系目标、宿主所属楼层两跳查询及按类别每组最多 32 条的局部计数。两跳题必须有宿主节点和宿主的楼层引用，证据中保留两个节点。失败对象不出题，缺失参数不补零。参数值不作为工程复核值。
+- 对象代号只在当前导出内有效，按首次出现分配。候选不复制原始 ID、项目名称和参数名称。局部代号及摘要不能保证完全匿名。正式训练前仍需授权、脱敏复核、去重、项目级切分和标注审核。此输出不直接接入合成试跑的 evaluate 命令。
+
+更多类别、链接文档、空间推理和后训练见 [四阶段规划](../../../research/BIM_DATASET_ROADMAP.md)。
+
+### 空间关系和组合查询（输出清单 v3）
+
+沿用上述 project 命令及 v1/v2 源包。建议同时导出房间、墙、门窗、楼层。CLI 读取同版 `engineering_evidence.json`，使用来源 UniqueId 和 scope/table/id 核对绑定。缺文件时清单的 spatial.status 为 missing，保留基础任务，不生成空间题。版本不符、重复观测、冲突端点或重复阶段会阻断生成。清单新增 evidenceSha256、spatial 和按题型统计的 byKind。
+
+`spatial.jsonl` 与 graph 共用局部对象代号。阶段 P 编号仅在包内有效。
+
+- opening 保存每个适用阶段的 FromRoom 和 ToRoom。room-side 问绑定房间，missing-room 问缺失状态。no-room 不推断室外，not-exported、missing-level-scope、ambiguous 和 outside-context 保持区分。
+- adjacency 只连接同一阶段同一扇门两侧不同的已绑定房间。按门保留平行边，neighbor-count 按不同相邻房间去重。room-chain 每个具备两个不同邻居的中间房间生成一道两门查询。图无方向，不证明实际可通行、疏散合规或设计意图。
+- boundary 仅保留已有完成面轮廓路径记录且能解析到墙、结构墙或幕墙的边界引用。boundary-count 仅计所列不同墙对象。边界引用不推断相邻、完整围合或适用阶段。unavailableBoundaries 统计没有解析到墙引用的房间，unresolvedBoundaryTargets 统计未解析的边界目标引用。
+- filtered-count 将具有原生楼层引用的对象按局部代号摘要混排，每组最多 24 个。仅当两个条件各自都有干扰项时出题，统计范围限于题内清单。
+
+### 完成面轮廓与跨层投影（输出清单 v4）
+
+沿用 project 命令。选择房间和楼层，保留原始工程证据及楼层目录中的 space.geojson。输入版本仍为 v1/v2。输出新增 `geometry.jsonl`，分为 footprint、projection 和 diagnostic 三类记录。manifest.geometry 汇总有效轮廓、标高可用数、正面积和零面积交集、未计算原因及所读轮廓文件的组合摘要。
+
+- footprint-area 以房间观测指定的同目录轮廓为准。要求坐标系为 revit-host-internal-xy、边界为 revit-room-finish，保留线性或曲线离散标记。按项目 m 或 mm 统一转米。所有轮廓共用第一个有效轮廓的首点作为局部原点，坐标保留九位小数。检查二维闭环、拓扑、外环减孔洞面积及 JSTS 面积是否一致。未绑定标高时只算单房间面积。
+- projection-area 仅比较不同标高对象、项目标高差大于 1e-6 m 且 XY 包围盒相交或接触的轮廓。按目录、对象来源和原生楼层引用交叉绑定，使用 projectElevationM 排序。用 JSTS 求交，单位为 m²，答案保留六位小数。精确零值写入记录，每个较高房间至多选一道零值题。小于 1e-6 m² 的正交集保留诊断，不转为零。未列出的对象对不能据此推断无交集。
+- higher-level 仅在正面积叠合时比较所属项目标高。跨层比较覆盖所有符合条件的楼层组合，不推断实际上下相邻、同一施工阶段、同一栋楼、房间净高或产权面积。形状及相对位置仍可能识别项目，须在受控环境中复核授权及脱敏。
+
+可在仓库根目录独立复算有几何题的输出目录。脚本按顶点和线段交点分段，用竖向截线积分核对题内多边形及交集，按标高核对高低题，并校验分类数量。此检查不验证原始 BIM 对象是否建模正确。
+
+```sh
+node scripts/check-dataset-geometry.mjs .data/review-v1
+```

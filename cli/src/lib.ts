@@ -178,3 +178,4 @@ export {
   type QtoReplayVerification,
   type RunQtoOptions,
 } from './qto/index.js';
+export { buildProjectCandidates } from './bim-dataset/project.js';

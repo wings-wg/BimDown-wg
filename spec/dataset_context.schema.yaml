@@ -1,0 +1,42 @@
+name: dataset_context
+version: 2
+profile: "../cli/src/bim-dataset/revit-profile.json (embedded in Revit and bundled into CLI)"
+compatibility: "CLI also accepts v1 door/window exports with no shared keys."
+description: Optional private Revit host snapshot for local review. Never a confirmed measurement.
+manifest:
+  path: dataset_context/manifest.json
+  fields:
+    version: 1
+    source: revit-host
+    modelRevision: "Same as project_metadata.json engineering_revision"
+    trainingPermission: pending
+    tables: "Selected subset of profile tables. Selection does not guarantee a nonempty export."
+    count: "All exported object rows, including failures"
+    failed: "Number of extraction-failed rows"
+    priorWarnings: "Pipeline warnings before context extraction"
+    statuses: "Counts per observed parameter status, omit zero counts"
+    objectsSha256: "Lowercase SHA-256 of exact objects.jsonl bytes"
+objects:
+  path: dataset_context/objects.jsonl
+  encoding: "UTF-8 without BOM, one JSON object per line"
+  fields:
+    object: {scope: "CSV directory", table: "selected profile table", id: "CSV row ID"}
+    revitUniqueId: "Host document UniqueId bound through _IdMap.csv directory/id/uuid"
+    status: "observed or extraction-failed. Failed rows omit relations and parameters."
+    relations:
+      instanceOf: "GetTypeId resolved to UniqueId or null"
+      hostedBy: "FamilyInstance.Host UniqueId or null"
+      belongsToLevel: "LevelId resolved to UniqueId or null"
+    parameters:
+      cardinality: "One record per profile owner/key plus observed shared length parameters per owner."
+      owner: [instance, type]
+      key: "BuiltInParameter enum name in profile or shared:<lowercase GUID in D format>"
+      specs: [Length, DuctSize, PipeSize, CableTraySize, ConduitSize]
+      name: "Local definition name or null"
+      status: [present, absent, unset, unsupported, owner-unavailable, extraction-failed]
+      feet: "Raw finite Revit length when present, otherwise null"
+      metres: "Converted length when present, otherwise null"
+limitations:
+  - "No linked instances. Relation targets need not have a CSV row."
+  - "Null relations mean no available target, not proof of absence."
+  - "Counts cover exported rows only. Dimensions do not establish passage or finished sill clearances."

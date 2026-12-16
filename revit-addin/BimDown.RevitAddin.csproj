@@ -27,6 +27,7 @@
 
   <ItemGroup>
     <Using Include="System.IO" />
+    <EmbeddedResource Include="../cli/src/bim-dataset/revit-profile.json" LogicalName="revit-profile.json" />
   </ItemGroup>
 
   <ItemGroup>

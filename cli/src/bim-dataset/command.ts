@@ -5,12 +5,26 @@ import { supervisedRow, views, type View } from './dataset.js';
 import { evaluateDataset, openOllamaBaseline } from './evaluate.js';
 import { compareRsi, prepareRsi } from './rsi.js';
 import { buildPilotDataset } from './pilot.js';
+import { buildProjectCandidates } from './project.js';
 
 const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
 const write = (file: string, data: unknown) => writeFileSync(file, JSON.stringify(data, null, 2) + '\n', { flag: 'wx' });
 
 export function registerBimDataset(program: Command, action: (work: () => Promise<void>) => Promise<void>) {
   const dataset = program.command('bim-dataset').description('Build paired BIM domain data and evaluate local foundation models');
+  dataset.command('project <project-dir-or-zip> <output-dir>')
+    .description('Build a local object graph and review candidates from a dataset-enhanced export')
+    .requiredOption('--group <code>', 'Opaque group code shared by all revisions of the project')
+    .action((source, output, options) => action(async () => {
+      const { manifest, candidates, graph, spatial, geometry } = buildProjectCandidates(source, options.group);
+      mkdirSync(output);
+      writeFileSync(join(output, 'graph.jsonl'), graph.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' });
+      writeFileSync(join(output, 'spatial.jsonl'), spatial.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' });
+      writeFileSync(join(output, 'geometry.jsonl'), geometry.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' });
+      writeFileSync(join(output, 'candidates.jsonl'), candidates.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' });
+      write(join(output, 'manifest.json'), manifest);
+      console.log(`${candidates.length} review candidates, ${manifest.failed} failed objects, training permission pending`);
+    }));
   dataset.command('build <benchmarks> <output-dir>')
     .description('Build the JT-11, GG-12 and JG-03 synthetic pilot dataset')
     .action((source, output) => action(async () => {

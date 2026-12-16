@@ -16,6 +16,8 @@
 
 ## 阅读入口
 
+- [BIM 领域后训练数据建设规划](BIM_DATASET_ROADMAP.md)
+
 - [模块与职责](ARCHITECTURE.md)
 - [里程碑及验收](ROADMAP.md)
 - [现状与验证缺口](STATUS.md)
