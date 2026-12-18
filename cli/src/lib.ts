@@ -120,7 +120,19 @@ export { compileDoorWidthRuleV1, validateDoorWidthRuleVersion, type DoorWidthRul
 export { compileStairHeadroomRuleV1, validateStairHeadroomRuleVersion, type ComponentMinimumRule } from './engineering/stair-headroom-rule.js';
 export { compileStretcherElevatorRuleV1, validateGroupedCountRuleVersion, type GroupedCountRule } from './engineering/grouped-count-rule.js';
 export type { RuleSourceInputV1 } from './engineering/rule-source.js';
-export { compileRulePackageV1, verifyRulePackageV1, type RulePackageEntryV1, type RulePackageV1 } from './engineering/rule-package.js';
+export {
+  auditRulePackageSemantics,
+  checkRuleBindingFreshness,
+  compileRulePackageV1,
+  verifyRulePackageV1,
+  type RuleBindingCheckResult,
+  type RuleBindingFreshnessStatus,
+  type RulePackageEntryV1,
+  type RulePackageV1,
+  type RuleSemanticAuditIssue,
+  type RuleSemanticConflictCode,
+  type RuleSemanticSummary,
+} from './engineering/rule-package.js';
 
 export { validateRule, diagnose, executeRule, STRUCTURAL_DESIGN_LIFE, type EngineeringRule, type EngineeringDatum, type Diagnostic } from './engineering/index.js';
 export { executeAreaAllocation, type AreaAllocationCase } from './engineering/allocation.js';
@@ -140,7 +152,25 @@ export { compileSlabConcreteGrade, evaluateSlabConcreteGrade, verifySlabConcrete
 export { verifyWindowGuardUpdate, type WindowGuardSupplement } from './engineering/window-guard-update.js';
 export { checkInventoryCount, countClassifiedMembers } from './engineering/inventory-count.js';
 
-export { diagnoseDependencies, type FeasibilityNode, type DependencyIssue } from './engineering/feasibility-graph.js';
+export {
+  analyzeCrossObjectImpact,
+  diagnoseDependencies,
+  rediagnoseAfterSupplement,
+  type CrossObjectImpactItem,
+  type DependencyIssue,
+  type FeasibilityNode,
+  type ObjectFeasibilityEntry,
+  type RediagnosisDelta,
+} from './engineering/feasibility-graph.js';
+export {
+  diagnoseWindowProtection,
+  type WindowApplicabilityInput,
+  type WindowFeasibilityInput,
+  type WindowGuardEvidenceInput,
+  type WindowSillBasis,
+  type WindowSillEvidenceInput,
+  type WindowType,
+} from './engineering/window-feasibility-plan.js';
 export { diagnoseSlabThickness, runSlabThicknessPlan, type SlabThicknessInput } from './engineering/slab-thickness-plan.js';
 export { slabModelCandidate } from './engineering/slab-model-candidate.js';
 export { compileSlabThicknessRuleV1, validateSlabThicknessRuleVersion, type SlabThicknessRuleV1 } from './engineering/slab-thickness-rule.js';
@@ -195,3 +225,90 @@ export { auditGeometry } from './bim-dataset/geometry-audit.js';
 export { syntheticRoom, generateSyntheticIfc } from './bim-dataset/synthetic-ifc.js';
 export { buildSlabBatch } from './bim-dataset/slab-batch.js';
 export { curateProject } from './bim-dataset/curate.js';
+export {
+  DEFAULT_VERTICAL_TOLERANCE_M,
+  VERTICAL_INTERVAL_ALGORITHM_VERSION,
+  classifySampleAgainstIntervals,
+  convertIntervalsToMetres,
+  intersectVerticalIntervals,
+  normalizeIntervals,
+  type IntervalIntersectionResult,
+  type IntervalIntersectionStatus,
+  type IntervalUnit,
+  type MetricInterval,
+  type NormalizedIntervalSet,
+  type RawIntervalInput,
+  type SampleIntervalClassification,
+} from './bim-dataset/vertical-intervals.js';
+export {
+  SPATIAL_ADJUDICATION_DECISIONS,
+  SPATIAL_CORRESPONDENCE_CONCEPTS,
+  adjudicateSpatialChecklist,
+  buildSpatialReviewChecklist,
+  diagnoseSpatialCorrespondence,
+  mergeSpatialAnnotations,
+  scopedSpatialKey,
+  validateAdjudicatedChecklistForRelease,
+  type ChecklistReleaseValidationOptions,
+  type ChecklistReleaseValidationReport,
+  type CorrespondenceDirection,
+  type ScopedSpatialRef,
+  type SpatialAdjudicationDecision,
+  type SpatialAdjudicationRecord,
+  type SpatialAdjudicationSummary,
+  type SpatialAnnotationMergeSummary,
+  type SpatialAnnotationRecord,
+  type SpatialConceptSpec,
+  type SpatialCorrespondenceConcept,
+  type SpatialCorrespondenceDiagnosis,
+  type SpatialDiagnosisStatus,
+  type SpatialDiagnosticFindingCode,
+  type SpatialPairEvidenceInput,
+  type SpatialReviewChecklist,
+  type SpatialReviewChecklistItem,
+  type SpatialReviewStatus,
+} from './bim-dataset/spatial-correspondence.js';
+export {
+  compareVerticalRegression,
+  formatVerticalRegressionMarkdown,
+  type CandidateDiffSummary,
+  type CompareVerticalRegressionOptions,
+  type GraphDiffSummary,
+  type PalPlanDiffSummary,
+  type RegressionRunMetrics,
+  type VerticalRegressionReport,
+  type VerticalTerminalTotals,
+} from './bim-dataset/regression-report.js';
+export {
+  CUBIC_FEET_TO_CUBIC_METRES,
+  DEFAULT_VOLUME_TOLERANCE_M3,
+  SOLID_VOLUME_ALGORITHM_VERSION,
+  aabbsIntersect,
+  crossCheckSpatialLayers,
+  isValidAabb,
+  screenSpatialBboxCandidates,
+  transformAabbCorners,
+  transformPoint3D,
+  verifyMultiTargetUnionCoverage,
+  verifyVolumeOverlapMetrics,
+  type Aabb3D,
+  type BboxScreeningResult,
+  type CrossLayerConsistency,
+  type MultiTargetUnionCheckResult,
+  type RigidTransform3D,
+  type ScreenedSpatialCandidate,
+  type SolidCandidateSource,
+  type SolidOverlapRelationClass,
+  type SpatialBboxEntry,
+  type Vec3,
+  type VerifiedVolumeOverlap,
+  type VolumeOverlapInput,
+} from './bim-dataset/solid-overlap.js';
+export {
+  TOKEN_ESTIMATE_METHOD,
+  checkCuratedDataset,
+  estimateMessageTokens,
+  type CheckCuratedOptions,
+  type CuratedReadinessReport,
+  type LengthStats,
+} from './bim-dataset/train-readiness.js';

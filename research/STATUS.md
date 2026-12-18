@@ -1,5 +1,63 @@
 # 实现与验证状态
 
+### 2026-12-18 · `engineering` C1 规则包语义审计与 C2 JT-11 条件依赖/跨对象影响重诊
+
+- **C1 规则包语义审计与版本新鲜度**：`cli/src/engineering/rule-package.ts`（经 `cli/src/lib.ts` 导出）新增 `auditRulePackageSemantics` 与 `checkRuleBindingFreshness`，在 `verifyRulePackageV1` 之后拦截未审核候选（`unreviewed-candidate`，停留在 C1 不放行至 C3）、检测同类型同适用范围规则冲突（`duplicate-applicability-conflict`）与同文档多版次混用（`mixed-source-edition`），并按规则版本校验既有绑定的 `fresh`/`stale`/`missing` 状态。
+- **C2 JT-11 外窗条件依赖图**：新增 `cli/src/engineering/window-feasibility-plan.ts`（`diagnoseWindowProtection`），基于 `ConditionalRequirementRule` 与 `diagnoseDependencies` 构造逐窗条件依赖图，仅当窗台净高严格低于触发限值时挂载 `guard` 防护证据依赖；覆盖等值不触发（`ready`）、缺防护精准定位至 `['rule', 'conditional-requirement@2', 'guard']`、飘窗非可踏面起算冲突（`semantic-mismatch`）、旧版证据（`stale-version`）及确认排除（`not-applicable`），直接兼容 `buildFeasibilityWorklist`。
+- **C2 跨对象变更影响分析与补证后重诊**：`cli/src/engineering/feasibility-graph.ts` 新增 `analyzeCrossObjectImpact` 与 `rediagnoseAfterSupplement`，支持全局节点与 `<objectKey>::<nodeId>` 作用域节点的反向影响追踪（含环路拦截），补证后仅重诊受影响对象、跳过未受影响对象，并输出 `resolved`/`newly-blocked`/`still-blocked` 状态迁移明细。
+- **本机验证（macOS ARM64）**：新增 `cli/src/engineering/c1-c2-mainline.test.ts`（3 项测试）；`npm test --workspace=cli -- src/engineering --testTimeout=30000` 通过（29 文件 **98/98**）；CLI 全量 `npm test --workspace=cli -- --testTimeout=30000` 通过（103 文件 **606/606**）；`node node_modules/typescript/bin/tsc --noEmit -p cli/tsconfig.json` **0 错误**；`npm run build --workspace=cli`（ESM + DTS）通过。
+
+### 2026-12-18 · 阶段 4 跨版本变更对（`diff-revisions`）接入 PAL 与统一打包链路
+
+- **C3 变更分析工具与布尔答案支持**：`cli/src/bim-dataset/pal-tools.ts` 新增 `read_change_kind@1`、`read_change_after@1`、`count_change_kind@1`（`change-impact` 复用 `count_distinct@1`），并将 `Value` 与 `sameAnswer` 安全扩展至支持 `boolean`（用于布尔 `change-field` 答案）。`project-reward.ts` 仅对变更题型在 `pal-qra` 视图追加变更分析工具声明，既有题型系统提示保持字节级不变。
+- **偏好对、计算轨迹与统一打包**：`cli/src/bim-dataset/preference.ts` 新增 `wrong-change-kind`（混淆修改与复制重建等）与 `before-instead-of-after`（误用变更前旧值）单点扰动；`package.ts` 扩展 `buildCandidateTrace` 与 `packageProjectDataset`，可直接混合接收 `bim-dataset project`（v4）与 `bim-dataset diff-revisions`（v1）审核目录，统一执行授权门禁、按 `projectGroup` 隔离、脱敏审计、三视图 SFT/DPO/RLVR 打包，并与 `curate` 和 `check-curated` 全链路打通。
+- **本机验证（macOS ARM64）**：`cli/src/bim-dataset/change-pairs-typed.test.ts` 新增端到端测试（`buildChangePairs -> packageProjectDataset -> curateProject -> checkCuratedDataset`）；`npm test --workspace=cli -- src/bim-dataset --testTimeout=30000` 通过（22 文件 **247/247**）；CLI 全量 `npm test --workspace=cli -- --testTimeout=30000` 通过（102 文件 **603/603**）；`node node_modules/typescript/bin/tsc --noEmit -p cli/tsconfig.json` **0 错误**；`npm run build --workspace=cli`（ESM + DTS）通过。
+
+### 2026-12-18 · 抽样数据集训练前质检门禁与训练器格式导出（`check-curated`）
+
+- **训练前质检与导出器**：新增 `cli/src/bim-dataset/train-readiness.ts`（经 `cli/src/lib.ts` 导出）与 `cli/src/bim-dataset/train-readiness.test.ts`（2 项端到端测试），并在 `cli/src/bim-dataset/command.ts` 注册 `bim-dataset check-curated <curated-dir> -o <report.json> [--max-tokens 4096] [--forbid <tokens...>] [--export-dir <out-dir>]`。
+- **核对项**：校验 `curate` 产出的 `manifest.json` 全部文件 SHA-256 摘要与行数、`text-qa`/`text-qra`/`pal-qra`/`rlvr` 逐行对齐、`[system, user, assistant]` 角色模板、PAL `executionDigest` 复算、DPO 前缀一致与 `chosenReward > rejectedReward` 奖励差、保守中英文估算 token 分布（`min/p50/p95/max` 与预算溢出拦截，显式标明 `conservative-cjk-latin-heuristic@1`，不替代具体模型 BPE 分词器）及脱敏复扫；仅当全部通过时可选导出 OpenAI chat SFT 与 TRL DPO JSONL，并强制保留 `dev-unapproved-only` 权限标记，不提升训练许可。
+- **本机验证（macOS ARM64）**：`npm test --workspace=cli -- src/bim-dataset --testTimeout=30000` 通过（22 文件 **246/246**）；CLI 全量 `npm test --workspace=cli -- --testTimeout=30000` 通过（102 文件 **602/602**）；`node node_modules/typescript/bin/tsc --noEmit -p cli/tsconfig.json` **0 错误**；`npm run build --workspace=cli`（ESM + DTS）通过。
+
+### 2026-12-18 · V25 三维实体交叠离线契约、纯几何/数值校核与三层交叉检查
+
+- **V25 可选契约**：在 `spec/dataset_context.schema.yaml` 新增 `solid_overlaps_v25`（默认关闭，保留 v23/v24 兼容），规定 `ft3 -> m3` 单位、边界选项、遗漏统计（`gridMissedPairs`、`noBoundingBoxCount`、`incomparableCount`）、预算截断（`budget.truncated` 与 `unprocessedPairs`）、镜像/无效实体降级状态及 `nativeReviewStatus: "pending-independent-geometry-check"` 约束。
+- **V25 纯计算与数值约束模块**：新增 `cli/src/bim-dataset/solid-overlap.ts`（经 `cli/src/lib.ts` 导出）与 `cli/src/bim-dataset/solid-overlap.test.ts`（5 项测试），实现 8 角点保守包围盒变换（`transformAabbCorners`）、包围盒筛选与 v22 网格漏采识别（`screenSpatialBboxCandidates`）、体积上下界守恒与分母非零比例复算（`verifyVolumeOverlapMetrics`，满足交换对称性）、多目标并集覆盖守恒核对（`verifyMultiTargetUnionCoverage`，禁止直接相加）及 V23/V24/V25 三层交叉一致性检查（`crossCheckSpatialLayers`）。
+- **CLI 校验接入**：`cli/src/bim-dataset/linked-spaces.ts` 接入可选 `spatialCheck.solid` 校验（拒绝 `<= v24` 携带 `solid`），统计互斥终态、预算截断、多目标并集复核、三层交叉计数，并通过 `onDiagnosis` 对接 V26 `solid-volume-overlap` 诊断。
+- **本机验证（macOS ARM64）**：`npm test --workspace=cli -- src/bim-dataset --testTimeout=30000` 通过（21 文件 **244/244**）；CLI 全量 `npm test --workspace=cli -- --testTimeout=30000` 通过（101 文件 **600/600**）；`node node_modules/typescript/bin/tsc --noEmit -p cli/tsconfig.json` **0 错误**；`npm run build --workspace=cli`（ESM + DTS）通过。Revit 原生三维实体布尔求交与已知尺寸真机夹具仍待 Windows/Revit 2026 环境实施与对照。
+
+### 2026-12-18 · V24.6 回归对比报告工具（CLI 与合成回归）
+
+- **V23 vs V24 回归对比器**：新增 `cli/src/bim-dataset/regression-report.ts`（经 `cli/src/lib.ts` 导出）与 `cli/src/bim-dataset/regression-report.test.ts`（2 项测试），并在 `cli/src/bim-dataset/command.ts` 注册 `bim-dataset compare-regression <baseline-review-dir> <candidate-review-dir> -o <report.json> [--markdown <report.md>] [--metrics <metrics.json>]`。
+- **核对项**：逐放置汇总并校验 V24 竖向终态互斥守恒（`requested === positiveOverlap + confirmedDisjoint + touchOnly + boundaryIndeterminate + unavailable + failed`，未完成项不计为零）；对比 `graph.jsonl` 节点与边一致性；对比既有题型 `candidates.jsonl` 输入指纹、答案与 `verifiedReferencePlan` 计划及 `executionDigest`；单独验证新增 `vertical-overlap` 候选；透传模型版本、输入选择、耗时、包大小与峰值内存，输出 JSON 报告与可读 Markdown 摘要（`v24-regression-report@1`），不通过时返回非零退出码。
+- **本机验证（macOS ARM64）**：`npm test --workspace=cli -- src/bim-dataset --testTimeout=30000` 通过（20 文件 **239/239**）；`node node_modules/typescript/bin/tsc --noEmit -p cli/tsconfig.json` **0 错误**；`npm run build --workspace=cli`（ESM + DTS）通过。真实 Snowdon V23/V24 真机包回归仍待 Windows/Revit 2026 环境生成后直接运行该命令验收。
+
+### 2026-12-18 · V26 端到端 CLI 主链路与双人复核裁决工作流
+
+- **V24/V26 竖向交段候选接入主链路**：
+  - `cli/src/bim-dataset/linked-spaces.ts` 新增无侵入式可选回调 `onVerticalRecord` / `onDiagnosis`（不改变既有 `verifySpatialLink` 返回值），在完成 v24 单位、共线、变换往返与 v23 交叉验证后，将源/目标区间平移至局部最小端点 0 剔除绝对 Z 坐标，并生成 V26 C2 诊断。
+  - `cli/src/bim-dataset/project.ts` 为 v24 非冲突、非不确定记录生成去标识 `vertical-overlap` 候选，并汇总 `spatialReviewChecklist`（`v26-review-checklist@1`）；v23 及更早导出包保持 0 变化。
+  - `cli/src/bim-dataset/pal-tools.ts`、`project-reward.ts`、`preference.ts`、`package.ts` 接入 `vertical-overlap`：`referencePlan` 映射至 `vertical_interval_overlap@1`，`projectMessages` 仅对 `vertical-overlap` 追加竖向区间工具声明（旧题型系统提示字节级不变），`preference` 构造 `source-length-as-overlap` 与 PAL 错指针/降级工具版本负例，`packageProjectDataset` 输出三视图 SFT、偏好对与 RLVR。
+- **V26 双人独立标注、裁决与发布门禁**：
+  - `cli/src/bim-dataset/spatial-correspondence.ts`（并经 `cli/src/lib.ts` 导出）新增 `mergeSpatialAnnotations`、`adjudicateSpatialChecklist` 与 `validateAdjudicatedChecklistForRelease`：强制双人审阅人 ID 不同、统计一致率与分歧列表、拒绝未完成双人标注的裁决、要求分歧与诊断覆写附带非空理由、禁止将 `semantic-mismatch` 裁决为 `match`，并在发布门禁校验脱敏（路径/后缀/UUID/自定义禁用词）及跨集合 `pairDigest` 隔离。
+  - `cli/src/bim-dataset/command.ts`：`bim-dataset project` 在存在诊断时额外写出 `spatial-review-checklist.json`，新增 `bim-dataset spatial-review merge|adjudicate|verify` 子命令。
+- **本机验证（macOS ARM64）**：`npm test --workspace=cli -- src/bim-dataset --testTimeout=30000` 通过（19 文件 **237/237**）；CLI 全量 `npm test --workspace=cli -- --testTimeout=30000` 通过（99 文件 **593/593**）；`node node_modules/typescript/bin/tsc --noEmit -p cli/tsconfig.json` **0 错误**；`npm run build --workspace=cli`（ESM + DTS）通过。真实授权项目双人人工标注/裁决、Windows/Revit 2026 真机导出验证（V24.3/24.5/24.6、V25）与模型权重训练仍待后续推进。
+
+### 2026-12-18 · V26 离线核心（C1/C2 诊断与 C3 有界工具）及 CLI 类型债清理
+
+- **V26 C1/C2 空间对应语义与诊断**：新增 `cli/src/bim-dataset/spatial-correspondence.ts`（已由 `cli/src/lib.ts` 导出）与 `cli/src/bim-dataset/spatial-correspondence.test.ts`（6 项测试）。显式分离 `point-containment`、`vertical-line-overlap`、`solid-volume-overlap` 与 `human-confirmed-correspondence` 四类概念，按 `(placementPath, documentId, revision, phaseId, kind, objectId)` 隔离作用域，禁止由离散点或一维线段推算面积/体积比例；C2 诊断输出 `one-to-many`、`many-to-one`、`one-way-hit`、`geometry-conflict`、`near-boundary` 及 `missing-phase-map` / `invalid-transform` / `document-mismatch` / `missing-solid` / `human-review-required` 等缺证/负例阻断；提供去标识双人复核清单构造器 `buildSpatialReviewChecklist`（`v26-review-checklist@1`）。
+- **V26 C3 有界工具注册**：在 `cli/src/bim-dataset/pal-tools.ts` 新增受限端口 `metric-intervals`（单侧上限 64 段、有限且非逆序）与注册工具 `vertical_interval_overlap@1`（复用 `intersectVerticalIntervals`，容差内不确定边界由 `C3-07` 阻断输出确定值），并在 `cli/src/bim-dataset/project-reward.ts` 保持既有 `pal-qra` 提示与旧工具版本回放完全不变。
+- **基线 24 项 `tsc` 类型错误清理**：修复 `cli/src/area/project.test.ts`、`cli/src/area/shanghai-property.test.ts`、`cli/src/engineering/allocation.test.ts`、`cli/src/engineering/overlap.test.ts`、`cli/src/engineering/rule-package.test.ts`、`cli/src/engineering/window-study.test.ts` 中的 24 项联合类型收窄/类型标注错误（未改断言逻辑）。
+- **本机验证（macOS ARM64）**：`npm test --workspace=cli -- src/bim-dataset --testTimeout=30000` 通过（19 文件 **234/234**）；CLI 全量 `npm test --workspace=cli -- --testTimeout=30000` 通过（99 文件 **590/590**，macOS 下 `initProject` 4/4 通过，Windows 下 `initProject` 单位失败仍需在 Windows 环境复查）；`node node_modules/typescript/bin/tsc --noEmit -p cli/tsconfig.json` **0 错误**；`npm run build --workspace=cli`（ESM + DTS）通过。真实授权项目人工双人标注/裁决、Revit 2026 原生几何提取（V24.3/24.5/24.6、V25）与模型权重训练仍待后续推进。
+- **V24.3 / V24.5 Revit C# 端到端导出链路已起草（未编译验证）**：新增 `revit-addin/DatasetVerticalSegments.cs`、`revit-addin/Tests/DatasetVerticalSegmentsTests.cs`（含 `ExportPipeline.RunExport` 端到端 V24 导出测试与 Snowdon 交叉复核），并在 `ExportSettingsForm.cs`（`DatasetVerticalSegments = false` 默认关闭）、`ExportPipeline.cs`、`DatasetLinkExport.cs`、`DatasetContextExporter.cs` 与 `DatasetLinkedSpaces.cs` 完成可选 V24 开关、宿主/子文档 `version = 24` 同步、`placementPath` 传递与 `spatialCheck.vertical` 挂载（关闭时保持原 v23 导出完全不变）。本机无 Windows / .NET 8 / Revit 2026，尚未执行 `dotnet build` 或 Revit 集成测试。
+
+### 2026-12-18 · v24 竖向线段契约、纯区间运算与 CLI 复算（24.1 / 24.2 / 24.4）
+
+- **24.1 契约定义**：在 `spec/dataset_context.schema.yaml` 新增可选 `vertical_segments_v24` 与 `spatialCheck.vertical` 规范（默认关闭，保留现行 v23 导出与切片兼容），固定文档与修订、放置路径、对象类别与 ID、源/目标阶段、网格索引、参考坐标系（`linked-internal-xyz`）、原始/规范单位（`ft`/`m`）、几何来源、容差、算法版本（`vertical-line-interval@1`）及 `not-requested` / `unavailable` / `extraction-failed` / `completed` 四态。
+- **24.2 纯区间运算**：新增 `cli/src/bim-dataset/vertical-intervals.ts`（并从 `cli/src/lib.ts` 导出）与 `cli/src/bim-dataset/vertical-intervals.test.ts`（11 项单测），覆盖空集、多段、相切、嵌套、逆序与非有限值拒绝、去重、内部重叠合并、真实空隙保留、容差内微小缝隙/交叠不确定状态、负高程、`ft/mm/m` 单位换算、双方交换对称性、整体平移不变性及标量采样点分类。
+- **24.4 CLI 校验与复算**：`cli/src/bim-dataset/linked-spaces.ts` 与 `cli/src/bim-dataset/project.ts` 接入可选 v24 校验与复算（兼容 v23 及旧包，拒绝旧版携带 `vertical`），校验修订/文档/放置路径、引用范围与阶段映射、英尺转米、端点共线、变换往返与 `parallelToHostZ`，复算区间交集及上界守恒，互斥统计请求/交叠/无交/相切/边界不确定/不可用/失败/跳过数，并对照 v23 三采样高度分别报告一致、近边界、冲突与不可判定。`cli/src/bim-dataset/linked-spaces.test.ts` 新增 3 项测试覆盖镜像旋转变换、倾斜变换、v23 三点交叉诊断及各类篡改拒批。
+- **本机验证（macOS ARM64）**：`npm test --workspace=cli -- src/bim-dataset --testTimeout=30000` 通过（18 文件 **228/228**，较 v23 基线 214/214 新增 14 项），`npm run build --workspace=cli`（ESM + DTS）通过，`tsc --noEmit` 在 `bim-dataset` 下 0 错误。本机无 Windows / Revit 2026 / `dotnet`，**24.3（Revit 原生实体线求交）、24.5（Revit 集成测试）与 24.6（实模回归报告）**未在本机执行。
+
 ### 2026-12-18 · v23 链接空间同高切片复核
 
 - 在链接坐标系固定网格命中点 XY。对有高差的点，在高差中点及目标参考高度复核原来两个对象的包含状态，CLI 核验高度、坐标变化与结果结构。仅为离散点证据。

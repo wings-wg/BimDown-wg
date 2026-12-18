@@ -94,7 +94,11 @@ internal sealed class DatasetLinkedSpaces
         catch (Exception) { return new { status = "extraction-failed" }; }
     }
 
-    internal object Check(RevitLinkInstance instance, Document linked, Transform? transform)
+    internal object Check(
+        RevitLinkInstance instance,
+        Document linked,
+        Transform? transform,
+        DatasetVerticalSegments.Options? verticalOptions = null)
     {
         if (transform == null) return new { status = "unavailable" };
         try
@@ -104,7 +108,10 @@ internal sealed class DatasetLinkedSpaces
             var phaseMap = type.GetPhaseMap().ToDictionary(kv => doc.GetElement(kv.Key).UniqueId,
                 kv => (Phase)linked.GetElement(kv.Value));
             var inverse = transform.Inverse;
-            object Probe(Site site, double[] xyz, string? gridSource = null)
+            var verticalRequests = verticalOptions is { Enabled: true }
+                ? new List<DatasetVerticalSegments.HitRequest>()
+                : null;
+            object Probe(Site site, double[] xyz, string? gridSource = null, int gridIndex = -1)
             {
                 if (!phaseMap.TryGetValue(site.phaseId!, out var phase)) return new { status = "unmapped" };
                 try
@@ -119,8 +126,22 @@ internal sealed class DatasetLinkedSpaces
                         _ => false
                     };
                     if (inside && gridSource != null)
+                    {
+                        if (verticalRequests != null && gridIndex >= 0)
+                        {
+                            verticalRequests.Add(new DatasetVerticalSegments.HitRequest(
+                                SourceId: gridSource,
+                                SourceKind: site.kind,
+                                TargetId: target!.UniqueId,
+                                TargetKind: target is Room ? "room" : "mep-space",
+                                SourcePhaseId: site.phaseId!,
+                                TargetPhaseId: phase.UniqueId,
+                                GridIndex: gridIndex,
+                                LinkedHitFeet: point));
+                        }
                         return new { status = "hit", pointM = Metres(point), targetId = target!.UniqueId,
                             slices = CheckSlices(doc, gridSource, target, point, transform) };
+                    }
                     return new { status = target == null ? "no-hit" : inside ? "hit" : "inconsistent",
                         pointM = Metres(point), targetId = target?.UniqueId };
                 }
@@ -132,9 +153,20 @@ internal sealed class DatasetLinkedSpaces
             {
                 if (site.status == "inside") probes[uid] = Probe(site, site.pointM!);
                 if (site.grid?.samples is { } samples)
-                    grids[uid] = samples.Select(s => s.status == "inside" ? Probe(site, s.pointM, uid) : null).ToArray();
+                    grids[uid] = samples.Select((s, idx) => s.status == "inside" ? Probe(site, s.pointM, uid, idx) : null).ToArray();
             }
-            return new { status = "observed", grids, phaseMap = phaseMap.ToDictionary(kv => kv.Key, kv => kv.Value.UniqueId), probes };
+            var mappedPhases = phaseMap.ToDictionary(kv => kv.Key, kv => kv.Value.UniqueId);
+            if (verticalOptions != null)
+            {
+                var vertical = DatasetVerticalSegments.Build(
+                    doc,
+                    linked,
+                    transform,
+                    verticalRequests ?? (IReadOnlyList<DatasetVerticalSegments.HitRequest>)Array.Empty<DatasetVerticalSegments.HitRequest>(),
+                    verticalOptions);
+                return new { status = "observed", grids, phaseMap = mappedPhases, probes, vertical };
+            }
+            return new { status = "observed", grids, phaseMap = mappedPhases, probes };
         }
         catch (Exception) { return new { status = "extraction-failed" }; }
     }

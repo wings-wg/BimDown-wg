@@ -73,3 +73,141 @@ export async function verifyRulePackageV1(value: unknown) {
   const reviewed = entries.filter(entry => entry.reviewed).length;
   return { digest, entries, reviewed, candidates: entries.length - reviewed };
 }
+
+export type RuleSemanticConflictCode =
+  | 'unreviewed-candidate'
+  | 'duplicate-applicability-conflict'
+  | 'mixed-source-edition';
+
+export interface RuleSemanticAuditIssue {
+  code: RuleSemanticConflictCode;
+  ruleIds: string[];
+  message: string;
+}
+
+export interface RuleSemanticSummary {
+  id: string;
+  profile: string;
+  version: string;
+  reviewed: boolean;
+  applicability: string;
+  sourceDocument: string;
+  sourceEdition: string | null;
+  sourceLocator: string;
+}
+
+/**
+ * C1 package-level semantic audit: verifies the rule package first, then flags
+ * unreviewed candidates (held in C1), conflicting rules sharing profile+applicability,
+ * and mixed editions of the same source document.
+ */
+export async function auditRulePackageSemantics(value: unknown) {
+  const verified = await verifyRulePackageV1(value);
+  const packet = value as RulePackageV1;
+  const issues: RuleSemanticAuditIssue[] = [];
+  const summaries: RuleSemanticSummary[] = [];
+  const byProfileApp = new Map<string, PackageRule[]>();
+  const editionsByDoc = new Map<string, Map<string, string[]>>();
+
+  for (const rule of packet.rules) {
+    const profile = 'kind' in rule ? rule.kind : rule.concept;
+    const sourceEdition = rule.semantics?.sourceEdition ?? null;
+    summaries.push({
+      id: rule.id,
+      profile,
+      version: rule.version,
+      reviewed: rule.reviewed,
+      applicability: rule.applicability,
+      sourceDocument: rule.source.document,
+      sourceEdition,
+      sourceLocator: rule.source.locator,
+    });
+
+    if (!rule.reviewed) {
+      issues.push({
+        code: 'unreviewed-candidate',
+        ruleIds: [rule.id],
+        message: `规则 ${rule.id} 尚未通过审核，停留在 C1 候选态，禁止放行至 C3 执行。`,
+      });
+    }
+
+    const appKey = `${profile}\0${rule.applicability.trim()}`;
+    const list = byProfileApp.get(appKey);
+    if (list) list.push(rule);
+    else byProfileApp.set(appKey, [rule]);
+
+    if (sourceEdition) {
+      let docMap = editionsByDoc.get(rule.source.document);
+      if (!docMap) { docMap = new Map(); editionsByDoc.set(rule.source.document, docMap); }
+      const ids = docMap.get(sourceEdition);
+      if (ids) ids.push(rule.id);
+      else docMap.set(sourceEdition, [rule.id]);
+    }
+  }
+
+  for (const [, group] of byProfileApp) {
+    if (group.length < 2) continue;
+    issues.push({
+      code: 'duplicate-applicability-conflict',
+      ruleIds: group.map(r => r.id),
+      message: `规则 ${group.map(r => r.id).join('、')} 具有相同的类型与适用范围（${group[0].applicability}），需澄清是否存在条款冲突或细分例外。`,
+    });
+  }
+
+  for (const [doc, editionMap] of editionsByDoc) {
+    if (editionMap.size < 2) continue;
+    const allIds = [...editionMap.values()].flat();
+    issues.push({
+      code: 'mixed-source-edition',
+      ruleIds: allIds,
+      message: `同一来源文档 ${doc} 在规则包内混用了多个版次（${[...editionMap.keys()].join('、')}）。`,
+    });
+  }
+
+  return {
+    digest: verified.digest,
+    ok: issues.length === 0,
+    readyForExecution: verified.candidates === 0 && !issues.some(i => i.code === 'duplicate-applicability-conflict'),
+    summaries,
+    issues,
+  };
+}
+
+export type RuleBindingFreshnessStatus = 'fresh' | 'stale' | 'missing';
+
+export interface RuleBindingCheckResult {
+  ruleId: string;
+  boundVersion: string;
+  currentVersion: string | null;
+  status: RuleBindingFreshnessStatus;
+}
+
+/**
+ * Checks frozen execution/evidence rule bindings against a verified RulePackageV1.
+ * Any version change invalidates old bindings (`stale`), while missing rules are flagged (`missing`).
+ */
+export function checkRuleBindingFreshness(
+  pkg: RulePackageV1,
+  bindings: readonly { ruleId: string; ruleVersion: string }[],
+) {
+  const byId = new Map(pkg.rules.map(r => [r.id, r]));
+  const results: RuleBindingCheckResult[] = bindings.map(b => {
+    const current = byId.get(b.ruleId);
+    if (!current) {
+      return { ruleId: b.ruleId, boundVersion: b.ruleVersion, currentVersion: null, status: 'missing' };
+    }
+    return {
+      ruleId: b.ruleId,
+      boundVersion: b.ruleVersion,
+      currentVersion: current.version,
+      status: current.version === b.ruleVersion ? 'fresh' : 'stale',
+    };
+  });
+  return {
+    allFresh: results.every(r => r.status === 'fresh'),
+    freshCount: results.filter(r => r.status === 'fresh').length,
+    staleCount: results.filter(r => r.status === 'stale').length,
+    missingCount: results.filter(r => r.status === 'missing').length,
+    results,
+  };
+}

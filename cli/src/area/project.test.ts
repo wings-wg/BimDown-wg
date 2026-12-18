@@ -59,7 +59,7 @@ describe('BIMDown area adapter', () => {
       { id: 'sp1', scope: 'lv-1', covered: true, enclosed: true, uuid: 'lower-room' },
     ] }));
     const report = calculateProjectAreasFromText(path => entries.get(path), input);
-    expect(report.modelSources.map(source => source.featureEvidence.uuid)).toEqual(['lower-room', 'upper-room']);
+    expect(report.modelSources.map(source => (source as { featureEvidence?: { uuid?: string } }).featureEvidence?.uuid)).toEqual(['lower-room', 'upper-room']);
     entries.set('area_features.json', JSON.stringify({ rooms: [
       { id: 'sp1', scope: 'lv-2', covered: true, enclosed: true },
     ] }));

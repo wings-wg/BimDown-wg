@@ -91,7 +91,7 @@ describe('frozen seven-window benchmark', () => {
     for (const stage of baseline.report.stages) expect(stage.execution.executionValidations?.[0].checks)
       .toEqual([{ gate: 'C3-07', status: 'validated' }, { gate: 'C3-08', status: 'validated' }]);
     const historical = structuredClone(baseline);
-    for (const stage of historical.report.stages) delete stage.execution.executionValidations;
+    for (const stage of historical.report.stages) delete (stage.execution as { executionValidations?: unknown }).executionValidations;
     historical.reportDigest = studyDigest(historical.report);
     expect((await replayWindowStudy(historical)).status).toBe('match');
     const multi = baseline.report.stages[2].execution.executionValidations?.[0].compound;

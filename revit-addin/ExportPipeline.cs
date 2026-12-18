@@ -16,11 +16,11 @@ internal static class ExportPipeline
     /// Returns the number of exported tables and any errors encountered.
     /// </summary>
     internal static (int TableCount, List<string> Errors, Engineering.EngineeringEvidenceExporter.RoomExportSummary? RoomExport) RunExport(
-        Document doc, ExportSettings settings, string outputDir, DatasetLinkExport? links = null, int depth = 0)
+        Document doc, ExportSettings settings, string outputDir, DatasetLinkExport? links = null, int depth = 0, string[]? placementPath = null)
     {
         var child = depth > 0;
         if (!child && settings.DatasetContext && settings.DatasetLinks)
-            links = new DatasetLinkExport(doc, outputDir, settings.EnabledTables);
+            links = new DatasetLinkExport(doc, outputDir, settings.EnabledTables, settings.DatasetVerticalSegments);
         var enabled = settings.EnabledTables;
         var engineeringRevision = Guid.NewGuid().ToString("N");
         var sourceRevision = Engineering.EngineeringEvidenceExporter.ReadSourceRevision(doc);
@@ -140,7 +140,8 @@ internal static class ExportPipeline
                     enabled.Contains("space"), enabled.Contains("level")));
         if (settings.DatasetContext)
             RunStep("Dataset context", errors, () => DatasetContextExporter.Write(doc, outputDir,
-                engineeringRevision, SourceObjects("_dataset_uid"), enabled, errors.Count, exportStats, results!, links, depth));
+                engineeringRevision, SourceObjects("_dataset_uid"), enabled, errors.Count, exportStats, results!, links, depth,
+                settings.DatasetVerticalSegments, placementPath));
         if (!child) WriteGeometry(outputDir, exported, levelIndex, errors);
         WriteMetadata(outputDir, doc, engineeringRevision, errors);
         if (!child && settings.WriteIdsToModel && settings.Supplement == null)

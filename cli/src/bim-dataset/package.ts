@@ -59,7 +59,7 @@ export interface RlvrRow {
   kind: Candidate['kind'];
   question: string;
   evidence: object;
-  reference: { answer: string | number; plan: PlanStep[]; executionDigest: string };
+  reference: { answer: string | number | boolean; plan: PlanStep[]; executionDigest: string };
   scorer: typeof REWARD_VERSION;
   toolset: typeof PROJECT_TOOLSET;
 }
@@ -253,6 +253,47 @@ export function buildCandidateTrace(candidate: Candidate): { trace: string[]; ra
         rationale: `${candidate.answer} 所属项目标高更高。`,
       };
     }
+    case 'vertical-overlap': {
+      const src = ev.sourceIntervals as { startM: number; endM: number }[];
+      const tgt = ev.targetIntervals as { startM: number; endM: number }[];
+      return {
+        trace: [
+          `规范化并对齐同轴竖向区间：源 ${src.length} 段、目标 ${tgt.length} 段（相对局部起点，单位 m）`,
+          `求两组区间的交集并累加总长度 = ${candidate.answer} m`,
+        ],
+        rationale: `在给定竖向直线上，源对象与目标对象的同轴区间交集总长度为 ${candidate.answer} 米；该长度仅描述一维交段，不代表三维交叠体积。`,
+      };
+    }
+    case 'change-kind':
+      return {
+        trace: [`读取对象 ${ev.object}（${ev.category}）的跨版本变更记录，变更类型为 ${candidate.answer}`],
+        rationale: `证据记录 ${ev.object} 在前后版本中的受控变更类型为 ${candidate.answer}。`,
+      };
+    case 'change-field':
+      return {
+        trace: [
+          `读取对象 ${ev.object} 的字段 ${ev.delta.field} 变更记录：旧值 ${ev.delta.before} -> 新值 ${ev.delta.after}`,
+        ],
+        rationale: `证据记录字段 ${ev.delta.field} 变更后的新值为 ${candidate.answer}。`,
+      };
+    case 'change-impact':
+      return {
+        trace: [
+          `统计对象 ${ev.object}（${ev.kind}）的受影响宿主子对象列表（共 ${(ev.impactedChildren as string[]).length} 项）`,
+        ],
+        rationale: `证据中受 ${ev.object} 变更波及的宿主子对象共有 ${candidate.answer} 个。`,
+      };
+    case 'change-count': {
+      const events = ev.events as { kind: string }[];
+      const matchKind = candidate.question.match(/类型为 (added|deleted|modified|recreated) 的对象有几个/)?.[1] ?? '';
+      return {
+        trace: [
+          `在所列 ${events.length} 条跨版本变更记录中筛选类型为 ${matchKind} 的条目`,
+          `匹配对象共 ${candidate.answer} 个`,
+        ],
+        rationale: `按变更类型 ${matchKind} 筛选后共有 ${candidate.answer} 个对象。`,
+      };
+    }
   }
 }
 
@@ -302,7 +343,10 @@ export function packageProjectDataset(reviewDirs: string[], options: PackageOpti
 
   for (const dir of reviewDirs) {
     const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
-    if (manifest?.version !== 4 || typeof manifest.projectGroup !== 'string' || !isSha256(manifest.projectGroup))
+    const isProjectReview = manifest?.version === 4;
+    const isChangeReview = manifest?.version === 1 && manifest?.byChangeKind &&
+      typeof manifest.beforeRevisionDigest === 'string' && typeof manifest.afterRevisionDigest === 'string';
+    if ((!isProjectReview && !isChangeReview) || typeof manifest.projectGroup !== 'string' || !isSha256(manifest.projectGroup))
       throw new Error('无效的项目审核清单：' + dir);
     const source: 'revit-host' | 'ifc-import' = manifest.source === 'ifc-import' ? 'ifc-import' : 'revit-host';
     const group: string = manifest.projectGroup;

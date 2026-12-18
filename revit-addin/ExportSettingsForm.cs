@@ -10,6 +10,8 @@ sealed class ExportSettings
     public bool ExportMesh { get; set; } = true;
     public bool DatasetLinks { get; set; }
     public bool DatasetContext { get; set; }
+    /// <summary>Opt-in V24 vertical line-interval extraction (default false; preserves V23 when off).</summary>
+    public bool DatasetVerticalSegments { get; set; }
     public bool WriteIdsToModel { get; set; } = true;
     public bool Confirmed { get; set; }
 }

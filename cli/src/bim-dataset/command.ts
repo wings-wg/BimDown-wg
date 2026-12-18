@@ -18,6 +18,16 @@ import type { ProjectView } from './project-reward.js';
 import { buildViewAlignment } from './view-alignment.js';
 import { buildChangePairs } from './change-pairs.js';
 import { replayAgentOperation } from './agent-sandbox.js';
+import {
+  adjudicateSpatialChecklist,
+  mergeSpatialAnnotations,
+  validateAdjudicatedChecklistForRelease,
+} from './spatial-correspondence.js';
+import {
+  compareVerticalRegression,
+  formatVerticalRegressionMarkdown,
+} from './regression-report.js';
+import { checkCuratedDataset } from './train-readiness.js';
 import { createHash } from 'node:crypto';
 
 const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
@@ -50,13 +60,17 @@ export function registerBimDataset(program: Command, action: (work: () => Promis
     .description('Build a local object graph and review candidates from a dataset-enhanced export')
     .requiredOption('--group <code>', 'Opaque group code shared by all revisions of the project')
     .action((source, output, options) => action(async () => {
-      const { manifest, candidates, graph, spatial, geometry } = buildProjectCandidates(source, options.group);
+      const result = buildProjectCandidates(source, options.group);
+      const { manifest, candidates, graph, spatial, geometry } = result;
       mkdirSync(output);
       writeFileSync(join(output, 'graph.jsonl'), graph.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' });
       writeFileSync(join(output, 'spatial.jsonl'), spatial.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' });
       writeFileSync(join(output, 'geometry.jsonl'), geometry.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' });
       writeFileSync(join(output, 'candidates.jsonl'), candidates.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' });
       write(join(output, 'manifest.json'), manifest);
+      if ('spatialReviewChecklist' in result && result.spatialReviewChecklist) {
+        write(join(output, 'spatial-review-checklist.json'), result.spatialReviewChecklist);
+      }
       console.log(`${candidates.length} review candidates, ${manifest.failed} failed objects, training permission pending`);
     }));
   dataset.command('package <output-dir> <review-dirs...>')
@@ -256,4 +270,85 @@ export function registerBimDataset(program: Command, action: (work: () => Promis
       if (!result.passesPilot) process.exitCode = 1;
     }));
 
+  const spatialReview = dataset.command('spatial-review')
+    .description('Merge dual-annotator spatial reviews, record adjudications, and verify release gates');
+  spatialReview.command('merge <checklist-json>')
+    .description('Merge independent Reviewer A and Reviewer B annotations into a V26 review checklist')
+    .requiredOption('--reviewer-a <file>', 'JSON array of Reviewer A annotation records')
+    .requiredOption('--reviewer-b <file>', 'JSON array of Reviewer B annotation records')
+    .requiredOption('-o, --output <file>', 'New merged checklist JSON path')
+    .action((checklistPath, opts) => action(async () => {
+      const { checklist, summary } = mergeSpatialAnnotations(
+        read(checklistPath),
+        read(opts.reviewerA),
+        read(opts.reviewerB),
+      );
+      write(opts.output, checklist);
+      console.log(`${summary.bothAnnotated}/${summary.totalPairs} dual-annotated, ${summary.agreed} agreed, ${summary.disagreed} disagreed`);
+    }));
+  spatialReview.command('adjudicate <checklist-json>')
+    .description('Apply adjudication records onto a dual-annotated V26 review checklist')
+    .requiredOption('--adjudications <file>', 'JSON array of adjudication records')
+    .requiredOption('-o, --output <file>', 'New adjudicated checklist JSON path')
+    .action((checklistPath, opts) => action(async () => {
+      const { checklist, summary } = adjudicateSpatialChecklist(
+        read(checklistPath),
+        read(opts.adjudications),
+      );
+      write(opts.output, checklist);
+      console.log(`${summary.adjudicatedCount}/${summary.totalPairs} adjudicated, readyForRelease=${summary.readyForRelease}`);
+    }));
+  spatialReview.command('verify <checklists...>')
+    .description('Run release gate checks (completeness, de-identification, split isolation) on adjudicated checklists')
+    .requiredOption('-o, --output <file>', 'New JSON validation report path')
+    .option('--group-splits <file>', 'Optional JSON map of projectGroup -> train|val|test')
+    .option('--forbid <tokens...>', 'Extra forbidden substrings that must fail de-identification audit')
+    .action((checklistPaths: string[], opts) => action(async () => {
+      const report = validateAdjudicatedChecklistForRelease(
+        checklistPaths.map(read),
+        {
+          ...(opts.groupSplits ? { groupSplits: read(opts.groupSplits) } : {}),
+          ...(opts.forbid ? { forbidPatterns: opts.forbid } : {}),
+        },
+      );
+      write(opts.output, report);
+      console.log(`spatial-review verify ${report.ok ? 'passed' : 'failed'} (${report.adjudicatedPairs}/${report.totalPairs} pairs)`);
+      if (!report.ok) process.exitCode = 1;
+    }));
+
+  dataset.command('compare-regression <baseline-review-dir> <candidate-review-dir>')
+    .description('Compare V23 baseline and V24 candidate review dirs (vertical states, graph, legacy candidates, PAL plans)')
+    .requiredOption('-o, --output <file>', 'New JSON regression report path')
+    .option('--markdown <file>', 'Optional new Markdown summary path')
+    .option('--metrics <file>', 'Optional JSON file with { baselineMetrics, candidateMetrics }')
+    .action((baselineDir, candidateDir, opts) => action(async () => {
+      const metrics = opts.metrics ? read(opts.metrics) : {};
+      const report = compareVerticalRegression(baselineDir, candidateDir, {
+        baselineMetrics: metrics.baselineMetrics,
+        candidateMetrics: metrics.candidateMetrics,
+      });
+      write(opts.output, report);
+      if (opts.markdown) {
+        writeFileSync(opts.markdown, formatVerticalRegressionMarkdown(report), { flag: 'wx' });
+      }
+      console.log(`compare-regression ${report.ok ? 'passed' : 'failed'} (legacy=${report.candidateDiff.legacyUnchanged}, new=${report.palDiff.newKindVerified})`);
+      if (!report.ok) process.exitCode = 1;
+    }));
+
+  dataset.command('check-curated <curated-dir>')
+    .description('Audit a curated split for alignment, reward margins, token budgets, de-identification, and optional trainer export')
+    .requiredOption('-o, --output <file>', 'New JSON readiness report path')
+    .option('--max-tokens <number>', 'Conservative max estimated token budget per example', '4096')
+    .option('--forbid <tokens...>', 'Extra forbidden substrings that must fail de-identification audit')
+    .option('--export-dir <dir>', 'Optional new directory for trainer-ready OpenAI SFT & TRL DPO JSONL export')
+    .action((curatedDir, opts) => action(async () => {
+      const report = checkCuratedDataset(curatedDir, {
+        maxTokens: Number(opts.maxTokens),
+        forbidPatterns: opts.forbid,
+        exportDir: opts.exportDir,
+      });
+      write(opts.output, report);
+      console.log(`check-curated ${report.ok ? 'passed' : 'failed'} (${report.selectedTasks} tasks, ${report.dpoPairs} dpo pairs)`);
+      if (!report.ok) process.exitCode = 1;
+    }));
 }

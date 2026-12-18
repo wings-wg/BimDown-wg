@@ -12,7 +12,10 @@ export const ROOM_STATUS_CODES = ['no-room', 'not-exported', 'missing-level-scop
   'no-space-boundary'] as const;
 const ABSTAIN = ['unknown', 'indeterminate', 'insufficient-evidence', 'cannot-determine'];
 const NUMERIC_KINDS = new Set<Candidate['kind']>(['attribute', 'conversion', 'count', 'filtered-count', 'boundary-count',
-  'door-distance', 'room-components', 'neighbor-count', 'footprint-area', 'projection-area', 'link-offset']);
+  'door-distance', 'room-components', 'neighbor-count', 'footprint-area', 'projection-area', 'link-offset', 'vertical-overlap',
+  'change-impact', 'change-count']);
+const CHANGE_KINDS = new Set<Candidate['kind']>(['change-kind', 'change-field', 'change-impact', 'change-count']);
+const CHANGE_TOOL_IDS = new Set(['read_change_kind@1', 'read_change_after@1', 'count_change_kind@1']);
 const LOCATION_KINDS = new Set<Candidate['kind']>(['relation', 'two-hop', 'room-side', 'room-chain', 'higher-level']);
 
 export const SYSTEM_PROMPTS: Record<ProjectView, string> = {
@@ -24,14 +27,20 @@ export const SYSTEM_PROMPTS: Record<ProjectView, string> = {
     'inputs 的每个端口值必须是指向证据的 JSON Pointer（如 "/ringsM"、"/edges/hostedBy"，根为 ""），' +
     'args 只填写工具声明的字面参数。系统只执行通过契约校验的计划，以执行结果作为答案。' +
     '以 JSON 返回 {"plan": [{"tool": "...", "inputs": {...}, "args": {...}}], "rationale": "..."}。\n工具：' +
-    JSON.stringify(toolCatalog().filter(t => !('graph' in t.inputs))),
+    JSON.stringify(toolCatalog().filter(t => !('graph' in t.inputs) && !('sourceIntervals' in t.inputs) && !CHANGE_TOOL_IDS.has(t.id))),
 };
 
 export function projectMessages(candidate: Pick<Candidate, 'kind' | 'question' | 'evidence'>, view: ProjectView): Message[] {
   const route = routeKinds.some(kind => kind === candidate.kind);
+  const vertical = candidate.kind === 'vertical-overlap';
+  const change = CHANGE_KINDS.has(candidate.kind);
   const content = view === 'pal-qra' && route
     ? SYSTEM_PROMPTS[view] + '\n门网络工具：' + JSON.stringify(toolCatalog().filter(t => 'graph' in t.inputs))
-    : SYSTEM_PROMPTS[view];
+    : view === 'pal-qra' && vertical
+      ? SYSTEM_PROMPTS[view] + '\n竖向区间工具：' + JSON.stringify(toolCatalog().filter(t => 'sourceIntervals' in t.inputs))
+      : view === 'pal-qra' && change
+        ? SYSTEM_PROMPTS[view] + '\n变更分析工具：' + JSON.stringify(toolCatalog().filter(t => CHANGE_TOOL_IDS.has(t.id)))
+        : SYSTEM_PROMPTS[view];
   return [
     { role: 'system', content },
     { role: 'user', content: JSON.stringify({ kind: candidate.kind, question: candidate.question, evidence: candidate.evidence }) },

@@ -1,5 +1,6 @@
 import { seriesResistance, validSolids } from './materials.js';
 import { solveRoute, validNetwork } from './routes.js';
+import { DEFAULT_VERTICAL_TOLERANCE_M, intersectVerticalIntervals } from './vertical-intervals.js';
 import { createHash } from 'node:crypto';
 import { polygonArea } from '../area/index.js';
 import { readPropertyPolygon } from '../area/property-room-evidence.js';
@@ -13,9 +14,10 @@ import type { Candidate } from './project.js';
  */
 export const PROJECT_TOOLSET = 'bim-project-tools@1';
 
-type PortKind = 'solid-layers' | 'network' | 'number' | 'text' | 'vector3' | 'id' | 'id-list' | 'rings' | 'side' | 'node' | 'rows' | 'edges' | 'elevation-pair';
+type PortKind = 'solid-layers' | 'network' | 'metric-intervals' | 'change-kind' | 'change-delta' | 'change-events' |
+  'number' | 'text' | 'vector3' | 'id' | 'id-list' | 'rings' | 'side' | 'node' | 'rows' | 'edges' | 'elevation-pair';
 type ArgKind = 'id' | 'text';
-type Value = string | number;
+type Value = string | number | boolean;
 type Tool = {
   id: string;
   description: string;
@@ -44,9 +46,18 @@ const isId = (v: unknown): v is string => typeof v === 'string' && ID.test(v);
 const isRing = (r: unknown) => Array.isArray(r) && r.length >= 4 &&
   r.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite));
 
+const CHANGE_KINDS = new Set(['added', 'deleted', 'modified', 'recreated']);
 const kinds: Record<PortKind, (v: unknown) => boolean> = {
   'solid-layers': validSolids,
   network: validNetwork,
+  'metric-intervals': v => Array.isArray(v) && v.length <= 64 && v.every(seg =>
+    isObj(seg) && typeof seg.startM === 'number' && typeof seg.endM === 'number' &&
+    Number.isFinite(seg.startM) && Number.isFinite(seg.endM) && seg.startM <= seg.endM),
+  'change-kind': v => typeof v === 'string' && CHANGE_KINDS.has(v),
+  'change-delta': v => isObj(v) && typeof v.field === 'string' && v.field.length > 0 &&
+    ((typeof v.after === 'number' && Number.isFinite(v.after)) || typeof v.after === 'string' || typeof v.after === 'boolean'),
+  'change-events': v => Array.isArray(v) && v.every(e =>
+    isObj(e) && isId(e.object) && typeof e.kind === 'string' && CHANGE_KINDS.has(e.kind)),
   number: v => typeof v === 'number' && Number.isFinite(v),
   text: v => typeof v === 'string' && v.length > 0 && v.length <= 256,
   vector3: v => Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n)),
@@ -71,6 +82,33 @@ function polygon(rings: number[][][]) {
 }
 
 const tools: Tool[] = [
+  { id: 'read_change_kind@1',
+    description: '读取跨版本变更记录中的受控变更类型枚举（added / deleted / modified / recreated）',
+    inputs: { changeKind: 'change-kind' },
+    args: {},
+    run: ({ changeKind }) => changeKind },
+  { id: 'read_change_after@1',
+    description: '读取字段变更记录中的变更后新值（数值、布尔或规范化文本）',
+    inputs: { delta: 'change-delta' },
+    args: {},
+    run: ({ delta }) => typeof delta.after === 'number' ? round6(delta.after) : delta.after },
+  { id: 'count_change_kind@1',
+    description: '统计所列跨版本变更记录中指定变更类型的对象数量',
+    inputs: { changeEvents: 'change-events' },
+    args: { kind: 'text' },
+    run: ({ changeEvents }, { kind }) => {
+      if (!CHANGE_KINDS.has(kind)) throw new Error('invalid-change-kind');
+      return (changeEvents as { kind: string }[]).filter(e => e.kind === kind).length;
+    } },
+  { id: 'vertical_interval_overlap@1',
+    description: '计算同轴两组米制竖向区间的交集总长度（m，六位小数），容差内不确定边界阻断确定值输出',
+    inputs: { sourceIntervals: 'metric-intervals', targetIntervals: 'metric-intervals' },
+    args: {},
+    run: ({ sourceIntervals, targetIntervals }) => {
+      const res = intersectVerticalIntervals(sourceIntervals, targetIntervals, DEFAULT_VERTICAL_TOLERANCE_M);
+      if (res.status === 'indeterminate') throw new Error('indeterminate-vertical-boundary');
+      return round6(res.totalOverlapM);
+    } },
   { id: 'series_resistance@1', description: '将固定实体层厚度（m）除以导热系数（W/(m·K)）后求和，忽略表面热阻和热桥，保留六位小数',
     inputs: { layers: 'solid-layers' }, args: {}, run: ({ layers }) => seriesResistance(layers) },
   { id: 'read_length_m@1', description: '读取一个以米为单位的长度参数', inputs: { value: 'number' }, args: {},
@@ -236,7 +274,7 @@ export function executePlan(evidence: unknown, plan: unknown): PlanExecution {
     catch (error) {
       return { status: 'execution-failed', gate: 'C3-07', code: error instanceof Error ? error.message : 'tool-error', step: index };
     }
-    if (!(typeof output === 'string' || (typeof output === 'number' && Number.isFinite(output))))
+    if (!(typeof output === 'string' || typeof output === 'boolean' || (typeof output === 'number' && Number.isFinite(output))))
       return { status: 'execution-failed', gate: 'C3-07', code: 'invalid-output', step: index };
     steps.push({ tool: tool.id, args: { ...args }, output,
       inputs: Object.fromEntries(Object.keys(tool.inputs).map(port => [port, { path: paths[port], digest: digest(inputs[port]) }])) });
@@ -318,12 +356,25 @@ export function referencePlan(candidate: Candidate): PlanStep[] {
     case 'projection-area':
       return [{ tool: 'polygon_intersection_area@1', inputs: { a: '/footprints/0/ringsM', b: '/footprints/1/ringsM' } }];
     case 'higher-level': return [{ tool: 'higher_room@1', inputs: { pair: '/pair' } }];
+    case 'vertical-overlap':
+      return [{ tool: 'vertical_interval_overlap@1', inputs: { sourceIntervals: '/sourceIntervals', targetIntervals: '/targetIntervals' } }];
+    case 'change-kind':
+      return [{ tool: 'read_change_kind@1', inputs: { changeKind: '/kind' } }];
+    case 'change-field':
+      return [{ tool: 'read_change_after@1', inputs: { delta: '/delta' } }];
+    case 'change-impact':
+      return [{ tool: 'count_distinct@1', inputs: { items: '/impactedChildren' } }];
+    case 'change-count': {
+      const kind = match(q, /类型为 (added|deleted|modified|recreated) 的对象有几个/)[1];
+      return [{ tool: 'count_change_kind@1', inputs: { changeEvents: '/events' }, args: { kind } }];
+    }
   }
 }
 
 const NUMERIC_TOLERANCE = 1e-6 + 1e-9;
 export function sameAnswer(left: unknown, right: unknown) {
   if (typeof right === 'number') return typeof left === 'number' && Math.abs(left - right) <= NUMERIC_TOLERANCE;
+  if (typeof right === 'boolean') return typeof left === 'boolean' && left === right;
   return typeof left === 'string' && typeof right === 'string' && left.trim() === right;
 }
 

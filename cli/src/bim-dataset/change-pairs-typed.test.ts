@@ -4,6 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { buildChangePairs } from './change-pairs.js';
+import { curateProject } from './curate.js';
+import { packageProjectDataset, type DatasetSplit, type PackageView } from './package.js';
+import { SYSTEM_PROMPTS, projectMessages } from './project-reward.js';
+import { checkCuratedDataset } from './train-readiness.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -140,4 +144,69 @@ it('keeps explicit zero distinct from missing and ignores normalized or raw-only
   expect(rawDiff.events).toHaveLength(3); // room2 with "  Concrete  " vs "Concrete" remains unchanged after normalization.
   expect(rawDiff.events.find(e => e.category === '房间')!.changedFields.map(f => f.field)).not.toContain('instance:ROOM_DEPARTMENT');
   expect(JSON.stringify(rawDiff)).not.toContain('Facilities');
+});
+
+it('packages diff-revisions candidates (numeric, boolean, text, impact, count) through package -> curate -> check-curated', () => {
+  const { a, b } = revisions();
+  const diff = buildChangePairs(a, b, 'P-change-pkg');
+
+  const root = mkdtempSync(join(tmpdir(), 'bimdown-change-pkg-'));
+  roots.push(root);
+  const reviewDir = join(root, 'diff-review');
+  const pkgDir = join(root, 'frozen');
+  const curatedDir = join(root, 'curated');
+  mkdirSync(reviewDir);
+  mkdirSync(pkgDir);
+
+  // Include a synthetic change-impact candidate alongside real diff candidates to cover all 4 kinds
+  const allCandidates = [
+    ...diff.candidates,
+    {
+      kind: 'change-impact' as const,
+      evidence: { object: 'E1', kind: 'modified', impactedChildren: ['E2', 'E3'] },
+      question: '对象 E1 发生 modified 变更时，受影响的宿主子对象共有几个？',
+      answer: 2,
+    },
+  ];
+  writeFileSync(join(reviewDir, 'manifest.json'), JSON.stringify({ ...diff.manifest, candidates: allCandidates.length }, null, 2));
+  writeFileSync(join(reviewDir, 'candidates.jsonl'), allCandidates.map(c => JSON.stringify(c)).join('\n') + '\n');
+
+  // Legacy prompt stays unchanged; change kinds append change tool catalog
+  expect(projectMessages({ kind: 'attribute', question: 'Q', evidence: { value: 1 } }, 'pal-qra')[0].content)
+    .toBe(SYSTEM_PROMPTS['pal-qra']);
+  const changePrompt = projectMessages(allCandidates[0], 'pal-qra')[0].content;
+  expect(changePrompt).toContain('read_change_kind@1');
+  expect(changePrompt.startsWith(SYSTEM_PROMPTS['pal-qra'])).toBe(true);
+
+  const packaged = packageProjectDataset([reviewDir], { allowPending: true });
+  expect(packaged.manifest.emitted).toBe(allCandidates.length);
+  expect(packaged.manifest.byKind['change-kind']).toBeGreaterThan(0);
+  expect(packaged.manifest.byKind['change-field']).toBeGreaterThan(0);
+  expect(packaged.manifest.byKind['change-count']).toBeGreaterThan(0);
+  expect(packaged.manifest.byKind['change-impact']).toBe(1);
+  // Boolean change-field answer is preserved in RLVR reference
+  expect(packaged.rlvr['dev-unapproved'].some(r => r.kind === 'change-field' && r.reference.answer === false)).toBe(true);
+
+  const files: Record<string, string> = {};
+  const emit = (name: string, rows: unknown[]) => {
+    if (!rows.length) return;
+    const text = rows.map(r => JSON.stringify(r)).join('\n') + '\n';
+    writeFileSync(join(pkgDir, name), text);
+    files[name] = sha(text);
+  };
+  for (const split of Object.keys(packaged.splits) as DatasetSplit[]) {
+    for (const view of ['text-qa', 'text-qra', 'pal-qra'] as PackageView[]) {
+      emit(`${split}.${view}.jsonl`, packaged.splits[split][view]);
+    }
+    emit(`${split}.preference.jsonl`, packaged.preference[split]);
+    emit(`${split}.rlvr.jsonl`, packaged.rlvr[split]);
+  }
+  writeFileSync(join(pkgDir, 'manifest.json'), JSON.stringify({ ...packaged.manifest, files }, null, 2));
+
+  curateProject(pkgDir, curatedDir, 'dev-unapproved', 100);
+  const readiness = checkCuratedDataset(curatedDir, { maxTokens: 4096 });
+  expect(readiness.ok).toBe(true);
+  expect(readiness.issues).toEqual([]);
+  expect(readiness.selectedTasks).toBe(allCandidates.length);
+  expect(readiness.dpoPairs).toBeGreaterThan(0);
 });

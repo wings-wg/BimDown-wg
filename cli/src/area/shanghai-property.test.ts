@@ -187,7 +187,7 @@ describe('成套住宅门栋分摊', () => {
   it('区分原值差与各合计取位后的差值', async () => {
     const { data, plan } = entranceFixture();
     const common = plan.common.parts[0];
-    plan.common.parts[0] = { ...common, areaM2: 20.004 };
+    plan.common.parts[0] = { id: common.id, source: common.source, basis: common.basis, areaM2: 20.004 };
     expect(await inspectShanghaiPropertyArea(path => data.get(path), JSON.stringify(plan))).toMatchObject({
       status: 'ready-for-review', commonBalanceEvidence: {
         rawDifferenceM2: -0.004, displayedDifferenceM2: 0, adoptedDifferenceM2: 0,

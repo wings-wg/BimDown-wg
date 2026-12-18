@@ -6,12 +6,28 @@ using BimDown.RevitAddin.Engineering;
 namespace BimDown.RevitAddin;
 
 /// <summary>One private snapshot per open linked document. Never open files or start link transactions.</summary>
-internal sealed class DatasetLinkExport(Document host, string root, HashSet<string> enabled)
+internal sealed class DatasetLinkExport(Document host, string root, HashSet<string> enabled, bool verticalSegments = false)
 {
     readonly Dictionary<Document, object> snapshots = new();
+    readonly Dictionary<Document, (string DocumentId, string ModelRevision)> metadata = new();
     readonly HashSet<Document> ancestors = [host];
 
-    internal object Export(Document doc, int depth)
+    internal bool VerticalSegments => verticalSegments;
+
+    internal bool TryGetMetadata(Document doc, out string documentId, out string modelRevision)
+    {
+        if (metadata.TryGetValue(doc, out var entry))
+        {
+            documentId = entry.DocumentId;
+            modelRevision = entry.ModelRevision;
+            return true;
+        }
+        documentId = "";
+        modelRevision = "";
+        return false;
+    }
+
+    internal object Export(Document doc, int depth, string[]? placementPath = null)
     {
         if (ancestors.Contains(doc)) return new { state = "cycle" };
         if (depth > 4) return new { state = "depth-limit" };
@@ -26,11 +42,17 @@ internal sealed class DatasetLinkExport(Document host, string root, HashSet<stri
             var sourceRevision = EngineeringEvidenceExporter.ReadSourceRevision(doc);
             var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
             {
-                DatasetContext = true, EnabledTables = enabled, WriteIdsToModel = false, ExportMesh = false,
-            }, folder, this, depth);
+                DatasetContext = true,
+                DatasetVerticalSegments = verticalSegments,
+                EnabledTables = enabled,
+                WriteIdsToModel = false,
+                ExportMesh = false,
+            }, folder, this, depth, placementPath);
             var bytes = File.ReadAllBytes(Path.Combine(folder, "dataset_context", "manifest.json"));
             using var manifest = JsonDocument.Parse(bytes);
             if (!File.Exists(Path.Combine(folder, "project_metadata.json"))) throw new InvalidDataException();
+            var modelRevision = manifest.RootElement.GetProperty("modelRevision").GetString() ?? "";
+            metadata[doc] = (id, modelRevision);
             snapshots[doc] = new
             {
                 state = manifest.RootElement.GetProperty("count").GetInt32() == 0 ? "no-rows" : "exported",

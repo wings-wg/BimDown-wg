@@ -365,7 +365,14 @@ internal static class DatasetContextExporter
     static double[] Vector(XYZ v) => [UnitConverter.Length(v.X), UnitConverter.Length(v.Y), UnitConverter.Length(v.Z)];
     static double[] Direction(XYZ v) => [v.X, v.Y, v.Z];
 
-    static List<object> ReadLinks(Document doc, DatasetLinkExport? documents, int depth, DatasetLinkedSpaces? sites)
+    static List<object> ReadLinks(
+        Document doc,
+        DatasetLinkExport? documents,
+        int depth,
+        DatasetLinkedSpaces? sites,
+        string hostRevision,
+        bool verticalSegments,
+        string[] placementPath)
     {
         var links = new List<object>();
         var instances = new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance))
@@ -413,12 +420,32 @@ internal static class DatasetContextExporter
                 ["linkedFileStatus"] = linkedFileStatus, ["isLoaded"] = isLoaded,
                 ["transformStatus"] = transformStatus, ["transform"] = transform
             };
+            var linkPath = (string[])[.. placementPath, uid];
             if (documents != null)
                 descriptor["content"] = linkedDocument == null
                     ? new { state = isLoaded == false ? "unloaded" : "unknown" }
-                    : documents.Export(linkedDocument, depth + 1);
+                    : documents.Export(linkedDocument, depth + 1, linkPath);
             if (sites != null && linkedDocument != null)
-                descriptor["spatialCheck"] = sites.Check(instance, linkedDocument, placement);
+            {
+                DatasetVerticalSegments.Options? verticalOptions = null;
+                if (verticalSegments && documents != null)
+                {
+                    verticalOptions = documents.TryGetMetadata(linkedDocument, out var linkedDocId, out var linkedRevision)
+                        ? new DatasetVerticalSegments.Options(
+                            Enabled: true,
+                            HostRevision: hostRevision,
+                            LinkedDocumentId: linkedDocId,
+                            LinkedRevision: linkedRevision,
+                            PlacementPath: linkPath)
+                        : new DatasetVerticalSegments.Options(
+                            Enabled: false,
+                            HostRevision: hostRevision,
+                            LinkedDocumentId: "",
+                            LinkedRevision: "",
+                            PlacementPath: linkPath);
+                }
+                descriptor["spatialCheck"] = sites.Check(instance, linkedDocument, placement, verticalOptions);
+            }
             links.Add(descriptor);
         }
         return links;
@@ -641,7 +668,8 @@ internal static class DatasetContextExporter
 
     internal static void Write(Document doc, string root, string modelRevision, IEnumerable<ExportObject> objects,
         HashSet<string> enabled, int priorWarnings, IReadOnlyDictionary<string, ExportStats> stats,
-        IReadOnlyDictionary<string, int?> results, DatasetLinkExport? documents, int depth)
+        IReadOnlyDictionary<string, int?> results, DatasetLinkExport? documents, int depth,
+        bool verticalSegments = false, string[]? placementPath = null)
     {
         var entries = objects.ToList();
         var members = new Dictionary<string, string[]>();
@@ -728,12 +756,13 @@ internal static class DatasetContextExporter
                     emitted == null ? "failed" : emitted == 0 ? "empty" : "completed",
                 rawRows = emitted, contextRows = contextRows.GetValueOrDefault(table)
             });
+        var useVertical = verticalSegments && documents != null;
         var sites = documents != null && enabled.Contains("space") ? new DatasetLinkedSpaces(doc) : null;
-        var links = ReadLinks(doc, documents, depth, sites);
+        var links = ReadLinks(doc, documents, depth, sites, modelRevision, useVertical, placementPath ?? []);
         using var stream = File.OpenRead(file);
         var manifest = new {
             materialsSha256 = materials.Write(dir, Json),
-            version = SchemaVersion, spatialSites = sites?.Sites, phaseOrder, members, spatialTargets, linksEnabled = documents != null, sharedDefinitions, modelRevision, source = "revit-host", trainingPermission = "pending",
+            version = useVertical ? 24 : SchemaVersion, spatialSites = sites?.Sites, phaseOrder, members, spatialTargets, linksEnabled = documents != null, sharedDefinitions, modelRevision, source = "revit-host", trainingPermission = "pending",
             tables,
             objectsSha256 = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(),
             count, failed, statuses, priorWarnings,

@@ -35,7 +35,7 @@ describe('mixed engineering rule package', () => {
   it('rejects ambiguous inventory and identifies the invalid clause in a batch', async () => {
     const input = entries();
     await expect(compileRulePackageV1([...input, input[0]])).rejects.toThrow('规则编号重复');
-    const invalid = { ...input[2], profile: input[0].profile };
+    const invalid: RulePackageEntryV1 = { ...input[2], profile: input[0].profile };
     await expect(compileRulePackageV1([...input.slice(0, 2), invalid])).rejects.toThrow('JG-03');
   });
 });

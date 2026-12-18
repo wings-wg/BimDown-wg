@@ -1,4 +1,9 @@
-import { spatialSites, verifySpatialLink } from './linked-spaces.js';
+import { spatialSites, verifySpatialLink, type VerifiedVerticalCandidateRecord } from './linked-spaces.js';
+import {
+  buildSpatialReviewChecklist,
+  type SpatialCorrespondenceDiagnosis,
+  type SpatialReviewChecklist,
+} from './spatial-correspondence.js';
 import { nativeIdentities } from './native-identities.js';
 import { mepTopology } from './mep-topology.js';
 import { createHash } from 'node:crypto';
@@ -203,10 +208,11 @@ type Node = GraphNode;
 export type Candidate = {
   kind: import('./routes.js').RouteKind | 'attribute' | 'conversion' | 'relation' | 'count' | 'two-hop' | 'filtered-count' |
     'room-side' | 'missing-room' | 'neighbor-count' | 'boundary-count' | 'room-chain' |
-    'footprint-area' | 'projection-area' | 'higher-level' | 'text-attribute' | 'link-status' | 'link-offset';
+    'footprint-area' | 'projection-area' | 'higher-level' | 'text-attribute' | 'link-status' | 'link-offset' | 'vertical-overlap' |
+    'change-kind' | 'change-field' | 'change-impact' | 'change-count';
   evidence: object;
   question: string;
-  answer: string | number;
+  answer: string | number | boolean;
 };
 
 // Require both same-category and same-level distractors, so neither filter alone is sufficient.
@@ -250,7 +256,7 @@ type PlacementSummary = {
   mep?: ReturnType<ReturnType<typeof mepTopology>['project']>;
   containment?: { rooms: number; spaces: number };
 };
-type Placement = { path: string[]; documents: string[]; transform: Transform | null };
+type Placement = { path: string[]; rawPath: string[]; documents: string[]; transform: Transform | null };
 type PendingLink = { sites: ReturnType<typeof spatialSites>; link: any; object: string; parent: Placement };
 type SnapshotContext = { coordination: Map<string, number>; nextId: number; shared: Map<string, string>; pending: PendingLink[] };
 
@@ -282,11 +288,14 @@ export function buildProjectCandidates(path: string, projectGroup: string) {
 
   const documents = new Map<string, string>();
   const placements: PlacementSummary[] = [];
+  const verticalRecords: VerifiedVerticalCandidateRecord[] = [];
+  const spatialDiagnoses: SpatialCorrespondenceDiagnosis[] = [];
   // The queue grows when a child document contains further links.
   for (const { link, object, parent, sites } of context.pending) {
     const content = link.content;
     const state = content?.state;
     const path = [...parent.path, object];
+    const rawPath = [...parent.rawPath, link.revitUniqueId];
     if (link.transform && !rigidLink(link.transform)) throw new Error('链接变换基向量无效');
     const transform = !link.transform || (parent.path.length && !parent.transform) ? null :
       parent.transform ? compose(parent.transform, link.transform) : link.transform as Transform;
@@ -320,8 +329,14 @@ export function buildProjectCandidates(path: string, projectGroup: string) {
     documents.set(documentId, manifestSha256);
     // Use exactly the checked manifest, including for directory input.
     const child = readSnapshot(name => name === 'dataset_context/manifest.json' ? raw : childRead(name), projectGroup, context,
-      { path, transform, documents: [...parent.documents, documentId] });
-    const spatialCheck = verifySpatialLink(sites, spatialSites(childManifest), link);
+      { path, rawPath, transform, documents: [...parent.documents, documentId] });
+    const spatialCheck = verifySpatialLink(sites, spatialSites(childManifest), link, {
+      placementPath: rawPath,
+      documentId,
+      linkedRevision: childManifest.modelRevision,
+      onVerticalRecord: rec => verticalRecords.push(rec),
+      onDiagnosis: diag => spatialDiagnoses.push(diag),
+    });
     placements.push({ ...observation, ...(spatialCheck ? { spatialCheck } : {}), documentId, warnings, count: child.manifest.count,
       failed: child.manifest.failed, byTable: child.manifest.byTable, manifestSha256,
       ...('materialSummary' in child.manifest ? { materialSummary: child.manifest.materialSummary } : {}),
@@ -339,6 +354,25 @@ export function buildProjectCandidates(path: string, projectGroup: string) {
     }
     for (const candidate of child.candidates) root.candidates.push(candidate);
   }
+  for (const rec of verticalRecords) {
+    if (rec.intersectionStatus === 'indeterminate' || rec.hasV23Conflict) continue;
+    root.candidates.push({
+      kind: 'vertical-overlap',
+      evidence: {
+        pairDigest: rec.pairDigest,
+        sourceKind: rec.sourceKind,
+        targetKind: rec.targetKind,
+        gridIndex: rec.gridIndex,
+        parallelToHostZ: rec.parallelToHostZ,
+        unit: 'm',
+        coordinateBasis: 'relative-to-min-endpoint',
+        sourceIntervals: rec.sourceIntervals,
+        targetIntervals: rec.targetIntervals,
+      },
+      question: `配对 ${rec.pairDigest}（网格索引 ${rec.gridIndex}）的源对象与目标对象在给定竖向直线上的同轴区间交集总长度是多少（米 m，不代表三维交叠体积）？`,
+      answer: rec.overlapM,
+    });
+  }
   const nodes = new Set(root.graph.map(node => node.object));
   root.manifest.edgeCount = root.manifest.resolvedEdges = 0;
   for (const node of root.graph) for (const target of Object.values(node.edges)) {
@@ -349,11 +383,18 @@ export function buildProjectCandidates(path: string, projectGroup: string) {
   root.manifest.candidates = root.candidates.length;
   root.manifest.byKind = {};
   for (const { kind } of root.candidates) root.manifest.byKind[kind] = (root.manifest.byKind[kind] ?? 0) + 1;
-  return { ...root, manifest: { ...root.manifest, linkedDocuments: documents.size, placements } };
+  const spatialReviewChecklist: SpatialReviewChecklist | undefined = spatialDiagnoses.length > 0
+    ? buildSpatialReviewChecklist(root.manifest.projectGroup, spatialDiagnoses)
+    : undefined;
+  return {
+    ...root,
+    manifest: { ...root.manifest, linkedDocuments: documents.size, placements },
+    ...(spatialReviewChecklist ? { spatialReviewChecklist } : {}),
+  };
 }
 
 function readSnapshot(read: ReturnType<typeof openProjectText>, projectGroup: string, context: SnapshotContext,
-  placement: Placement = { path: [], documents: [], transform: null }) {
+  placement: Placement = { path: [], rawPath: [], documents: [], transform: null }) {
   function required(name: string) {
     const text = read(name);
     if (text === undefined) throw new Error('缺少项目文件 ' + name);
@@ -387,7 +428,7 @@ function readSnapshot(read: ReturnType<typeof openProjectText>, projectGroup: st
       typeof manifest.sharedDefinitions !== 'object' || Array.isArray(manifest.sharedDefinitions) ||
       !Object.keys(manifest.sharedDefinitions).every(key => sharedKeyPattern.test(key))))
     throw new Error('共享参数定义清单无效');
-  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23].includes(contextVersion) || manifest.source !== 'revit-host' || !valid(meta.engineering_revision) ||
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24].includes(contextVersion) || manifest.source !== 'revit-host' || !valid(meta.engineering_revision) ||
       manifest.modelRevision !== meta.engineering_revision || manifest.objectsSha256 !== hash(text) ||
       !Array.isArray(manifest.tables) || !manifest.tables.every((t: unknown) => valid(t) &&
         (contextVersion === 1 ? t === 'door' || t === 'window' : Object.hasOwn(profiles, t))) ||

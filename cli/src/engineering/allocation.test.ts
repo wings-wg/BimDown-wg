@@ -21,9 +21,11 @@ describe('engineering area allocation', () => {
 
   it('blocks unreviewed plans and units without measurement evidence', () => {
     const input = plan.input!;
-    expect(executeAreaAllocation({ ...plan, input: { ...input, confirmed: false } }).diagnostic?.status)
+    const unreviewed = executeAreaAllocation({ ...plan, input: { ...input, confirmed: false } });
+    expect('diagnostic' in unreviewed ? unreviewed.diagnostic.status : undefined)
       .toBe('clarification-required');
-    expect(executeAreaAllocation({ ...plan, input: { ...input, parts: input.parts.slice(1) } }).diagnostic?.status)
+    const missing = executeAreaAllocation({ ...plan, input: { ...input, parts: input.parts.slice(1) } });
+    expect('diagnostic' in missing ? missing.diagnostic.status : undefined)
       .toBe('missing-data');
   });
 
@@ -42,11 +44,14 @@ describe('engineering area allocation', () => {
   it('rejects duplicate node IDs, cross-building recipients and unsupported units', () => {
     const input = plan.input!;
     const duplicate = { ...input, nodes: [...input.nodes, input.nodes[0]] };
-    expect(executeAreaAllocation({ ...plan, input: duplicate }).diagnostic?.reason).toMatch(/duplicate node/);
+    const dupResult = executeAreaAllocation({ ...plan, input: duplicate });
+    expect('diagnostic' in dupResult ? dupResult.diagnostic.reason : undefined).toMatch(/duplicate node/);
     const crossBuilding = structuredClone(input);
     crossBuilding.nodes[1].building = 'B2';
-    expect(executeAreaAllocation({ ...plan, input: crossBuilding }).diagnostic?.reason).toMatch(/Invalid recipient/);
-    expect(executeAreaAllocation({ ...plan, unit: 'mm2' } as unknown as AreaAllocationCase).diagnostic?.status)
+    const crossResult = executeAreaAllocation({ ...plan, input: crossBuilding });
+    expect('diagnostic' in crossResult ? crossResult.diagnostic.reason : undefined).toMatch(/Invalid recipient/);
+    const unsupportedResult = executeAreaAllocation({ ...plan, unit: 'mm2' } as unknown as AreaAllocationCase);
+    expect('diagnostic' in unsupportedResult ? unsupportedResult.diagnostic.status : undefined)
       .toBe('unsupported');
   });
 

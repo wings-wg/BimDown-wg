@@ -7,7 +7,8 @@ export type Perturbation =
   | 'reversed-connectivity' | 'off-by-one' | 'unit-confusion' | 'holes-not-subtracted' | 'lower-area-as-intersection' | 'single-filter' | 'double-count'
   | 'parallel-doors-not-deduplicated' | 'wrong-edge' | 'stopped-after-one-hop' | 'stopped-at-middle-room'
   | 'other-side' | 'inferred-exterior' | 'reversed-elevation' | 'wrong-evidence-pointer' | 'unregistered-tool-version'
-  | 'wrong-link-status' | 'wrong-vector-length';
+  | 'wrong-link-status' | 'wrong-vector-length' | 'source-length-as-overlap'
+  | 'wrong-change-kind' | 'before-instead-of-after';
 
 export type PreferencePair = {
   view: ProjectView;
@@ -21,7 +22,7 @@ export type PreferencePair = {
 const round6 = (n: number) => Number(n.toFixed(6));
 
 /** Single controlled error per candidate. Returns undefined when no realistic distinct error exists. */
-function perturbAnswer(candidate: Candidate): { answer: string | number; perturbation: Perturbation; note: string } | undefined {
+function perturbAnswer(candidate: Candidate): { answer: string | number | boolean; perturbation: Perturbation; note: string } | undefined {
   const ev = candidate.evidence as Record<string, any>;
   const answer = candidate.answer;
   switch (candidate.kind) {
@@ -116,6 +117,45 @@ function perturbAnswer(candidate: Candidate): { answer: string | number; perturb
     case 'higher-level': {
       const other = (ev.pair as { room: string }[]).find(p => p.room !== answer)?.room;
       return other ? { answer: other, perturbation: 'reversed-elevation', note: '比较方向颠倒' } : undefined;
+    }
+    case 'vertical-overlap': {
+      const srcLen = round6((ev.sourceIntervals as { startM: number; endM: number }[])
+        .reduce((sum, seg) => sum + (seg.endM - seg.startM), 0));
+      const wrong = Math.abs(srcLen - (answer as number)) > 1e-6 ? srcLen : round6((answer as number) + 1);
+      return {
+        answer: wrong,
+        perturbation: 'source-length-as-overlap',
+        note: Math.abs(srcLen - (answer as number)) > 1e-6
+          ? '把源对象自身竖向总长误当作双方交集长度'
+          : '把竖向交集总长多计 1 米',
+      };
+    }
+    case 'change-kind': {
+      const alt: Record<string, string> = { recreated: 'modified', modified: 'recreated', added: 'deleted', deleted: 'added' };
+      const wrong = alt[String(answer)] ?? 'modified';
+      return { answer: wrong, perturbation: 'wrong-change-kind', note: '混淆了跨版本变更类型（例如修改与复制重建）' };
+    }
+    case 'change-field': {
+      const delta = ev.delta as { before: string | number | boolean | null; after: string | number | boolean };
+      if (delta.before !== null && delta.before !== delta.after) {
+        return { answer: delta.before, perturbation: 'before-instead-of-after', note: '误把变更前的旧值当作变更后的新值输出' };
+      }
+      if (typeof answer === 'boolean') {
+        return { answer: !answer, perturbation: 'before-instead-of-after', note: '把变更后的布尔值取反' };
+      }
+      if (typeof answer === 'number') {
+        return { answer: round6(answer + 1), perturbation: 'off-by-one', note: '把变更后的数值多计 1' };
+      }
+      return undefined;
+    }
+    case 'change-impact':
+      return { answer: (answer as number) + 1, perturbation: 'double-count', note: '多计了一个受影响的宿主子对象' };
+    case 'change-count': {
+      const total = (ev.events as unknown[]).length;
+      if (total !== answer) {
+        return { answer: total, perturbation: 'single-filter', note: '统计了全部变更事件，未按指定变更类型筛选' };
+      }
+      return { answer: (answer as number) + 1, perturbation: 'double-count', note: '多计了一个变更对象' };
     }
   }
 }
