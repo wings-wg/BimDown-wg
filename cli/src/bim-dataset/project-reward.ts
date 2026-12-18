@@ -1,5 +1,6 @@
+import { routeKinds } from './routes.js';
 import type { Message } from './dataset.js';
-import { executePlan, sameAnswer, toolCatalog, type PlanExecution } from './pal-tools.js';
+import { executePlan, referencePlan, sameAnswer, toolCatalog, type PlanExecution } from './pal-tools.js';
 import type { Candidate } from './project.js';
 
 export const projectViews = ['text-qa', 'text-qra', 'pal-qra'] as const;
@@ -11,7 +12,7 @@ export const ROOM_STATUS_CODES = ['no-room', 'not-exported', 'missing-level-scop
   'no-space-boundary'] as const;
 const ABSTAIN = ['unknown', 'indeterminate', 'insufficient-evidence', 'cannot-determine'];
 const NUMERIC_KINDS = new Set<Candidate['kind']>(['attribute', 'conversion', 'count', 'filtered-count', 'boundary-count',
-  'neighbor-count', 'footprint-area', 'projection-area', 'link-offset']);
+  'door-distance', 'room-components', 'neighbor-count', 'footprint-area', 'projection-area', 'link-offset']);
 const LOCATION_KINDS = new Set<Candidate['kind']>(['relation', 'two-hop', 'room-side', 'room-chain', 'higher-level']);
 
 export const SYSTEM_PROMPTS: Record<ProjectView, string> = {
@@ -23,12 +24,16 @@ export const SYSTEM_PROMPTS: Record<ProjectView, string> = {
     'inputs 的每个端口值必须是指向证据的 JSON Pointer（如 "/ringsM"、"/edges/hostedBy"，根为 ""），' +
     'args 只填写工具声明的字面参数。系统只执行通过契约校验的计划，以执行结果作为答案。' +
     '以 JSON 返回 {"plan": [{"tool": "...", "inputs": {...}, "args": {...}}], "rationale": "..."}。\n工具：' +
-    JSON.stringify(toolCatalog()),
+    JSON.stringify(toolCatalog().filter(t => !('graph' in t.inputs))),
 };
 
 export function projectMessages(candidate: Pick<Candidate, 'kind' | 'question' | 'evidence'>, view: ProjectView): Message[] {
+  const route = routeKinds.some(kind => kind === candidate.kind);
+  const content = view === 'pal-qra' && route
+    ? SYSTEM_PROMPTS[view] + '\n门网络工具：' + JSON.stringify(toolCatalog().filter(t => 'graph' in t.inputs))
+    : SYSTEM_PROMPTS[view];
   return [
-    { role: 'system', content: SYSTEM_PROMPTS[view] },
+    { role: 'system', content },
     { role: 'user', content: JSON.stringify({ kind: candidate.kind, question: candidate.question, evidence: candidate.evidence }) },
   ];
 }
@@ -78,6 +83,17 @@ export function scoreProjectResponse(candidate: Candidate, content: string, view
     format = Array.isArray(data.plan) && typeof data.rationale === 'string';
     if (format) {
       execution = executePlan(candidate.evidence, data.plan);
+      if (execution.status === 'executed' && routeKinds.some(kind => kind === candidate.kind)) {
+        // Coincidentally equal answers for a different door or pair are not evidence for this query.
+        const [expected] = referencePlan(candidate);
+        const [step] = execution.steps;
+        const matches = (port: string, path: string) => step.inputs[port]?.path === path;
+        const direct = Object.entries(expected.inputs).every(([port, path]) => matches(port, path));
+        const reversed = matches('start', '/end') && matches('end', '/start') &&
+          Object.entries(expected.inputs).every(([port, path]) => port === 'start' || port === 'end' || matches(port, path));
+        if (execution.steps.length !== 1 || step.tool !== expected.tool || !(direct || reversed))
+          execution = { status: 'rejected', gate: 'C3-04', code: 'route-query-mismatch' };
+      }
       if (execution.status === 'executed') adopted = execution.result;
     }
   } else if (data) {

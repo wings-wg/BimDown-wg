@@ -193,7 +193,7 @@ describe('Phase 3: C3 registered tools, verifiable rewards, preference pairs and
     expect(report.byView['text-qra'].correct).toEqual({ count: 1, total: 4, rate: 0.25 });
     expect(report.byView['text-qra'].formatFailures).toEqual({ count: 3, total: 4, rate: 0.75 });
     expect(report.byView['pal-qra'].planExecuted).toEqual({ count: 1, total: 4, rate: 0.25 });
-    expect(report.byView['pal-qra'].planRejectedByGate['C3-03']).toBe(1);
+    expect(report.byView['pal-qra'].planRejectedByGate?.['C3-03']).toBe(1);
 
     // Tampered rlvr file is rejected
     writeFileSync(join(pkgDir, 'test.rlvr.jsonl'), rlvrText + ' ');

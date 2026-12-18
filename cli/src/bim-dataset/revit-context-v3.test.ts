@@ -1,3 +1,4 @@
+import { auditProjectReview } from './audit.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -150,6 +151,7 @@ it('reads v3 native typed quantities, shared numeric parameters, derived rows, l
   const json = JSON.stringify(result);
   expect(json).not.toMatch(/private|11111111|22222222|33333333|shared:/);
   expect(result.manifest).toMatchObject({ version: 4, contextVersion: 3, count: 9, derivedRows: 3, failed: 0 });
+  if (result.manifest.source !== 'revit-host') throw Error('Expected Revit fixture');
   expect(result.manifest.linkedInstances).toEqual({ total: 1, loaded: 1, withNonIdentityTransform: 1 });
   expect(result.manifest.byKind.attribute).toBe(8);
   expect(result.manifest.byKind.conversion).toBe(1);
@@ -220,4 +222,15 @@ it('executes typed quantities through the registered tool and builds verified pr
   const length = { kind: 'attribute' as const, answer: 3.048, question: 'E1 实例参数 LEVEL_ELEV 的值是多少米？',
     evidence: { object: 'E1', category: '楼层', owner: 'instance', key: 'LEVEL_ELEV', metres: 3.048 } };
   expect(verifiedReferencePlan(length).plan[0].tool).toBe('read_length_m@1');
+});
+
+it('audits generated Revit candidates with the original observation denominator', () => {
+  const { root } = fixture();
+  const { manifest, candidates } = buildProjectCandidates(root, 'private-group');
+  const review = join(root, 'review');
+  mkdirSync(review);
+  writeFileSync(join(review, 'manifest.json'), JSON.stringify(manifest));
+  writeFileSync(join(review, 'candidates.jsonl'), candidates.map(row => JSON.stringify(row)).join('\n'));
+  expect(auditProjectReview(review)).toMatchObject({ ok: true, candidates: candidates.length,
+    parameterObservations: Object.values(manifest.statuses).reduce((a, b) => a + b, 0) });
 });

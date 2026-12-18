@@ -54,7 +54,7 @@ function changedValue(a: ParamValue | null, b: ParamValue | null) {
   return a !== b;
 }
 
-function loadRevisionSnapshot(path: string): { source: 'revit-host' | 'ifc-import'; revision: string; rows: Map<string, SnapshotRow> } {
+function loadRevisionSnapshot(path: string, legacy = false): { source: 'revit-host' | 'ifc-import'; revision: string; rows: Map<string, SnapshotRow> } {
   const read = openProjectText(path);
   const rawMeta = read('project_metadata.json');
   if (rawMeta === undefined) throw new Error('缺少项目文件 project_metadata.json');
@@ -115,12 +115,40 @@ function loadRevisionSnapshot(path: string): { source: 'revit-host' | 'ifc-impor
       !Array.isArray(evidence.observations))
     throw new Error('IFC 工程证据版本或坐标系不一致');
 
-  for (const obs of evidence.observations) {
-    const ref: ObjectRef = obs?.object;
-    if (!ref || !Object.hasOwn(profiles, ref.table) || obs.qto?.synthetic === true) continue;
+  // Resolve STEP references inside each export before comparing identities.
+  const identities = new Map<number, string>();
+  const globals = new Set<string>();
+  const refs = new Set<string>();
+  const observations = evidence.observations.filter((obs: any) => obs?.object &&
+    Object.hasOwn(profiles, obs.object.table) && obs.qto?.synthetic !== true);
+  for (const obs of observations) {
+    const ref = obs.object;
+    if (![ref.scope, ref.table, ref.id].every(valid) || refs.has(objectId(ref))) throw Error('IFC 对象引用缺失或重复');
+    refs.add(objectId(ref));
+    const sources = obs.ifcSourceObjects;
+    if (!Array.isArray(sources) || !sources.length || (sources.length > 1 && ref.table !== 'level'))
+      throw Error('IFC 对象来源缺失或多义');
+    const keys = sources.map(({ expressId, globalId }: { expressId: number; globalId?: string }) => {
+      if (!Number.isSafeInteger(expressId) || expressId <= 0 || identities.has(expressId))
+        throw Error('IFC expressId 无效或重复');
+      identities.set(expressId, '');
+      if (legacy) {
+        if (valid(globalId)) throw Error('兼容模式仅适用于完全缺少 GlobalId 的旧包');
+        return String(expressId);
+      }
+      if (!valid(globalId) || globalId.trim() !== globalId || globals.has(globalId))
+        throw Error('IFC GlobalId 缺失、无效或重复，无法可靠配对');
+      globals.add(globalId);
+      return globalId;
+    }).sort();
+    const identity = (legacy ? 'ifc:' : 'ifc-global:') + (keys.length === 1 ? keys[0] : JSON.stringify(keys));
+    for (const source of sources) identities.set(source.expressId, identity);
+  }
+  for (const obs of observations) {
+    const ref: ObjectRef = obs.object;
     const table = ref.table as Table;
-    const expressId = obs.ifcSourceObjects?.[0]?.expressId;
-    const stableId = Number.isSafeInteger(expressId) && expressId > 0 ? 'ifc:' + expressId : 'ref:' + objectId(ref);
+    const stableId = identities.get(obs.ifcSourceObjects[0].expressId)!;
+    if (rows.has(stableId)) throw Error('IFC 身份重复');
     const params: Record<string, ParamValue> = {};
     const addParam = (key: string, val: unknown) => {
       if (typeof val === 'number' && Number.isFinite(val)) params[key] = val;
@@ -131,14 +159,17 @@ function loadRevisionSnapshot(path: string): { source: 'revit-host' | 'ifc-impor
     addParam('IFC_NOMINAL_HEIGHT', obs.modelFacts?.nominalHeightM);
     addParam('IFC_HOST_BASE_OFFSET', obs.modelFacts?.ifcOpeningPlacement?.hostBaseOffsetM);
     addParam('IFC_ROOM_FINISH_HEIGHT', obs.qto?.finishHeightM);
-    const hostExpress = obs.modelFacts?.hostIfcObject?.expressId;
+    const host = obs.modelFacts?.hostIfcObject;
+    const hostedBy = host == null ? null : identities.get(host.expressId);
+    if (hostedBy === undefined || (host && valid(host.globalId) && hostedBy !== 'ifc-global:' + host.globalId))
+      throw Error('IFC 宿主引用无法解析或标识冲突');
     rows.set(stableId, {
       stableId,
       refKey: objectId(ref),
       slashKey: `${ref.scope}/${ref.table}/${ref.id}`,
       table,
       category: profiles[table].label,
-      hostedBy: Number.isSafeInteger(hostExpress) && hostExpress > 0 ? 'ifc:' + hostExpress : null,
+      hostedBy,
       params,
     });
   }
@@ -154,11 +185,11 @@ export function buildChangePairs(
   beforePath: string,
   afterPath: string,
   projectGroup: string,
-  options: { changeReasons?: Record<string, string> } = {},
+  options: { legacyExpressIds?: boolean; changeReasons?: Record<string, string> } = {},
 ) {
   if (!valid(projectGroup)) throw new Error('需要同源项目组');
-  const before = loadRevisionSnapshot(beforePath);
-  const after = loadRevisionSnapshot(afterPath);
+  const before = loadRevisionSnapshot(beforePath, options.legacyExpressIds);
+  const after = loadRevisionSnapshot(afterPath, options.legacyExpressIds);
   if (before.source !== after.source) throw new Error('跨版本对比需要同源格式（Revit 或 IFC）');
   if (before.revision === after.revision) throw new Error('两版修订号相同，无法构建跨版本变更对');
 
@@ -196,6 +227,7 @@ export function buildChangePairs(
       deletedOnly.set(rowA.refKey, rowA);
       continue;
     }
+    if (before.source === 'ifc-import' && rowA.table !== rowB.table) throw Error('IFC 同一身份对应不同对象表');
     const changedFields: FieldDelta[] = [];
     const keys = new Set([...Object.keys(rowA.params), ...Object.keys(rowB.params)]);
     for (const key of [...keys].sort()) {
@@ -311,6 +343,8 @@ export function buildChangePairs(
     manifest: {
       version: 1,
       source: before.source,
+      identityBasis: before.source === 'revit-host' ? 'revitUniqueId' :
+        options.legacyExpressIds ? 'legacy-expressId-unverified' : 'GlobalId',
       projectGroup: sha(projectGroup.trim()),
       beforeRevisionDigest: sha(before.revision),
       afterRevisionDigest: sha(after.revision),

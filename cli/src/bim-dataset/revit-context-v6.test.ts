@@ -76,6 +76,7 @@ it('projects v6 linked instances into the graph with status and translation-leng
   const json = JSON.stringify(result);
   expect(json).not.toMatch(/private|Secret Title|private-linktype/);
   expect(result.manifest).toMatchObject({ version: 4, contextVersion: 6, count: 1, edgeCount: 3, resolvedEdges: 0 });
+  if (result.manifest.source !== 'revit-host') throw Error('Expected Revit fixture');
   expect(result.manifest.linkedInstances).toEqual({ total: 2, loaded: 1, withNonIdentityTransform: 1 });
   expect(result.manifest.byKind).toEqual({ relation: 3, 'link-status': 2, 'link-offset': 1, count: 2 });
   expect(result.manifest.linkNodes).toEqual([

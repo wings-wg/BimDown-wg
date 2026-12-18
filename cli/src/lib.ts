@@ -188,3 +188,10 @@ export { evaluateProjectSplit, loadProjectSplit, type ProjectEvalRow } from './b
 export { buildViewAlignment, type AlignedViewObject, type PixelBox, type ViewAlignmentCandidate, type ViewAlignmentResult } from './bim-dataset/view-alignment.js';
 export { buildChangePairs, type ChangeCandidate, type ChangeEvent, type ChangeKind, type FieldDelta } from './bim-dataset/change-pairs.js';
 export { replayAgentOperation, type AgentOperation, type SandboxOptions, type SandboxReplayResult } from './bim-dataset/agent-sandbox.js';
+export { auditProjectReview, validateProjectSplits } from './bim-dataset/audit.js';
+export { analyzeDatasetFailures } from './bim-dataset/failures.js';
+export { buildCounterfactuals, evaluateCounterfactuals } from './bim-dataset/counterfactual.js';
+export { auditGeometry } from './bim-dataset/geometry-audit.js';
+export { syntheticRoom, generateSyntheticIfc } from './bim-dataset/synthetic-ifc.js';
+export { buildSlabBatch } from './bim-dataset/slab-batch.js';
+export { curateProject } from './bim-dataset/curate.js';

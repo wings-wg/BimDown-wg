@@ -1,3 +1,5 @@
+import { generateSyntheticIfc, syntheticRoom } from './synthetic-ifc.js';
+import { auditGeometry } from './geometry-audit.js';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -332,8 +334,44 @@ describe('Phase 2: IFC shared graph, spatial topology, geometry projections and 
     roots.push(outDir);
     writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(result.manifest, null, 2));
     writeFileSync(join(outDir, 'candidates.jsonl'), result.candidates.map(r => JSON.stringify(r)).join('\n') + '\n');
+    writeFileSync(join(outDir, 'geometry.jsonl'), result.geometry.map(r => JSON.stringify(r)).join('\n'));
+    expect(auditGeometry([outDir]).reviews[0]).toMatchObject({ footprints: 1, unbound: 0 });
     const replayScript = resolve(process.cwd(), '../scripts/check-dataset-geometry.mjs');
     const output = execFileSync(process.execPath, [replayScript, outDir], { encoding: 'utf8' });
     expect(output).toContain("'footprint-area': 1");
   });
+});
+
+it('generates single-group IFC reviews checked against rectangle dimensions and nominal door widths', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'synthetic-ifc-'));
+  roots.push(root);
+  const dir = join(root, 'batch');
+  expect(() => syntheticRoom(-1)).toThrow();
+  await expect(generateSyntheticIfc(dir, 513)).rejects.toThrow();
+  const result = await generateSyntheticIfc(dir, 2);
+  expect(result.models[0]).toMatchObject({ nominalDoorWidthMm: 800, footprintM2: 12.2816 });
+  expect(result.models[1]).toMatchObject({ nominalDoorWidthMm: 850 });
+  const report = auditGeometry(result.models.map(m => join(dir, m.id, 'review')));
+  expect(new Set(report.reviews.map(r => r.projectGroup)).size).toBe(1);
+  expect(report.reviews.every(r => r.footprints === 1)).toBe(true);
+  await expect(generateSyntheticIfc(dir, 1)).rejects.toThrow();
+});
+
+it('round-trips chain, branching and cyclic door networks with two occupied storeys', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'synthetic-layout-'));
+  roots.push(root);
+  const dir = join(root, 'models');
+  const { models } = await generateSyntheticIfc(dir, 9, true);
+  for (const model of models) {
+    if (!('neighbors' in model)) throw Error('Expected layout reference');
+    const lower = model.neighbors.slice(0, -2);
+    expect(model.neighbors.slice(-2)).toEqual([[lower.length+1], [lower.length]]);
+    const degrees = lower.map(list => list.length);
+    if (model.mode === 'loop') expect(degrees.every(n => n === 2)).toBe(true);
+    if (model.mode === 'branch') expect(Math.max(...degrees)).toBe(3);
+    if (model.mode === 'chain') expect(degrees.filter(n => n === 1)).toHaveLength(2);
+    expect(model.projectionsM2.length).toBeGreaterThanOrEqual(lower.length);
+    const report = auditGeometry([join(dir, model.id, 'review')]);
+    expect(report.reviews[0]).toMatchObject({ levels: 2, unbound: 0, footprints: lower.length + 2 });
+  }
 });

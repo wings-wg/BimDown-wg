@@ -1,3 +1,4 @@
+import { solveRoute, validNetwork } from './routes.js';
 import { createHash } from 'node:crypto';
 import { polygonArea } from '../area/index.js';
 import { readPropertyPolygon } from '../area/property-room-evidence.js';
@@ -11,7 +12,7 @@ import type { Candidate } from './project.js';
  */
 export const PROJECT_TOOLSET = 'bim-project-tools@1';
 
-type PortKind = 'number' | 'text' | 'vector3' | 'id' | 'id-list' | 'rings' | 'side' | 'node' | 'rows' | 'edges' | 'elevation-pair';
+type PortKind = 'network' | 'number' | 'text' | 'vector3' | 'id' | 'id-list' | 'rings' | 'side' | 'node' | 'rows' | 'edges' | 'elevation-pair';
 type ArgKind = 'id' | 'text';
 type Value = string | number;
 type Tool = {
@@ -43,6 +44,7 @@ const isRing = (r: unknown) => Array.isArray(r) && r.length >= 4 &&
   r.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite));
 
 const kinds: Record<PortKind, (v: unknown) => boolean> = {
+  network: validNetwork,
   number: v => typeof v === 'number' && Number.isFinite(v),
   text: v => typeof v === 'string' && v.length > 0 && v.length <= 256,
   vector3: v => Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n)),
@@ -128,6 +130,17 @@ const tools: Tool[] = [
       if (x.projectElevationM === y.projectElevationM) throw new Error('equal-elevations');
       return x.projectElevationM > y.projectElevationM ? x.room : y.room;
     } },
+  { id: 'door_distance@1', description: '原图最少经过的门数', inputs: { graph: 'network', start: 'id', end: 'id' }, args: {},
+    run: ({ graph, start, end }) => solveRoute('door-distance', { graph, start, end }).answer },
+  { id: 'door_reachable@1', description: '移除指定门后是否可达，返回是或否',
+    inputs: { graph: 'network', start: 'id', end: 'id', door: 'id' }, args: {},
+    run: ({ graph, start, end, door }) => solveRoute('door-reachable', { graph, start, end, door }).answer },
+  { id: 'mandatory_door@1', description: '指定门是否为所有路径必经，返回是或否',
+    inputs: { graph: 'network', start: 'id', end: 'id', door: 'id' }, args: {},
+    run: ({ graph, start, end, door }) => solveRoute('mandatory-door', { graph, start, end, door }).answer },
+  { id: 'room_components@1', description: '移除指定门后含孤立房间的连通分量数',
+    inputs: { graph: 'network', door: 'id' }, args: {},
+    run: ({ graph, door }) => solveRoute('room-components', { graph, door }).answer },
 ];
 export const projectTools: ReadonlyMap<string, Tool> = new Map(tools.map(t => [t.id, t]));
 
@@ -250,6 +263,14 @@ export function referencePlan(candidate: Candidate): PlanStep[] {
         return [{ tool: 'read_room_side@1', inputs: { side: label === 'FromRoom' ? '/from' : '/to' } }];
       }
       return [{ tool: 'read_room_side@1', inputs: { side: '' } }];
+    }
+    case 'door-distance':
+    case 'door-reachable':
+    case 'mandatory-door':
+    case 'room-components': {
+      const tool = candidate.kind.replace('-', '_') + '@1';
+      const inputs = Object.fromEntries(Object.keys(projectTools.get(tool)!.inputs).map(k => [k, '/' + k]));
+      return [{ tool, inputs }];
     }
     case 'neighbor-count': {
       const room = match(q, /两侧绑定，(E\d+) 与几个不同的房间直接相邻/)[1];

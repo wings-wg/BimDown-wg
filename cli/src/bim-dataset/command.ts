@@ -1,3 +1,9 @@
+import { curateProject } from './curate.js';
+import { buildSlabBatch } from './slab-batch.js';
+import { auditGeometry } from './geometry-audit.js';
+import { buildCounterfactuals, evaluateCounterfactuals } from './counterfactual.js';
+import { auditProjectReview, validateProjectSplits } from './audit.js';
+import { analyzeDatasetFailures } from './failures.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
@@ -19,6 +25,27 @@ const write = (file: string, data: unknown) => writeFileSync(file, JSON.stringif
 
 export function registerBimDataset(program: Command, action: (work: () => Promise<void>) => Promise<void>) {
   const dataset = program.command('bim-dataset').description('Build paired BIM domain data and evaluate local foundation models');
+  for (const [name, description, inspect] of [
+    ['audit', 'Audit review candidates, parameter coverage and reference answers', auditProjectReview],
+    ['validate-split', 'Check frozen files, project isolation and duplicate inputs across splits', validateProjectSplits],
+  ] as const) {
+    dataset.command(name + ' <dir>').description(description)
+      .requiredOption('-o, --output <file>', 'New JSON report')
+      .action((dir, options) => action(async () => {
+        const result = inspect(dir);
+        write(options.output, result);
+        console.log(name + (result.ok ? ' passed' : ' failed'));
+        if (!result.ok) process.exitCode = 1;
+      }));
+  }
+  dataset.command('analyze-failures <dataset-json> <evaluation-json>')
+    .description('Rescore saved synthetic responses and group failures by view and rule family')
+    .requiredOption('-o, --output <file>', 'New JSON report')
+    .action((data, report, options) => action(async () => {
+      const result = await analyzeDatasetFailures(read(data), read(report));
+      write(options.output, result);
+      console.log(result.cases.length + ' flagged responses');
+    }));
   dataset.command('project <project-dir-or-zip> <output-dir>')
     .description('Build a local object graph and review candidates from a dataset-enhanced export')
     .requiredOption('--group <code>', 'Opaque group code shared by all revisions of the project')
@@ -58,6 +85,62 @@ export function registerBimDataset(program: Command, action: (work: () => Promis
       }
       write(join(output, 'manifest.json'), { ...result.manifest, files });
       console.log(`${result.manifest.emitted} examples packaged (${result.manifest.deduplicated} deduplicated), audit passed`);
+    }));
+  dataset.command('curate <package-dir> <output-dir>')
+    .description('Sample aligned SFT, preference and reward data from one audited split')
+    .requiredOption('--split <name>', 'train or dev-unapproved')
+    .option('--cap <number>', 'Maximum tasks per kind', '100')
+    .action((dir, output, opts) => action(async () => {
+      const result = curateProject(dir, output, opts.split, Number(opts.cap));
+      console.log(result.selected + ' selected tasks from ' + result.split);
+    }));
+  dataset.command('slab-batch <benchmarks> <output-dir>')
+    .description('Generate verified synthetic slab PAL examples and one-field contrasts')
+    .action((dir, output) => action(async () => {
+      const batch = await buildSlabBatch(read(join(dir, 'jg03-slab-thickness.json')));
+      mkdirSync(output);
+      writeFileSync(join(output, 'pal-qra.jsonl'), batch.rows.map(r => JSON.stringify(r)).join('\n') + '\n', { flag: 'wx' });
+      write(join(output, 'pairs.json'), batch.pairs);
+      write(join(output, 'unit-groups.json'), batch.unitGroups);
+      write(join(output, 'manifest.json'), batch.manifest);
+      console.log(batch.manifest.byOutcome);
+    }));
+  dataset.command('synthetic-ifc <output-dir>')
+    .description('Generate, import and audit synthetic IFC fixtures')
+    .option('--layout', 'Generate two-storey room and door networks')
+    .option('--count <number>', 'Number of models (1–512)', '16')
+    .action((output, opts) => action(async () => {
+      const { generateSyntheticIfc } = await import('./synthetic-ifc.js');
+      const result = await generateSyntheticIfc(output, Number(opts.count), Boolean(opts.layout));
+      console.log(result.models.length + ' models, ' + result.candidates + ' candidates');
+    }));
+  dataset.command('audit-geometry <review-dirs...>')
+    .description('Flag similar room and level layouts across project reviews')
+    .requiredOption('-o, --output <file>', 'New JSON report')
+    .action((dirs, options) => action(async () => {
+      const report = auditGeometry(dirs);
+      write(options.output, report);
+      console.log(report.matches.length + ' geometry clusters for review');
+    }));
+  dataset.command('evaluate-counterfactual <benchmarks>')
+    .description('Evaluate paired synthetic evidence changes with structured PAL')
+    .requiredOption('--model <name>', 'Installed local Ollama model')
+    .requiredOption('-o, --output <file>', 'New JSON report')
+    .action((dir, options) => action(async () => {
+      const { model, complete } = await openOllamaBaseline('http://127.0.0.1:11434', options.model, 120000, true);
+      const report = await evaluateCounterfactuals(read(join(dir, 'jt11-window-study.json')),
+        read(join(dir, 'jg03-slab-thickness.json')), complete, model);
+      write(options.output, report);
+      console.log(report.summary);
+      if (report.rows.some(row => row.status === 'request-error')) process.exitCode = 1;
+    }));
+  dataset.command('counterfactual <benchmarks>')
+    .description('Build single-field synthetic PAL development pairs')
+    .requiredOption('-o, --output <file>', 'New JSON report')
+    .action((dir, options) => action(async () => {
+      const result = await buildCounterfactuals(read(join(dir, 'jt11-window-study.json')), read(join(dir, 'jg03-slab-thickness.json')));
+      write(options.output, result);
+      console.log(result.pairs.length + ' verified development pairs');
     }));
   dataset.command('build <benchmarks> <output-dir>')
     .description('Build the JT-11, GG-12 and JG-03 synthetic pilot dataset')
@@ -127,10 +210,11 @@ export function registerBimDataset(program: Command, action: (work: () => Promis
   dataset.command('diff-revisions <before-dir-or-zip> <after-dir-or-zip> <output-dir>')
     .description('Build de-identified cross-revision change pairs distinguishing modify vs recreate')
     .requiredOption('--group <code>', 'Opaque group code shared by both revisions')
+    .option('--legacy-express-ids', 'Unverified compatibility mode for IFC pairs without GlobalId')
     .option('--reasons <json-file>', 'Optional JSON map of recorded change reasons (refKey or stableId -> reason)')
     .action((beforePath, afterPath, outputDir, opts) => action(async () => {
       const changeReasons = opts.reasons ? read(opts.reasons) : undefined;
-      const result = buildChangePairs(beforePath, afterPath, opts.group, { changeReasons });
+      const result = buildChangePairs(beforePath, afterPath, opts.group, { changeReasons, legacyExpressIds: opts.legacyExpressIds });
       mkdirSync(outputDir);
       writeFileSync(join(outputDir, 'events.jsonl'), result.events.map(r => JSON.stringify(r)).join('\n') + '\n', { flag: 'wx' });
       writeFileSync(join(outputDir, 'candidates.jsonl'), result.candidates.map(r => JSON.stringify(r)).join('\n') + '\n', { flag: 'wx' });

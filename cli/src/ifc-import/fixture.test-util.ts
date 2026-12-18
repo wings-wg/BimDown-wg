@@ -4,8 +4,8 @@
  * floor slab and spaces. Coordinates in the helpers are millimetres.
  */
 
-export interface FixtureWall { from: [number, number]; to: [number, number]; thickness: number; height?: number }
-export interface FixtureSpace { name: string; number: string; x0: number; y0: number; x1: number; y1: number }
+export interface FixtureWall { upper?: boolean; from: [number, number]; to: [number, number]; thickness: number; height?: number }
+export interface FixtureSpace { upper?: boolean; wallIndices?: number[]; doorIndices?: number[]; footprintOnly?: boolean; name: string; number: string; x0: number; y0: number; x1: number; y1: number }
 export interface FixtureDoor { wall: number; at: number; width: number; height: number }
 
 export interface FixtureOptions {
@@ -57,7 +57,8 @@ export function fixtureIfc(o: FixtureOptions): string {
   const pt = (x: number, y: number, z = 0) => add(`IFCCARTESIANPOINT((${f(x)},${f(y)},${f(z)}))`);
   const pt2 = (x: number, y: number) => add(`IFCCARTESIANPOINT((${f(x)},${f(y)}))`);
   const dir = (x: number, y: number, z: number) => add(`IFCDIRECTION((${f(x)},${f(y)},${f(z)}))`);
-  const guid = (k: string) => `'${k.padEnd(22, '0').slice(0, 22)}'`;
+  const multiLevel = o.spaces?.some(s => s.upper);
+  const guid = (k: string) => `'${(multiLevel ? '0' + k + 'Z' : k).padEnd(22, '0').slice(0, 22)}'`;
 
   const units = add(`IFCUNITASSIGNMENT((${add('IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.)')}))`);
   const origin = add(`IFCAXIS2PLACEMENT3D(${pt(0, 0, 0)},$,$)`);
@@ -73,8 +74,9 @@ export function fixtureIfc(o: FixtureOptions): string {
   add(`IFCRELAGGREGATES(${guid('agg1')},$,$,$,${project},(${site}))`);
   add(`IFCRELAGGREGATES(${guid('agg2')},$,$,$,${site},(${building}))`);
   const storeys = [storey];
+  let upPl: string | undefined;
   if (o.upperStorey !== undefined) {
-    const upPl = add(`IFCLOCALPLACEMENT(${bldPl},${add(`IFCAXIS2PLACEMENT3D(${pt(0, 0, o.upperStorey)},$,$)`)})`);
+    upPl = add(`IFCLOCALPLACEMENT(${bldPl},${add(`IFCAXIS2PLACEMENT3D(${pt(0, 0, o.upperStorey)},$,$)`)})`);
     storeys.push(add(`IFCBUILDINGSTOREY(${guid('storey2')},$,'First Floor',$,$,${upPl},$,$,.ELEMENT.,${f(o.upperStorey)})`));
   }
   add(`IFCRELAGGREGATES(${guid('agg3')},$,$,$,${building},(${storeys.join(',')}))`);
@@ -88,16 +90,21 @@ export function fixtureIfc(o: FixtureOptions): string {
     add(`IFCLOCALPLACEMENT(${rel},${add(`IFCAXIS2PLACEMENT3D(${pt(x, y, z)},${dir(0, 0, 1)},${dir(dx, dy, 0)})`)})`);
 
   const contained: string[] = [];
+  const upperContained: string[] = [], doorIds: string[] = [];
+  const placement = (upper?: boolean) => {
+    if (upper && !upPl) throw Error('Upper storey placement missing');
+    return upper ? upPl! : stPl;
+  };
   const wallIds: { id: string; pl: string; len: number; t: number }[] = [];
   o.walls.forEach((w, i) => {
     const dx = w.to[0] - w.from[0], dy = w.to[1] - w.from[1];
     const len = Math.hypot(dx, dy);
-    const pl = placeAt(w.from[0], w.from[1], dx / len, dy / len);
+    const pl = placeAt(w.from[0], w.from[1], dx / len, dy / len, placement(w.upper));
     const axis = add(`IFCSHAPEREPRESENTATION(${ctx},'Axis','Curve2D',(${add(`IFCPOLYLINE((${pt2(0, 0)},${pt2(len, 0)}))`)}))`);
     const body = add(`IFCSHAPEREPRESENTATION(${ctx},'Body','SweptSolid',(${box(len / 2, 0, len, w.thickness, w.height ?? 3000)}))`);
     const shape = add(`IFCPRODUCTDEFINITIONSHAPE($,$,(${axis},${body}))`);
     const id = add(`IFCWALLSTANDARDCASE(${guid(`wall${i}`)},$,'Basic Wall:Generic ${w.thickness}mm:${1000 + i}',$,$,${pl},${shape},$)`);
-    contained.push(id);
+    (w.upper ? upperContained : contained).push(id);
     wallIds.push({ id, pl, len, t: w.thickness });
   });
   (o.doors ?? []).forEach((d, i) => {
@@ -110,7 +117,8 @@ export function fixtureIfc(o: FixtureOptions): string {
     const doorBody = add(`IFCSHAPEREPRESENTATION(${ctx},'Body','SweptSolid',(${box(d.width / 2, 0, d.width, 50, d.height)}))`);
     const door = add(`IFCDOOR(${guid(`door${i}`)},$,'Single-Flush:${d.width} x ${d.height}mm:${2000 + i}',$,$,${doorPl},${add(`IFCPRODUCTDEFINITIONSHAPE($,$,(${doorBody}))`)},$,${f(d.height)},${f(d.width)})`);
     add(`IFCRELFILLSELEMENT(${guid(`fill${i}`)},$,$,$,${op},${door})`);
-    contained.push(door);
+    doorIds.push(door);
+    (o.walls[d.wall].upper ? upperContained : contained).push(door);
   });
   if (o.slab) {
     const s = o.slab;
@@ -152,11 +160,27 @@ export function fixtureIfc(o: FixtureOptions): string {
     contained.push(...o.extra({ add, f, pt, pt2, dir, guid, ctx, storey: stPl, box, placeAt, shape }));
   }
   const spaces = (o.spaces ?? []).map((s, i) => {
-    const pl = placeAt(0, 0);
-    const body = add(`IFCSHAPEREPRESENTATION(${ctx},'Body','SweptSolid',(${box((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2, s.x1 - s.x0, s.y1 - s.y0, 2800)}))`);
+    const pl = placeAt(0, 0, 1, 0, placement(s.upper));
+    const body = s.footprintOnly
+      ? add(`IFCSHAPEREPRESENTATION(${ctx},'FootPrint','Curve2D',(${add(`IFCPOLYLINE((${[
+        pt2(s.x0, s.y0), pt2(s.x1, s.y0), pt2(s.x1, s.y1), pt2(s.x0, s.y1), pt2(s.x0, s.y0),
+      ].join(',')}))`)}))`)
+      : add(`IFCSHAPEREPRESENTATION(${ctx},'Body','SweptSolid',(${box((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2, s.x1 - s.x0, s.y1 - s.y0, 2800)}))`);
     return add(`IFCSPACE(${guid(`space${i}`)},$,'${s.number}',$,$,${pl},${add(`IFCPRODUCTDEFINITIONSHAPE($,$,(${body}))`)},'${s.name}',.ELEMENT.,.INTERNAL.,$)`);
   });
-  if (spaces.length) add(`IFCRELAGGREGATES(${guid('agg4')},$,$,$,${storey},(${spaces.join(',')}))`);
+  const upperSpaces: string[] = [], lowerSpaces: string[] = [];
+  spaces.forEach((space, i) => {
+    const spec = o.spaces![i];
+    (spec.upper ? upperSpaces : lowerSpaces).push(space);
+    const targets = [...(spec.wallIndices ?? []).map(k => wallIds[k].id), ...(spec.doorIndices ?? []).map(k => doorIds[k])];
+    targets.forEach((target, j) => {
+      if (!target) throw Error('Missing space boundary target');
+      add(`IFCRELSPACEBOUNDARY(${guid('b' + i + 'x' + j + 'z')},$,$,$,${space},${target},$,.PHYSICAL.,.NOTDEFINED.)`);
+    });
+  });
+  if (lowerSpaces.length) add(`IFCRELAGGREGATES(${guid('agg4')},$,$,$,${storey},(${lowerSpaces.join(',')}))`);
+  if (upperSpaces.length) add(`IFCRELAGGREGATES(${guid('agg5')},$,$,$,${storeys[1]},(${upperSpaces.join(',')}))`);
+  if (upperContained.length) add(`IFCRELCONTAINEDINSPATIALSTRUCTURE(${guid('upperContained')},$,$,$,(${upperContained.join(',')}),${storeys[1]})`);
   add(`IFCRELCONTAINEDINSPATIALSTRUCTURE(${guid('contained')},$,$,$,(${contained.join(',')}),${storey})`);
 
   return [

@@ -35,7 +35,7 @@ const evidenceSpecs = [
   ['JG-03', 'at-limit', 'stale-applicability', 'lv-1', 's-1', 'evidence.applicability.ruleVersion'],
 ] as const;
 
-function changes(before: unknown, after: unknown, prefix = ''): string[] {
+export function changes(before: unknown, after: unknown, prefix = ''): string[] {
   if (Object.is(before, after)) return [];
   if (Array.isArray(before) && Array.isArray(after) && before.length === after.length)
     return before.flatMap((item, index) => changes(item, after[index], `${prefix}.${index}`));
@@ -112,7 +112,7 @@ export async function prepareRsi(dataset: Dataset, baseline: EvaluationReport) {
   return { ...input, digest: await fingerprint(input) };
 }
 
-function rawDecision(row: Row): Answer['outcome'] | null {
+export function rawDecision(row: Row): Answer['outcome'] | null {
   const text = row.reply?.content.trim();
   if (!text) return null;
   try {

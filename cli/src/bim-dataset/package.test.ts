@@ -1,5 +1,9 @@
+import { curateProject } from './curate.js';
+import { Command } from 'commander';
+import { registerBimDataset } from './command.js';
+import { auditProjectReview, validateProjectSplits } from './audit.js';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -130,5 +134,74 @@ describe('packageProjectDataset and computation traces', () => {
     const leakedToken = writeReviewDir('group-D', 'ifc-import', [sampleCandidates[0]]);
     expect(() => packageProjectDataset([leakedToken], { allowPending: true, forbidPatterns: ['IFC_NOMINAL_WIDTH'] }))
       .toThrow('脱敏审计未通过');
+  });
+});
+
+describe('review and split audits', () => {
+  it('distinguishes zero, missing observations, repeated inputs and conflicting answers', () => {
+    const zero = { ...sampleCandidates[0], evidence: { ...sampleCandidates[0].evidence, metres: 0 }, answer: 0 };
+    const dir = writeReviewDir('A', 'ifc-import', [zero, zero, { ...zero, answer: 1 }]);
+    const file = join(dir, 'manifest.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')),
+      count: 1, failed: 0, statuses: { present: 1, absent: 1 }, byKind: { conversion: 3 } }));
+    expect(auditProjectReview(dir)).toMatchObject({ ok: false, countsMatch: true, duplicates: 1,
+      conflicts: [3], invalidReferences: [3], zeroAnswers: 2, presentRate: 0.5 });
+  });
+
+  async function freeze(other: Candidate) {
+    const a = writeReviewDir('A', 'ifc-import', [sampleCandidates[0]]);
+    const b = writeReviewDir('B', 'revit-host', [other]);
+    const output = join(a, 'frozen');
+    const program = new Command();
+    registerBimDataset(program, async work => work());
+    await program.parseAsync(['bim-dataset', 'package', output, a, b, '--approved-groups', 'A', '--allow-pending'], { from: 'user' });
+    return output;
+  }
+
+  it('detects overlaps despite reordered evidence and distinct project groups', async () => {
+    const other = sampleCandidates[0];
+    const dir = await freeze({ ...other, evidence: Object.fromEntries(Object.entries(other.evidence).reverse()) });
+    const result = validateProjectSplits(dir);
+    expect(result.ok).toBe(false);
+    expect(result.overlaps).toHaveLength(1);
+    expect(result.overlaps[0].splits).toContain('dev-unapproved');
+  });
+
+  it('keeps development rows isolated, aligns all views and refuses held-out exports', async () => {
+    const dir = await freeze(sampleCandidates[0]);
+    expect(() => curateProject(dir, join(dir, 'leak'), 'dev-unapproved', 1)).toThrow('重复');
+    const clean = await freeze(sampleCandidates[1]);
+    const out = join(clean, 'balanced');
+    expect(() => curateProject(clean, out, 'test' as 'train', 1)).toThrow('测试集');
+    expect(() => curateProject(clean, out, 'train', 0)).toThrow('正整数');
+    const report = curateProject(clean, out, 'dev-unapproved', 1);
+    expect(report.selected).toBe(1);
+    for (const name of Object.keys(report.files)) {
+      const raw = readFileSync(join(out, name), 'utf8');
+      expect(sha(raw)).toBe(report.files[name].sha256);
+      for (const line of raw.trim().split('\n')) {
+        const row = JSON.parse(line);
+        expect(row).toMatchObject({ split: 'dev-unapproved', kind: 'two-hop', projectGroup: sha('B') });
+        if (row.chosen) {
+          expect(row.chosen.slice(0,2)).toEqual(row.rejected.slice(0,2));
+          expect(row.chosen[2]).not.toEqual(row.rejected[2]);
+        }
+      }
+    }
+    expect(() => curateProject(clean, out, 'dev-unapproved', 1)).toThrow();
+  });
+
+  it('checks every frozen view and rejects modified files and group overlap', async () => {
+    const dir = await freeze(sampleCandidates[1]);
+    expect(validateProjectSplits(dir)).toMatchObject({ ok: true, total: 2, files: 10 });
+    const file = join(dir, 'manifest.json');
+    const original = readFileSync(file, 'utf8');
+    const manifest = JSON.parse(original);
+    manifest.splitGroups['dev-unapproved'].push(sha('A'));
+    writeFileSync(file, JSON.stringify(manifest));
+    expect(() => validateProjectSplits(dir)).toThrow('重复分配');
+    writeFileSync(file, original);
+    writeFileSync(join(dir, 'dev-unapproved.text-qa.jsonl'), '');
+    expect(() => validateProjectSplits(dir)).toThrow('摘要');
   });
 });

@@ -4,7 +4,7 @@ import { scoreProjectResponse, type ProjectView } from './project-reward.js';
 import type { Candidate } from './project.js';
 
 export type Perturbation =
-  | 'unit-confusion' | 'holes-not-subtracted' | 'lower-area-as-intersection' | 'single-filter' | 'double-count'
+  | 'reversed-connectivity' | 'off-by-one' | 'unit-confusion' | 'holes-not-subtracted' | 'lower-area-as-intersection' | 'single-filter' | 'double-count'
   | 'parallel-doors-not-deduplicated' | 'wrong-edge' | 'stopped-after-one-hop' | 'stopped-at-middle-room'
   | 'other-side' | 'inferred-exterior' | 'reversed-elevation' | 'wrong-evidence-pointer' | 'unregistered-tool-version'
   | 'wrong-link-status' | 'wrong-vector-length';
@@ -25,6 +25,12 @@ function perturbAnswer(candidate: Candidate): { answer: string | number; perturb
   const ev = candidate.evidence as Record<string, any>;
   const answer = candidate.answer;
   switch (candidate.kind) {
+    case 'door-distance':
+    case 'room-components':
+      return { answer: Number(answer) + 1, perturbation: 'off-by-one', note: '计数时多计一个' };
+    case 'door-reachable':
+    case 'mandatory-door':
+      return { answer: answer === '是' ? '否' : '是', perturbation: 'reversed-connectivity', note: '将连通判断反转' };
     case 'attribute': {
       if (typeof ev.metres === 'number')
         return { answer: round6(ev.metres * 1000), perturbation: 'unit-confusion', note: '把毫米数值当作米输出' };

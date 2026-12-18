@@ -1,3 +1,6 @@
+import { buildSlabBatch } from './slab-batch.js';
+import { buildCounterfactuals, evaluateCounterfactuals } from './counterfactual.js';
+import { analyzeDatasetFailures } from './failures.js';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { checkDataset, promptMessages, supervisedRow, views } from './dataset.js';
@@ -98,4 +101,94 @@ describe('RSI first round', () => {
     candidate.rows[0].promptDigest = 'changed-prompt';
     await expect(compareRsi(data, baseline, candidate, meta)).rejects.toThrow('冻结输入');
   });
+});
+
+it('replays saved replies by task, including raw decisions in invalid PAL responses', async () => {
+  const data = await dataset();
+  const report = await evaluateDataset(data, async () => ({ content: '{"outcome":"pass"}' }),
+    { model: {}, selectedViews: ['pal-qra'], pilot: true });
+  report.rows.reverse();
+  const summary = await analyzeDatasetFailures(data, report);
+  const all = summary.summaries[0];
+  expect(all.counts['invalid-response']).toBe(15);
+  expect(all.counts['raw-false-pass']).toBe(all.indeterminate);
+  expect(all.counts.plan).toBeUndefined();
+  report.rows[0].promptDigest = 'wrong';
+  await expect(analyzeDatasetFailures(data, report)).rejects.toThrow('摘要');
+  report.rows[0] = report.rows[1];
+  await expect(analyzeDatasetFailures(data, report)).rejects.toThrow('重复');
+});
+
+it('recomputes seven development pairs without changing the pilot or leaking a diagnosis via the prompt vocabulary', async () => {
+  const study = read('jt11-window-study.json');
+  const slab = read('jg03-slab-thickness.json');
+  const pack = await buildCounterfactuals(study, slab);
+  expect(pack.sourceDigest).toBe((await dataset()).digest);
+  expect(study).toEqual(read('jt11-window-study.json'));
+  expect(pack.pairs).toHaveLength(7);
+  const answers = pack.pairs.map(({ before, after }) => {
+    expect(before.split).toBe('rsi-development');
+    expect(JSON.parse(before.messages[1].content).reasonCodes).toEqual(JSON.parse(after.messages[1].content).reasonCodes);
+    return JSON.parse(after.messages[2].content);
+  });
+  expect(answers.map(a => a.reasonCode)).toEqual(['missing-sill', null, 'missing-guard', null,
+    'wrong-sill-basis', null, null]);
+  expect(answers.map(a => a.valueM)).toEqual([null, 0.9, 0.899, 0.901, null, 0.95, null]);
+  expect(answers.map(a => a.outcome)).toEqual(['indeterminate', 'pass', 'indeterminate', 'pass', 'indeterminate', 'pass', 'pass']);
+});
+
+it('counts shared endpoints once and requires both outcomes for change and stability credit', async () => {
+  const study = read('jt11-window-study.json');
+  const slab = read('jg03-slab-thickness.json');
+  const pack = await buildCounterfactuals(study, slab);
+  const answers = new Map(pack.pairs.flatMap(p => [p.before, p.after]).map(r =>
+    [r.messages[1].content, r.messages[2].content]));
+  let calls = 0;
+  const report = await evaluateCounterfactuals(study, slab, async messages => {
+    calls++;
+    expect(messages).toHaveLength(2);
+    return { content: answers.get(messages[1].content)! };
+  }, {});
+  expect(calls).toBe(10);
+  expect(report.pairsDigest).toBe(pack.pairsDigest);
+  expect(report.summary).toMatchObject({ correctlyChanged: 4, correctlyStable: 3, completeCorrect: 7 });
+  const failed = await evaluateCounterfactuals(study, slab, async () => ({ content: '{}' }), {});
+  expect(failed.summary).toMatchObject({ correctlyChanged: 0, correctlyStable: 0, completeCorrect: 0 });
+  expect(failed.pairs.every(p => p.observedChange === null)).toBe(true);
+});
+
+it('verifies balanced slab contrasts, equivalent units, zero elevations and blocked plans', async () => {
+  const slab = read('jg03-slab-thickness.json');
+  const batch = await buildSlabBatch(slab);
+  expect(batch.manifest.byOutcome).toEqual({ pass: 128, fail: 128, indeterminate: 128 });
+  expect(batch.pairs).toHaveLength(352);
+  expect(batch.unitGroups).toHaveLength(96);
+  const rows = new Map(batch.rows.map(r => [r.taskId, r]));
+  expect(rows.size).toBe(384);
+  expect(new Set(batch.unitGroups.flat())).toEqual(new Set(rows.keys()));
+  for (const group of batch.unitGroups) {
+    const variants = group.map(id => rows.get(id)!);
+    expect(new Set(variants.map(r => r.messages[2].content)).size).toBe(1);
+    expect(new Set(variants.map(r => {
+      const { upper, lower } = JSON.parse(r.messages[1].content).evidence;
+      return upper.unit + '/' + lower.unit;
+    })).size).toBe(4);
+  }
+  let zeros = 0;
+  for (const r of batch.rows) {
+    const { evidence } = JSON.parse(r.messages[1].content);
+    const answer = JSON.parse(r.messages[2].content);
+    expect(r.taskId).toMatch(/^slab-[a-f0-9]{64}$/);
+    if (answer.outcome === 'indeterminate') {
+      expect(answer.plan).toEqual([]);
+      expect(answer.valueM).toBeNull();
+      expect(r.verifiedExecution).toBeUndefined();
+    } else if (evidence.upper.value === 0 || evidence.lower.value === 0) {
+      zeros++;
+      expect(r.verifiedExecution).toBeDefined();
+    }
+  }
+  expect(zeros).toBeGreaterThan(0);
+  slab.rule.threshold = 0.2;
+  await expect(buildSlabBatch(slab)).rejects.toThrow('100 mm');
 });

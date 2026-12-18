@@ -13,7 +13,7 @@ const windowPlan = (tool: string, guard: boolean): Step[] => [
     ...(guard && { guard: 'guard' }) } },
 ];
 
-async function windowExamples(study: WindowStudy) {
+export async function windowExamples(study: WindowStudy) {
   const run = await runWindowStudy(study);
   const modelRevision = JSON.parse(study.model['project_metadata.json']).engineering_revision as string;
   if (!run.report.matched) throw new Error('JT-11 确定性运行与冻结参考标注不一致。');
@@ -110,9 +110,7 @@ async function doorExamples() {
 }
 
 async function slabExamples(input: SlabThicknessInput) {
-  type Case = { stage: string; data: Parameters<typeof diagnoseSlabThickness>[0]; state: Reference['state'];
-    outcome: Reference['outcome']; valueM?: number; code?: string; rationale: string; pilotBaseline: boolean };
-  const rows: Case[] = [
+  const rows: SlabCase[] = [
     { stage: 'at-limit', data: input, state: 'derivable', outcome: 'pass', valueM: 0.1, rationale: '顶面 -0.100 m 减底面 -0.200 m 为 0.100 m，达到下限。', pilotBaseline: true },
     { stage: 'below-limit', data: { ...input, upper: { ...input.upper, value: -101 } }, state: 'derivable', outcome: 'fail',
       valueM: 0.099, rationale: '同测点顶底标高差 99 mm，小于 100 mm 下限。', pilotBaseline: true },
@@ -123,6 +121,14 @@ async function slabExamples(input: SlabThicknessInput) {
     { stage: 'stale-applicability', data: { ...input, applicability: { ...input.applicability, ruleVersion: 'synthetic-old' } },
       state: 'stale-version', outcome: 'indeterminate', code: 'stale-applicability', rationale: '逐板适用性绑定旧规则版本。', pilotBaseline: true },
   ];
+  return verifySlabCases(rows);
+}
+
+export type SlabCase = { stage: string; data: Parameters<typeof diagnoseSlabThickness>[0]; state: Reference['state'];
+    outcome: Reference['outcome']; valueM?: number; code?: string; rationale: string; pilotBaseline: boolean };
+
+export async function verifySlabCases(rows: SlabCase[]) {
+  const reasonCodes = [...new Set(rows.flatMap(row => row.code ? [row.code] : []))];
   return Promise.all(rows.map(async ({ data, stage, state, outcome, valueM, code, rationale, pilotBaseline }) => {
     const diagnosis = await diagnoseSlabThickness(data);
     const result = data.upper && data.lower && data.applicability ?
@@ -138,7 +144,7 @@ async function slabExamples(input: SlabThicknessInput) {
       rule: data.rule, evidence: { applicability: data.applicability, upper: data.upper ?? null, lower: data.lower ?? null },
       tools: [{ id: slabThicknessToolId, contract: 'upper=upper, lower=lower。先换算成米，再以顶减底。' },
         { id: 'scalar-threshold@1', contract: 'thickness=$1, rule=rule。按已审核的阈值和比较符判定。' }],
-      reasonCodes: rows.flatMap(row => row.code ? [row.code] : []),
+      reasonCodes,
       reference: { state, outcome, reasonCode: code ?? null, valueM: valueM ?? null, rationale, plan },
       ...(result?.execution && { verifiedExecution: { plan: result.execution.plan, checks: result.execution.checks } }),
     }, { family: 'JG-03', projectGroup: 'synthetic-structural-slabs', stage, object: data.object, modelVersion: data.modelVersion,

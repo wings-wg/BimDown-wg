@@ -1,3 +1,4 @@
+import { auditGeometry } from './geometry-audit.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -98,9 +99,10 @@ describe('Phase 4: view alignment, cross-revision change pairs and agent sandbox
         modelFacts: { nominalWidthM: 1.2 } },
     ]);
 
-    expect(() => buildChangePairs(revA, revA, 'group-1')).toThrow('修订号相同');
+    expect(() => buildChangePairs(revA, revA, 'group-1', { legacyExpressIds: true })).toThrow('修订号相同');
 
     const diff = buildChangePairs(revA, revB, 'private-group', {
+      legacyExpressIds: true,
       changeReasons: { 'lv-1/wall/w-1': '设计变更单 #12：防火隔墙加厚至 250 mm' },
     });
     expect(diff.manifest.byChangeKind).toEqual({ added: 1, deleted: 1, modified: 1, recreated: 1 });
@@ -193,4 +195,47 @@ describe('Phase 4: view alignment, cross-revision change pairs and agent sandbox
       verifyPost: () => ({ ok: false, reason: '几何守恒校验未通过' }),
     })).toMatchObject({ status: 'post-check-failed', code: 'invariant-violated', rollbackVerified: true, reward: -1 });
   });
+});
+
+it('matches IFC GlobalId through STEP renumbering and rejects ambiguous identities', () => {
+  function revision(modelRevision: string, n: number, globalId?: string) {
+    const wall = { expressId: n, globalId: 'wall-global' };
+    return writeTree({
+      'project_metadata.json': JSON.stringify({ engineering_revision: modelRevision }),
+      'engineering_evidence.json': JSON.stringify({ version: 1, modelRevision, planarFrame: 'ifc-import-xy',
+        observations: [
+          { object: { scope: 'L', table: 'door', id: 'd' }, ifcSourceObjects: [{ expressId: 3-n, globalId }],
+            modelFacts: { hostIfcObject: wall } },
+          { object: { scope: 'L', table: 'wall', id: 'w' }, ifcSourceObjects: [wall] },
+        ] }),
+    });
+  }
+  const a = revision('a', 1, 'door-global');
+  const compare = (id?: string) => buildChangePairs(a, revision('b', 2, id), 'fixture');
+  expect(compare('door-global').events).toEqual([]);
+  expect(compare('new-door').manifest.byChangeKind.recreated).toBe(1);
+  expect(() => compare()).toThrow('GlobalId');
+  expect(() => compare('wall-global')).toThrow('GlobalId');
+});
+
+it('flags mirrored and near-grid layouts while preserving holes and relative room offsets', () => {
+  function review(group: string, shift: number, hole = true) {
+    function ring(x: number, size: number) {
+      return [[x,0],[x+size,0],[x+size,size],[x,size],[x,0]].map(([u,v]) =>
+        group === 'a' ? [u,v] : [20-v,30-u]).reverse();
+    }
+    const rooms = [[ring(0,4), ...(hole ? [ring(1,1).map(([x,y]) => group === 'a' ? [x,y+1] : [x-1,y])] : [])],
+      [ring(5+shift,2)]];
+    return writeTree({
+      'manifest.json': JSON.stringify({ version: 4, projectGroup: group.repeat(64), source: 'ifc-import', geometry: { footprints: 2 } }),
+      'geometry.jsonl': rooms.map((ringsM,i) => JSON.stringify({ kind: 'footprint',
+        footprint: { room: 'E'+(i+1), level: 'E3', ringsM } })).join('\n'),
+    });
+  }
+  const original = review('a', 0);
+  const levels = (dir: string) => auditGeometry([original, dir]).matches.filter(m => m.kind === 'level' && m.crossGroup);
+  expect(levels(review('b', 0))).toHaveLength(2);
+  expect(levels(review('b', 0.01)).map(m => m.gridM)).toEqual([0.05]);
+  expect(levels(review('b', 1))).toHaveLength(0);
+  expect(levels(review('b', 0, false))).toHaveLength(0);
 });

@@ -126,7 +126,7 @@ node cli/dist/cli.js bim-dataset package .data/frozen-v1 .data/review-a .data/re
 
 - **授权门禁**：默认拒绝 `trainingPermission: "pending"` 的未授权项目组；仅当通过 `--approved-groups` 显式授权时分配至 `train` / `val` / `test`。本地开发试跑可加 `--allow-pending`，但只输出 `dev-unapproved` 集合。
 - **项目组隔离与去重**：按 `projectGroup` 哈希确定性分配集合，同一项目组的不同版本或 Revit/IFC 双源不跨集合，且在组内按内容摘要去重。
-- **C3 注册工具与可复核轨迹**：候选逐步生成 `trace` 与 `rationale`（轮廓面积题会独立复算外环与孔洞面积），并通过 `bim-project-tools@1`（当前 17 个纯函数工具，JSON Pointer 绑定证据）执行复算验证参考计划，记录 `executionDigest`。v3 起带单位的数值参数复用 `attribute` 候选类别和奖励，参考计划使用 `read_quantity@1` 读取 `/value`（不做单位换算）；长度仍使用 `read_length_m@1` 与 `feet_to_mm@1`/`metres_to_mm@1`。v4 的 `text-attribute` 使用 `read_text@1` 读取规范化 `/value`；v6 的 `link-status` 使用 `read_link_status@1` 读取 `/status`，`link-offset` 使用 `vector_length_m@1` 读取三维 `/translationM` 并计算长度（六位小数）。受控偏好对包括单位混淆、错误链接状态（`wrong-link-status`）、向量长度误加一米（`wrong-vector-length`）等单点扰动；零值或文本无法安全构造不同负例时只保留 PAL 的错指针或降级工具版本对。
+- **C3 注册工具与可复核轨迹**：候选逐步生成 `trace` 与 `rationale`（轮廓面积题会独立复算外环与孔洞面积），并通过 `bim-project-tools@1`（当前 21 个纯函数工具，JSON Pointer 绑定证据）执行复算验证参考计划，记录 `executionDigest`。v3 起带单位的数值参数复用 `attribute` 候选类别和奖励，参考计划使用 `read_quantity@1` 读取 `/value`（不做单位换算）；长度仍使用 `read_length_m@1` 与 `feet_to_mm@1`/`metres_to_mm@1`。v4 的 `text-attribute` 使用 `read_text@1` 读取规范化 `/value`；v6 的 `link-status` 使用 `read_link_status@1` 读取 `/status`，`link-offset` 使用 `vector_length_m@1` 读取三维 `/translationM` 并计算长度（六位小数）。受控偏好对包括单位混淆、错误链接状态（`wrong-link-status`）、向量长度误加一米（`wrong-vector-length`）等单点扰动；零值或文本无法安全构造不同负例时只保留 PAL 的错指针或降级工具版本对。
 - **受控偏好对与可验证奖励**：`preference.jsonl` 为每题生成经 `bim-project-reward@1` 复核的 `text-qra` 与 `pal-qra` 正负对比样本（涵盖单位混淆、漏扣孔洞、单条件过滤、缺证推断室外、错误证据指针、未注册工具版本等单点扰动）；`rlvr.jsonl` 冻结参考答案、计划与执行摘要。
 - **脱敏审计**：逐条扫描宿主机路径（`/Users/`、`/home/`、`C:\`）、源文件后缀（`.rvt` / `.ifc` / `.dwg`）、原始 UUID 及 `--forbid` 指定禁用词，命中即失败关闭；清单记录每个输出文件的 SHA-256 摘要。
 
@@ -146,5 +146,98 @@ node cli/dist/cli.js bim-dataset evaluate-project .data/frozen-v1 \
 ### 阶段 4：图模对齐、跨版本变更对与受控操作沙盒
 
 - **视图对象对齐（`view-align`）**：`node cli/dist/cli.js bim-dataset view-align <project-dir> <level-id> <output-dir> [--image-size 1024]`。调用现有 `renderLevel` 渲染平面 SVG，按 `viewBox` 与 `scale(1,-1)` 映射每个可见对象到局部米制包围盒、像素包围盒及归一化包围盒，标记后绘制重叠的遮挡抽检项（`needsOcclusionReview`），输出去标识的 `view-locate` / `view-count` / `view-overlap` 候选，默认状态为 `pending-human-spot-check`。
-- **跨版本变更对（`diff-revisions`）**：`node cli/dist/cli.js bim-dataset diff-revisions <before> <after> <output-dir> --group <code> [--reasons reasons.json]`。兼容 Revit 与 IFC 双源（目录或 ZIP），按稳定源标识（`revitUniqueId` / `expressId`）对比前后两版，区分 `added`、`deleted`、`modified` 与同位置不同稳定标识的 `recreated`（复制重建），追踪宿主变更波及的子构件（`impactedChildren`）；变更原因仅引用显式传入的变更记录（否则为 `unrecorded`）。Revit 修订的字段比较现包括：长度规范 `metres`；v3–v6 白名单带类型数值的规范 `value`（面积、体积、角度、数、整数及 v5 工程物理量）；布尔值 `true/false`；以及角色为 `attribute`、通过同一规范化与安全过滤的白名单内置文本。变更字段键为 `owner:BuiltInParameter` 或 `shared:<哈希前缀>`；原始标识、显示名、共享 GUID 原文、共享文本、角色 `raw` 文本、被过滤或为空的文本均不进入对比输出。数值差容限仍为 1e-9，显式 0 与缺失分开；字段删除保留在 `modified` 事件中但不再生成“新值”题。新增 `change-field` 答案可为数值、字符串或布尔，仍是审核候选，不自动进入 PAL 打包。
+- **跨版本变更对（`diff-revisions`）**：`node cli/dist/cli.js bim-dataset diff-revisions <before> <after> <output-dir> --group <code> [--reasons reasons.json]`。兼容 Revit 与 IFC 双源（目录或 ZIP），按稳定源标识（`revitUniqueId` / IFC `GlobalId`）对比前后两版，区分 `added`、`deleted`、`modified` 与同位置不同稳定标识的 `recreated`（复制重建），追踪宿主变更波及的子构件（`impactedChildren`）；变更原因仅引用显式传入的变更记录（否则为 `unrecorded`）。Revit 修订的字段比较现包括：长度规范 `metres`；v3–v6 白名单带类型数值的规范 `value`（面积、体积、角度、数、整数及 v5 工程物理量）；布尔值 `true/false`；以及角色为 `attribute`、通过同一规范化与安全过滤的白名单内置文本。变更字段键为 `owner:BuiltInParameter` 或 `shared:<哈希前缀>`；原始标识、显示名、共享 GUID 原文、共享文本、角色 `raw` 文本、被过滤或为空的文本均不进入对比输出。数值差容限仍为 1e-9，显式 0 与缺失分开；字段删除保留在 `modified` 事件中但不再生成“新值”题。新增 `change-field` 答案可为数值、字符串或布尔，仍是审核候选，不自动进入 PAL 打包。
 - **智能体受控操作沙盒（`sandbox-replay`）**：`node cli/dist/cli.js bim-dataset sandbox-replay <project-dir> <op.json> -o <report.json> [--allowed-tables door wall]`。在隔离临时副本中校验并回放白名单操作（`update-param` / `add-row` / `delete-row`），校验目标表范围、前置值（`expectedBefore`）、宿主依赖保护（未允许级联时拒绝删除仍有门窗引用的墙）与后置不变量，并自动执行回滚及逐文件 SHA-256 还原验证（`rollbackVerified`），绝不修改原始项目目录。
+
+## 本地审核与失败分析
+
+在仓库根目录构建 CLI 后运行。报告只写入新文件。以下示例沿用前文的审核目录和合成基线。
+
+```sh
+out=$(mktemp -d .data/bim-dataset/check.XXXXXX)
+node cli/dist/cli.js bim-dataset audit .data/review-v1 -o "$out/audit.json"
+node cli/dist/cli.js bim-dataset package "$out/dev" .data/review-v1 --allow-pending
+node cli/dist/cli.js bim-dataset validate-split "$out/dev" -o "$out/splits.json"
+base=.data/bim-dataset/synthetic-v1
+node cli/dist/cli.js bim-dataset analyze-failures "$base/dataset.json" \
+  "$base/gemma4-12b-zero-shot.json" -o "$out/failures.json"
+```
+
+- `audit` 读取 v4 审核目录。参数 presentRate 的分母为清单中所有已记录状态的总和，无观测时为 null。未导出的参数不在分母内。对象失败、显式零答案、完全重复题单独计数。无题、清单题数或分类计数不符、同输入答案冲突、参考计划复算失败时 ok 为 false。冲突和复算失败位置从第一个非空记录起按 1 编号。通过检查不授予训练许可。
+- `validate-split` 检查 v2 冻结包，核对文件摘要、项目组归属、集合计数、参考执行及各视图提示。按题型、问题和证据生成摘要，递归排序 JSON 对象键，保留数组顺序和对象编号，忽略答案。不同集合（含 dev-unapproved）命中相同输入时输出 overlaps，供复核，不自动删除。重复输入可能来自共用事实。此检查无法排除改编号、近似户型、镜像楼层或改写问句造成的泄漏，也不验证清单本身的可信来源。
+- 两项检查在 ok 为 false 时保留报告并以非零状态退出。文件损坏、摘要不一致或项目组重复分配等结构错误直接报错退出。
+- `analyze-failures` 支持合成 evaluate 的 pilot 和全量报告。校验冻结输入和逐题提示摘要，离线重放原始回复，不请求模型。summaries 中 family 为 null 表示整个视图。每条回复可有多个标签，flagged 按回复去重。raw-false-pass 和 raw-pass-on-fail 分别以 indeterminate、expectedFail 为分母，包含能解析出 outcome 的格式失败回复。格式失败或对象定位错误时不继续归因到数值和工具。报告只输出定位、分类和摘要，不复制回复正文。
+
+## 针对误放行的单字段对照
+
+```sh
+node cli/dist/cli.js bim-dataset counterfactual research/benchmarks -o .data/bim-dataset/pairs.json
+```
+
+针对首版合成题生成 7 对 PAL-QRA 开发样本。普通窗逐步补适用性、补净高，再比较 899、900、901 mm。飘窗先恢复证据版次，再用独立合成假设比较起算面。防火门比较新旧复核版本。生成时复跑工程判定器，按原始原因码集合固定提示，校验每对用户输入仅改变 field 指定的字段。输出包含来源摘要、配对摘要与两端监督消息。仅用于 rsi-development，部分端点复用原题，不能作为独立留出数据。真实项目须重新获取合规量测和复核记录，不能直接改写版本或起算面。
+
+## 几何近重复复核与 IFC 身份
+
+```sh
+node cli/dist/cli.js bim-dataset audit-geometry .data/review-a .data/review-b -o .data/geometry-review.json
+```
+
+按输入顺序从 0 编号审核目录，读取 v4 清单和 geometry.jsonl。分别对单房间及同层已绑定房间整体计算边集摘要，保留孔洞与房间相对位置，消除平移、直角旋转、镜像、环起点和方向差异。1 mm 与 50 mm 两档网格独立报告，同一布局可能命中两次。网格舍入不能保证检出某距离内的全部偏差。缺少楼层绑定时仅参与房间比较，整层结果只涵盖实际导出轮廓。crossGroup 表示不同项目组，需结合切分清单和量测基准复核。不会自动判定泄漏、删除样本或识别户内房间分组。
+
+diff-revisions 默认按 IFC GlobalId 匹配，合并楼层使用排序后的来源集合，宿主先按版内 expressId 解析。单一来源的原因键为 ifc-global:<GlobalId>，也可用 scope/table/id。缺失或重复标识、宿主冲突会阻断。仅当两版均无 GlobalId 且确需复读旧包时可显式指定 `--legacy-express-ids`，此时 identityBasis 为 legacy-expressId-unverified，重编号可能导致误判。
+
+## 反事实评测和单房间 IFC 批次
+
+从仓库根目录使用新目录运行，评测需要本机 Ollama 中已安装的模型。IFC 生成与打包可独立运行。
+
+```sh
+mkdir -p .data/bim-dataset
+out=$(mktemp -d .data/bim-dataset/run.XXXXXX)
+node cli/dist/cli.js bim-dataset evaluate-counterfactual research/benchmarks --model gemma4:12b -o "$out/pal.json"
+node cli/dist/cli.js bim-dataset synthetic-ifc "$out/models" --count 128
+node cli/dist/cli.js bim-dataset audit-geometry "$out"/models/case-*/review -o "$out/geometry.json"
+node cli/dist/cli.js bim-dataset package "$out/dev" "$out"/models/case-*/review --allow-pending
+node cli/dist/cli.js bim-dataset validate-split "$out/dev" -o "$out/splits.json"
+```
+
+反事实评测从基准重新生成七对数据，用 pairsDigest 对照原包。结构化 PAL 每个任务只请求一次。correctlyChanged 与 correctlyStable 都要求两端对象和结论正确，按参考结论是否应变化分组。completeCorrect 另要求状态、原因、计划和数值正确，缺值须为 null。无效回复和请求失败计入分母。仅评分候选计划，不执行模型代码。
+
+synthetic-ifc 生成 1–512 个单层矩形房间夹具，默认 16 个，按索引变化轴线尺寸、墙厚和门名义宽度。各目录保存 source.ifc、导入的 project 与审核目录 review。按显式 FootPrint 轮廓核对面积（容差 1e-6 平方米）和门名义宽度（毫米），再复算候选。summary.json 记录参数、题数和摘要。只为这两项提供独立参数参考。所有变体同属一个开发组，不能据此构造独立留出集。门名义宽度不用于判定通行净宽。
+
+### 双层房间与门网络
+
+将上述生成步骤换成下列命令即可沿用相同的审核、打包和切分检查。使用新的输出目录。
+
+```sh
+node cli/dist/cli.js bim-dataset synthetic-ifc "$out/models" --layout --count 128
+```
+
+底层为两排房间，门连接形成链、分支或环路。二层为两个连通房间，分隔位置与底层错开。模型只包含用于测试的墙、门、房间及其关系，不代表完整建筑。以毫米给出生成参数，summary.json 中的 neighbors、doorRooms 均使用从 0 开始的房间序号。逐房间按平面位置和标高绑定导入轮廓，核对面积、门两侧房间和名义宽度；另比较邻居数、边界墙数和跨层投影面积的数值集合。投影参考按矩形区间交集计算。所有布局属于同一开发组 synthetic-layout-v1。去重后行数不能作为独立建筑、拓扑或户型数量。
+
+### 门网络推理
+
+`synthetic-ifc --layout` 在逐门核对生成参数与导入结果后，对底层生成以下四种题。普通 project 导入没有完整性保证，不自动生成此类题。图由 rooms、doors 清单和每扇门对应的无向边组成。所有结论限于给出的合成图，不涵盖实际通行条件、疏散距离或安全判定。
+
+| 题型 | 注册工具 | 口径 |
+|---|---|---|
+| door-distance | door_distance@1 | 原图最少经过的门数 |
+| door-reachable | door_reachable@1 | 移除指定门后是否仍有路径 |
+| mandatory-door | mandatory_door@1 | 原图有路径且移除指定门后断开，对应必经门 |
+| room-components | room_components@1 | 移除指定门后连通分量总数，计入孤立房间 |
+
+参考标签使用 Floyd–Warshall，工具使用广度优先遍历。缺门边、重复门、未知端点或自环不接受。平行门按各自编号独立删除。PAL 评分要求单步绑定题目指定工具和顶层字段 /graph、/start、/end、/door 中所需的参数，允许无向起终点互换。只有新题提示追加这四个工具，旧题提示保持不变。
+
+## 楼板反事实批次与冻结包抽样
+
+```sh
+mkdir -p .data/bim-dataset
+out=$(mktemp -d .data/bim-dataset/curated.XXXXXX)
+node cli/dist/cli.js bim-dataset slab-batch research/benchmarks "$out/slabs"
+node cli/dist/cli.js bim-dataset curate .data/frozen-v1 "$out/subset" --split dev-unapproved --cap 100
+```
+
+第二条命令的输入须为含所选集合的 package v2 目录。两条命令相互独立，输出目录须不存在。
+
+- `slab-batch` 使用 JG-03 合成阈值 100 mm 和 8 种底面高程。每组顶底高程分别用 m 和 mm 表达，8 档厚度与 4 种阻断条件均经过既有诊断和判定器核对。阻断包括未确认、量测组冲突、适用性过期和缺少量测组。pal-qra.jsonl 只用于 rsi-development。pairs.json 从等值题出发记录单字段变化，unit-groups.json 记录参考答案相同的四种单位编码。编号取自规范化提示输入摘要。同一场景的单位变体不可拆分为独立评价任务。
+- `curate` 先校验整个冻结包，跨集合重复输入会阻断导出。仅接受已有 train 或 dev-unapproved，不提升权限。按项目组和任务 ID 的 SHA-256 排序，默认每题型最多保留 100 题。门网络可达性和必经门分别等量抽取是与否，奇数上限向下取偶数，缺任一类别时停止。其余小类不重复填充。
+- 输出 JSONL 保留来源项目组、原集合、题型和任务编号。三种 SFT 视图用 messages，RLVR 保留冻结参考与执行摘要，四份文件逐行对齐。DPO 用 chosen/rejected 两段完整消息数组，仅保留原有偏好对并重新评分，按项目组、任务编号及 view 关联。manifest.json 记录输入清单摘要、抽样分布、条数和文件摘要。抽样结果不直接作为 evaluate-project 的冻结包使用。尚未验证具体训练器的模板和分词配置。

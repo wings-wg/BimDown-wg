@@ -1,3 +1,4 @@
+import { solveRoute } from './routes.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -165,6 +166,14 @@ export function buildCandidateTrace(candidate: Candidate): { trace: string[]; ra
         trace: [`统计房间 ${ev.room} 的不同边界墙引用：[${walls.join(', ')}]（共 ${walls.length} 个）`],
         rationale: `房间 ${ev.room} 在所列记录中共引用 ${candidate.answer} 个不同的墙对象。`,
       };
+    }
+    case 'door-distance':
+    case 'door-reachable':
+    case 'mandatory-door':
+    case 'room-components': {
+      const { answer, trace } = solveRoute(candidate.kind, candidate.evidence as Parameters<typeof solveRoute>[1]);
+      if (answer !== candidate.answer) throw Error('门网络复算不一致');
+      return { trace, rationale: trace.join('。') + '。据此答案为' + answer + '。' };
     }
     case 'neighbor-count': {
       const edges = ev.edges as { door: string; rooms: [string, string] }[];

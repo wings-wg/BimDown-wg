@@ -140,7 +140,7 @@ export function normalizeTextCandidate(raw: string): string | undefined {
 export type GraphNode = { object: string; category: string; edges: Record<string, string> };
 type Node = GraphNode;
 export type Candidate = {
-  kind: 'attribute' | 'conversion' | 'relation' | 'count' | 'two-hop' | 'filtered-count' |
+  kind: import('./routes.js').RouteKind | 'attribute' | 'conversion' | 'relation' | 'count' | 'two-hop' | 'filtered-count' |
     'room-side' | 'missing-room' | 'neighbor-count' | 'boundary-count' | 'room-chain' |
     'footprint-area' | 'projection-area' | 'higher-level' | 'text-attribute' | 'link-status' | 'link-offset';
   evidence: object;
