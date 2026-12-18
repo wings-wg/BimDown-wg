@@ -194,13 +194,21 @@ public class ConnectorTableExporter : ITableExporter
         catch { return null; }
     }
 
-    static string? DeriveFlowDir(Connector conn) => conn.Direction switch
+    static string? DeriveFlowDir(Connector conn)
     {
-        FlowDirectionType.In => "in",
-        FlowDirectionType.Out => "out",
-        FlowDirectionType.Bidirectional => "bidirectional",
-        _ => null,
-    };
+        if (conn.Domain is not (Domain.DomainHvac or Domain.DomainPiping)) return null;
+        try
+        {
+            return conn.Direction switch
+            {
+                FlowDirectionType.In => "in",
+                FlowDirectionType.Out => "out",
+                FlowDirectionType.Bidirectional => "bidirectional",
+                _ => null,
+            };
+        }
+        catch (Autodesk.Revit.Exceptions.InvalidOperationException) { return null; }
+    }
 
     static string? DeriveDomain(Connector conn) => conn.Domain switch
     {

@@ -1,3 +1,4 @@
+import { seriesResistance, validSolids } from './materials.js';
 import { solveRoute, validNetwork } from './routes.js';
 import { createHash } from 'node:crypto';
 import { polygonArea } from '../area/index.js';
@@ -12,7 +13,7 @@ import type { Candidate } from './project.js';
  */
 export const PROJECT_TOOLSET = 'bim-project-tools@1';
 
-type PortKind = 'network' | 'number' | 'text' | 'vector3' | 'id' | 'id-list' | 'rings' | 'side' | 'node' | 'rows' | 'edges' | 'elevation-pair';
+type PortKind = 'solid-layers' | 'network' | 'number' | 'text' | 'vector3' | 'id' | 'id-list' | 'rings' | 'side' | 'node' | 'rows' | 'edges' | 'elevation-pair';
 type ArgKind = 'id' | 'text';
 type Value = string | number;
 type Tool = {
@@ -44,6 +45,7 @@ const isRing = (r: unknown) => Array.isArray(r) && r.length >= 4 &&
   r.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite));
 
 const kinds: Record<PortKind, (v: unknown) => boolean> = {
+  'solid-layers': validSolids,
   network: validNetwork,
   number: v => typeof v === 'number' && Number.isFinite(v),
   text: v => typeof v === 'string' && v.length > 0 && v.length <= 256,
@@ -69,6 +71,8 @@ function polygon(rings: number[][][]) {
 }
 
 const tools: Tool[] = [
+  { id: 'series_resistance@1', description: '将固定实体层厚度（m）除以导热系数（W/(m·K)）后求和，忽略表面热阻和热桥，保留六位小数',
+    inputs: { layers: 'solid-layers' }, args: {}, run: ({ layers }) => seriesResistance(layers) },
   { id: 'read_length_m@1', description: '读取一个以米为单位的长度参数', inputs: { value: 'number' }, args: {},
     run: ({ value }) => value },
   { id: 'read_quantity@1', description: '读取一个已按证据单位换算的数值量（返回数值本身，单位见证据的 unit 字段）', inputs: { value: 'number' }, args: {},
@@ -85,6 +89,24 @@ const tools: Tool[] = [
     run: ({ value }) => round6(value * 304.8) },
   { id: 'read_edge@1', description: '读取一条原生关系边的目标标识', inputs: { target: 'id' }, args: {},
     run: ({ target }) => target },
+  { id: 'mep_chain@1', description: '核对四端口同系统、两对双向连接及中间构件，返回另一端构件',
+    inputs: { start: 'node', entry: 'node', exit: 'node', end: 'node' }, args: {},
+    run: ({ start, entry, exit, end }) => {
+      const ports = [start, entry, exit, end];
+      if (new Set(ports.map(p => p.object)).size !== 4 ||
+          !ports.every(p => isId(p.edges.portOwner) && isId(p.edges.portSystem) && p.edges.portSystem === start.edges.portSystem) ||
+          entry.edges.portOwner !== exit.edges.portOwner || new Set(ports.map(p => p.edges.portOwner)).size !== 3 ||
+          start.edges.connectedPort !== entry.object || entry.edges.connectedPort !== start.object ||
+          exit.edges.connectedPort !== end.object || end.edges.connectedPort !== exit.object)
+        throw new Error('invalid-mep-chain');
+      return end.edges.portOwner;
+    } },
+  { id: 'peer_owner@1', description: '从物理对端标识定位对端节点，读取所属构件',
+    inputs: { peer: 'id', port: 'node' }, args: {},
+    run: ({ peer, port }) => {
+      if (peer !== port.object || !isId(port.edges.portOwner)) throw new Error('peer-mismatch');
+      return port.edges.portOwner;
+    } },
   { id: 'two_hop_level@1', description: '沿 hostedBy 到宿主节点，再读取宿主的 belongsToLevel',
     inputs: { host: 'id', hostNode: 'node' }, args: {},
     run: ({ host, hostNode }) => {
@@ -224,7 +246,10 @@ export function executePlan(evidence: unknown, plan: unknown): PlanExecution {
     executionDigest: digest({ toolset: PROJECT_TOOLSET, evidence: digest(evidence), steps }) };
 }
 
-const relationKeys: Record<string, string> = { 类型: 'instanceOf', 宿主: 'hostedBy', 所属楼层: 'belongsToLevel', 派生来源: 'derivedFrom' };
+const relationKeys: Record<string, string> = { 类型: 'instanceOf', 宿主: 'hostedBy', 所属楼层: 'belongsToLevel', 派生来源: 'derivedFrom',
+  所属链接: 'inLink', 创建阶段: 'phaseCreated', 拆除阶段: 'phaseDemolished', 设计选项: 'designOption', 工作集: 'workset',
+  分组: 'group', 装配: 'assembly', 所属族: 'belongsToFamily',
+  所属房间: 'room', 起始房间: 'fromRoom', 终止房间: 'toRoom', 所属空间: 'space', 所属构件: 'portOwner', 所属系统: 'portSystem', 物理对端: 'connectedPort' };
 function match(question: string, pattern: RegExp) {
   const m = question.match(pattern);
   if (!m) throw new Error('无法从题面模板解析参考计划参数');
@@ -236,7 +261,9 @@ export function referencePlan(candidate: Candidate): PlanStep[] {
   const ev = candidate.evidence as Record<string, any>;
   const q = candidate.question;
   switch (candidate.kind) {
-    case 'attribute': return typeof ev.value === 'number'
+    case 'attribute':
+      if (ev.quantity === 'seriesResistance') return [{ tool: 'series_resistance@1', inputs: { layers: '/layers' } }];
+      return typeof ev.value === 'number'
       ? [{ tool: 'read_quantity@1', inputs: { value: '/value' } }]
       : [{ tool: 'read_length_m@1', inputs: { value: '/metres' } }];
     case 'text-attribute': return [{ tool: 'read_text@1', inputs: { text: '/value' } }];
@@ -246,10 +273,17 @@ export function referencePlan(candidate: Candidate): PlanStep[] {
       ? [{ tool: 'feet_to_mm@1', inputs: { value: '/feet' } }]
       : [{ tool: 'metres_to_mm@1', inputs: { value: '/metres' } }];
     case 'relation': {
-      const key = relationKeys[match(q, /的(类型|宿主|所属楼层|派生来源)标识是什么/)[1]];
+      const ref = / (实例|类型)参数 (S[1-9][0-9]*) 的引用目标标识是什么/.exec(q);
+      const key = ref ? (ref[1] === '类型' ? 'type' : 'instance') + ref[2] : relationKeys[match(q, /的(类型|宿主|所属楼层|派生来源|所属链接|创建阶段|拆除阶段|设计选项|工作集|分组|装配|所属族|所属房间|起始房间|终止房间|所属空间|所属构件|所属系统|物理对端)标识是什么/)[1]];
       return [{ tool: 'read_edge@1', inputs: { target: '/edges/' + key } }];
     }
-    case 'two-hop': return [{ tool: 'two_hop_level@1', inputs: { host: '/nodes/0/edges/hostedBy', hostNode: '/nodes/1' } }];
+    case 'two-hop':
+      if (ev.nodes.length === 4) return [{ tool: 'mep_chain@1', inputs: {
+        start: '/nodes/0', entry: '/nodes/1', exit: '/nodes/2', end: '/nodes/3',
+      } }];
+      if (ev.nodes[0].edges.connectedPort)
+        return [{ tool: 'peer_owner@1', inputs: { peer: '/nodes/0/edges/connectedPort', port: '/nodes/1' } }];
+      return [{ tool: 'two_hop_level@1', inputs: { host: '/nodes/0/edges/hostedBy', hostNode: '/nodes/1' } }];
     case 'count': return [{ tool: 'count_distinct@1', inputs: { items: '/objects' } }];
     case 'boundary-count': return [{ tool: 'count_distinct@1', inputs: { items: '/walls' } }];
     case 'filtered-count': {

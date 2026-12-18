@@ -22,7 +22,7 @@ public class EngineeringExportTests : RevitApiTest
         {
             var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
             {
-                EnabledTables = ["level", "window", "wall", "curtain_wall"], DatasetContext = true, ExportMesh = false, WriteIdsToModel = false
+                EnabledTables = ["level", "window", "wall", "curtain_wall", "unsupported_probe"], DatasetContext = true, ExportMesh = false, WriteIdsToModel = false
             }, directory.FullName);
             if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
             var dir = Path.Combine(directory.FullName, "dataset_context");
@@ -31,6 +31,10 @@ public class EngineeringExportTests : RevitApiTest
             await Assert.That(rows.Length).IsGreaterThan(0);
             await Assert.That(manifest.RootElement.GetProperty("count").GetInt32()).IsEqualTo(rows.Length);
             await Assert.That(manifest.RootElement.GetProperty("failed").GetInt32()).IsEqualTo(0);
+            var execution = manifest.RootElement.GetProperty("coverage").GetProperty("execution");
+            await Assert.That(execution.GetProperty("unsupported_probe").GetProperty("state").GetString()).IsEqualTo("not-run");
+            await Assert.That(execution.GetProperty("window").GetProperty("state").GetString()).IsEqualTo("completed");
+            await Assert.That(execution.EnumerateObject().Sum(t => t.Value.GetProperty("contextRows").GetInt32())).IsEqualTo(rows.Length);
             foreach (var key in DatasetContextExporter.ParameterKeys)
                 _ = Enum.Parse<BuiltInParameter>(key);
             using var first = JsonDocument.Parse(rows.First(line => line.Contains("\"table\":\"window\"")));
@@ -94,6 +98,78 @@ public class EngineeringExportTests : RevitApiTest
 
     [Test]
     [Explicit]
+    public Task DatasetContext_ExportsPhysicalPorts() => CheckPorts("HVAC", "duct");
+
+    [Test]
+    [Explicit]
+    public Task DatasetContext_ExportsPipePorts() => CheckPorts("Plumbing", "pipe");
+
+    [Test]
+    [Explicit]
+    public Task DatasetContext_ExportsElectricalPorts() => CheckPorts("Electrical", "conduit");
+
+    async Task CheckPorts(string model, string table)
+    {
+        var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+            $"Revit {Application.VersionNumber}", "Samples", $"Snowdon Towers Sample {model}.rvt");
+        var doc = Application.OpenDocumentFile(input);
+        var directory = Directory.CreateTempSubdirectory("bimdown-ports-");
+        try
+        {
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", table, "mep_node", "terminal", "equipment", "cable_tray"],
+                DatasetContext = true, ExportMesh = false, WriteIdsToModel = false
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+            var rows = File.ReadLines(Path.Combine(directory.FullName, "dataset_context", "objects.jsonl"))
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line));
+            int checkedPorts = 0, connected = 0, families = 0;
+            foreach (var row in rows)
+            {
+                if (!row.TryGetProperty("mep", out var mep) || mep.ValueKind != JsonValueKind.Object ||
+                    mep.GetProperty("status").GetString() != "observed") continue;
+                var owner = doc.GetElement(row.GetProperty("revitUniqueId").GetString()!);
+                var manager = owner is MEPCurve curve ? curve.ConnectorManager : ((FamilyInstance)owner).MEPModel.ConnectorManager;
+                var ports = mep.GetProperty("ports");
+                if (manager.Connectors.Size != ports.GetArrayLength() + mep.GetProperty("excluded").GetInt32())
+                    throw new InvalidDataException("Connector inventory mismatch");
+                if (owner is FamilyInstance) families++;
+                foreach (var port in ports.EnumerateArray())
+                {
+                    var native = manager.Lookup(port.GetProperty("id").GetInt32());
+                    if (port.GetProperty("domain").GetString() != native.Domain.ToString())
+                        throw new InvalidDataException("Port domain mismatch");
+                    if (owner is MEPCurve) checkedPorts++;
+                    var connection = port.GetProperty("connection");
+                    if (connection.GetProperty("status").GetString() != "connected") continue;
+                    foreach (var peer in connection.GetProperty("peers").EnumerateArray())
+                    {
+                        if (!native.AllRefs.Cast<Connector>().Any(r => r.Owner.UniqueId == peer.GetProperty("owner").GetString()
+                            && r.Id == peer.GetProperty("port").GetInt32() && native.IsConnectedTo(r)))
+                            throw new InvalidDataException("Port peer mismatch");
+                        if (owner is MEPCurve) connected++;
+                    }
+                }
+            }
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory.FullName, "dataset_context", "manifest.json")));
+            var coverage = manifest.RootElement.GetProperty("coverage").GetProperty("tables").GetProperty(table);
+            Console.WriteLine($"Port validation {model} {coverage} checked={checkedPorts} connected={connected}");
+            await Assert.That(families).IsGreaterThan(0);
+            await Assert.That(checkedPorts).IsGreaterThan(0);
+            await Assert.That(connected).IsGreaterThan(0);
+            if (Environment.GetEnvironmentVariable("BIMDOWN_SAMPLE_CONTEXT_ZIP") is { Length: > 0 } zip)
+                ZipFile.CreateFromDirectory(directory.FullName, model == "HVAC" ? zip : Path.ChangeExtension(zip, model + ".zip"));
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
     public async Task DatasetContext_ReadsTypedBuiltInsAndSharedValues()
     {
         var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
@@ -111,6 +187,8 @@ public class EngineeringExportTests : RevitApiTest
             var group = Application.OpenSharedParameterFile().Groups.Create("Dataset typed values");
             var fields = new (string Name, ForgeTypeId Spec, double Raw)[]
             {
+                ("ProbeCurrent", SpecTypeId.Current, 6d),
+                ("ProbeFrequency", SpecTypeId.ElectricalFrequency, 50d),
                 ("ProbeArea", SpecTypeId.Area, 10d),
                 ("ProbeVolume", SpecTypeId.Volume, 10d),
                 ("ProbeAngle", SpecTypeId.Angle, 0.5d),
@@ -145,6 +223,15 @@ public class EngineeringExportTests : RevitApiTest
                         throw new InvalidOperationException("Could not bind a typed shared parameter.");
                     definitions[field.Name] = definition;
                 }
+                using (var options = new ExternalDefinitionCreationOptions("ProbeMaterial", SpecTypeId.Reference.Material))
+                {
+                    var definition = (ExternalDefinition)group.Definitions.Create(options);
+                    var categories = Application.Create.NewCategorySet();
+                    categories.Insert(doc.Settings.Categories.get_Item(BuiltInCategory.OST_Windows));
+                    if (!doc.ParameterBindings.Insert(definition, Application.Create.NewInstanceBinding(categories), GroupTypeId.IdentityData))
+                        throw new InvalidOperationException("Material binding failed");
+                    definitions["ProbeMaterial"] = definition;
+                }
                 using (var textOptions = new ExternalDefinitionCreationOptions("ProbeText", SpecTypeId.String.Text))
                 {
                     var definition = (ExternalDefinition)group.Definitions.Create(textOptions);
@@ -159,6 +246,9 @@ public class EngineeringExportTests : RevitApiTest
                 foreach (var field in fields)
                     if (!window.get_Parameter(definitions[field.Name].GUID).Set(field.Raw))
                         throw new InvalidOperationException("Could not set a typed shared parameter.");
+                var material = new FilteredElementCollector(doc).OfClass(typeof(Material)).FirstElement();
+                if (!window.get_Parameter(definitions["ProbeMaterial"].GUID).Set(material.Id))
+                    throw new InvalidOperationException("Material assignment failed");
                 if (!window.get_Parameter(definitions["ProbeText"].GUID).Set("Controlled   Text"))
                     throw new InvalidOperationException("Could not set a typed shared text parameter.");
                 tx.Commit();
@@ -170,13 +260,25 @@ public class EngineeringExportTests : RevitApiTest
             if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
             var context = Path.Combine(directory.FullName, "dataset_context");
             using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(context, "manifest.json")));
-            await Assert.That(manifest.RootElement.GetProperty("version").GetInt32()).IsEqualTo(7);
+            await Assert.That(manifest.RootElement.GetProperty("version").GetInt32()).IsEqualTo(23);
             await Assert.That(manifest.RootElement.GetProperty("coverage").GetProperty("byDerivation").EnumerateObject().Count()).IsEqualTo(0);
             var rows = File.ReadLines(Path.Combine(context, "objects.jsonl"))
                 .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+            var survey = manifest.RootElement.GetProperty("coverage").GetProperty("sharedParameters");
+            var recorded = rows.Sum(r => r.GetProperty("parameters").EnumerateArray()
+                .Count(param => param.GetProperty("key").GetString()!.StartsWith("shared:", StringComparison.Ordinal)));
+            await Assert.That(recorded).IsGreaterThan(0);
+            await Assert.That(survey.GetProperty("recorded").GetInt32()).IsEqualTo(recorded);
             var row = rows.Single(item => item.GetProperty("revitUniqueId").GetString() == window.UniqueId);
             await Assert.That(row.GetProperty("origin").GetString()).IsEqualTo("element");
             var parameters = row.GetProperty("parameters").EnumerateArray().ToArray();
+            var materialKey = "shared:" + definitions["ProbeMaterial"].GUID.ToString("D");
+            var reference = parameters.Single(param => param.GetProperty("key").GetString() == materialKey);
+            await Assert.That(reference.GetProperty("targetKind").GetString()).IsEqualTo("material");
+            await Assert.That(reference.GetProperty("target").GetString()).IsEqualTo(
+                doc.GetElement(window.get_Parameter(definitions["ProbeMaterial"].GUID).AsElementId()).UniqueId);
+            var definitionInfo = manifest.RootElement.GetProperty("sharedDefinitions").GetProperty(materialKey);
+            await Assert.That(definitionInfo.GetProperty("binding").GetString()).IsEqualTo("instance");
             var area = parameters.Single(p => p.GetProperty("key").GetString() == "HOST_AREA_COMPUTED");
             await Assert.That(area.GetProperty("kind").GetString()).IsEqualTo("area");
             await Assert.That(area.GetProperty("unit").GetString()).IsEqualTo("m2");
@@ -188,6 +290,7 @@ public class EngineeringExportTests : RevitApiTest
             {
                 var expected = field.Name switch
                 {
+                    "ProbeCurrent" => "current", "ProbeFrequency" => "frequency",
                     "ProbeArea" => "area", "ProbeVolume" => "volume", "ProbeAngle" => "angle", "ProbeNumber" => "number",
                     "ProbeFlow" => "flow", "ProbeVelocity" => "velocity", "ProbePressure" => "pressure",
                     "ProbeFriction" => "friction", "ProbeRoughness" => "roughness", "ProbePower" => "power",
@@ -198,6 +301,7 @@ public class EngineeringExportTests : RevitApiTest
                 };
                 var expectedUnit = expected switch
                 {
+                    "current" => "A", "frequency" => "Hz",
                     "area" => "m2", "volume" => "m3", "angle" => "rad", "number" => "1", "flow" => "m3/s",
                     "velocity" => "m/s", "pressure" => "Pa", "friction" => "Pa/m", "roughness" => "m", "power" => "W",
                     "powerDensity" => "W/m2", "thermalResistance" => "m2K/W", "heatTransferCoefficient" => "W/m2K",
@@ -257,7 +361,7 @@ public class EngineeringExportTests : RevitApiTest
             var rows = File.ReadLines(Path.Combine(context, "objects.jsonl"))
                 .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
             var coverage = root.GetProperty("coverage");
-            await Assert.That(root.GetProperty("version").GetInt32()).IsEqualTo(7);
+            await Assert.That(root.GetProperty("version").GetInt32()).IsEqualTo(23);
             await Assert.That(root.GetProperty("count").GetInt32()).IsEqualTo(rows.Length);
             await Assert.That(coverage.GetProperty("nativeRows").GetInt32() +
                 coverage.GetProperty("derivedRows").GetInt32() + coverage.GetProperty("failedRows").GetInt32()).IsEqualTo(rows.Length);
@@ -363,7 +467,7 @@ public class EngineeringExportTests : RevitApiTest
                 if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
                 var context = Path.Combine(directory.FullName, "dataset_context");
                 using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(context, "manifest.json")));
-                await Assert.That(manifest.RootElement.GetProperty("version").GetInt32()).IsEqualTo(7);
+                await Assert.That(manifest.RootElement.GetProperty("version").GetInt32()).IsEqualTo(23);
                 var rows = File.ReadLines(Path.Combine(context, "objects.jsonl"))
                     .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
                 var typed = rows.Where(row => row.GetProperty("object").GetProperty("table").GetString() == table &&
@@ -403,6 +507,125 @@ public class EngineeringExportTests : RevitApiTest
 
     [Test]
     [Explicit]
+    public Task DatasetContext_ExportsLinkedDocuments() => CheckLinkedDocuments("Architectural");
+
+    [Test]
+    [Explicit]
+    public Task DatasetContext_ExportsLinkedRooms() => CheckLinkedDocuments("HVAC");
+
+    async Task CheckLinkedDocuments(string model)
+    {
+        var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+            $"Revit {Application.VersionNumber}", "Samples", $"Snowdon Towers Sample {model}.rvt");
+        var doc = Application.OpenDocumentFile(input);
+        var directory = Directory.CreateTempSubdirectory("bimdown-linked-");
+        try
+        {
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "space", "wall", "beam", "duct"], DatasetContext = true, DatasetLinks = true,
+                ExportMesh = false, WriteIdsToModel = false
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+            var context = Path.Combine(directory.FullName, "dataset_context");
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(context, "manifest.json")));
+            await Assert.That(manifest.RootElement.GetProperty("version").GetInt32()).IsEqualTo(23);
+            var loaded = manifest.RootElement.GetProperty("linkedInstances").EnumerateArray()
+                .Where(l => l.GetProperty("isLoaded").ValueKind == JsonValueKind.True).ToArray();
+            await Assert.That(loaded.Length).IsGreaterThan(0);
+            var matched = 0;
+            var gridHits = 0;
+            var sliceHits = 0;
+            foreach (var link in loaded)
+            {
+                var check = link.GetProperty("spatialCheck");
+                await Assert.That(check.GetProperty("status").GetString()).IsEqualTo("observed");
+                var placement = (RevitLinkInstance)doc.GetElement(link.GetProperty("revitUniqueId").GetString());
+                var child = placement.GetLinkDocument();
+                foreach (var grid in check.GetProperty("grids").EnumerateObject())
+                {
+                    var site = manifest.RootElement.GetProperty("spatialSites").GetProperty(grid.Name);
+                    var samples = site.GetProperty("grid").GetProperty("samples");
+                    if (grid.Value.GetArrayLength() != 9) throw new InvalidDataException("Grid size");
+                    var sourceElement = doc.GetElement(grid.Name);
+                    var inverse = placement.GetTotalTransform().Inverse;
+                    for (int i = 0; i < 9; i++)
+                    {
+                        var xyz = samples[i].GetProperty("pointM");
+                        var p = new XYZ(xyz[0].GetDouble(), xyz[1].GetDouble(), xyz[2].GetDouble()) / 0.3048;
+                        var inside = sourceElement is Autodesk.Revit.DB.Architecture.Room r
+                            ? r.IsPointInRoom(p) : ((Autodesk.Revit.DB.Mechanical.Space)sourceElement).IsPointInSpace(p);
+                        if (inside != (grid.Value[i].ValueKind != JsonValueKind.Null))
+                            throw new InvalidDataException("Source containment mismatch");
+                        if (!inside || grid.Value[i].GetProperty("status").GetString() != "hit") continue;
+                        var target = child.GetElement(grid.Value[i].GetProperty("targetId").GetString());
+                        var q = inverse.OfPoint(p);
+                        var hit = target is Autodesk.Revit.DB.Architecture.Room room
+                            ? room.IsPointInRoom(q) : ((Autodesk.Revit.DB.Mechanical.Space)target).IsPointInSpace(q);
+                        if (!hit) throw new InvalidDataException("Target containment mismatch");
+                        gridHits++;
+                        var slices = grid.Value[i].GetProperty("slices");
+                        var z = ((LocationPoint)target.Location).Point.Z + 1 / 0.3048;
+                        if (Math.Abs(q.Z - z) * 0.3048 <= 1e-6)
+                        {
+                            if (slices.GetProperty("status").GetString() != "same-height")
+                                throw new InvalidDataException("Unexpected slice offset");
+                            continue;
+                        }
+                        foreach (var (key, height) in new[] { ("midpoint", (q.Z + z) / 2), ("reference", z) })
+                        {
+                            var slice = slices.GetProperty(key);
+                            var local = new XYZ(q.X, q.Y, height);
+                            var parent = placement.GetTotalTransform().OfPoint(local);
+                            bool Contains(Element e, XYZ point) => e is Autodesk.Revit.DB.Architecture.Room rm
+                                ? rm.IsPointInRoom(point) : ((Autodesk.Revit.DB.Mechanical.Space)e).IsPointInSpace(point);
+                            if (slice.GetProperty("sourceInside").GetBoolean() != Contains(sourceElement, parent) ||
+                                slice.GetProperty("targetInside").GetBoolean() != Contains(target, local))
+                                throw new InvalidDataException("Slice containment mismatch");
+                            sliceHits++;
+                        }
+                    }
+                }
+                foreach (var probe in check.GetProperty("probes").EnumerateObject())
+                {
+                    if (probe.Value.GetProperty("status").GetString() != "hit") continue;
+                    var source = manifest.RootElement.GetProperty("spatialSites").GetProperty(probe.Name);
+                    var xyz = source.GetProperty("pointM");
+                    var point = placement.GetTotalTransform().Inverse.OfPoint(
+                        new XYZ(xyz[0].GetDouble(), xyz[1].GetDouble(), xyz[2].GetDouble()) / 0.3048);
+                    var target = child.GetElement(probe.Value.GetProperty("targetId").GetString());
+                    var inside = target is Autodesk.Revit.DB.Architecture.Room room
+                        ? room.IsPointInRoom(point) : ((Autodesk.Revit.DB.Mechanical.Space)target).IsPointInSpace(point);
+                    await Assert.That(inside).IsTrue();
+                    var sourcePhase = doc.GetElement(source.GetProperty("phaseId").GetString());
+                    var phaseMap = ((RevitLinkType)doc.GetElement(placement.GetTypeId())).GetPhaseMap();
+                    await Assert.That(target.get_Parameter(BuiltInParameter.ROOM_PHASE).AsElementId().Value)
+                        .IsEqualTo(phaseMap[sourcePhase.Id].Value);
+                    if (model == "HVAC" ? target is Autodesk.Revit.DB.Architecture.Room
+                        : target is Autodesk.Revit.DB.Mechanical.Space) matched++;
+                }
+                var content = link.GetProperty("content");
+                await Assert.That(content.GetProperty("state").GetString()).IsEqualTo("exported");
+                var folder = Path.Combine(context, "documents", content.GetProperty("documentId").GetString()!);
+                var bytes = File.ReadAllBytes(Path.Combine(folder, "dataset_context", "manifest.json"));
+                await Assert.That(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant())
+                    .IsEqualTo(content.GetProperty("manifestSha256").GetString());
+            }
+            await Assert.That(matched).IsGreaterThan(0);
+            await Assert.That(gridHits).IsGreaterThan(0);
+            await Assert.That(sliceHits).IsGreaterThan(0);
+            if (Environment.GetEnvironmentVariable("BIMDOWN_SAMPLE_CONTEXT_ZIP") is { Length: > 0 } zip)
+                ZipFile.CreateFromDirectory(directory.FullName, zip);
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
     public async Task DatasetContext_V7_ReadsThermalAndLoadDensities()
     {
         var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
@@ -419,9 +642,21 @@ public class EngineeringExportTests : RevitApiTest
             if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
             var context = Path.Combine(directory.FullName, "dataset_context");
             using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(context, "manifest.json")));
-            await Assert.That(manifest.RootElement.GetProperty("version").GetInt32()).IsEqualTo(7);
+            await Assert.That(manifest.RootElement.GetProperty("version").GetInt32()).IsEqualTo(23);
             var rows = File.ReadLines(Path.Combine(context, "objects.jsonl"))
                 .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+            var bytes = File.ReadAllBytes(Path.Combine(context, "materials.json"));
+            await Assert.That(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant())
+                .IsEqualTo(manifest.RootElement.GetProperty("materialsSha256").GetString());
+            using var catalog = JsonDocument.Parse(bytes);
+            var assemblies = catalog.RootElement.GetProperty("assemblies").EnumerateObject()
+                .Where(a => a.Value.GetProperty("status").GetString() == "observed").ToArray();
+            await Assert.That(assemblies.Length).IsGreaterThan(0);
+            foreach (var assembly in assemblies)
+                foreach (var layer in assembly.Value.GetProperty("layers").EnumerateArray())
+                    RevitTestHelper.AssertClose(layer.GetProperty("widthFeet").GetDouble() * 0.3048,
+                        layer.GetProperty("widthM").GetDouble(), 1e-9);
+            await Assert.That(catalog.RootElement.GetProperty("materials").EnumerateObject().Count()).IsGreaterThan(0);
             var expectedUnits = new Dictionary<string, string> {
                 ["thermalResistance"] = "m2K/W", ["heatTransferCoefficient"] = "W/m2K", ["thermalMass"] = "J/m2K",
                 ["coolingLoadDensity"] = "W/m2", ["heatingLoadDensity"] = "W/m2", ["airflowDensity"] = "m3/s/m2", ["number"] = "1",
@@ -456,6 +691,356 @@ public class EngineeringExportTests : RevitApiTest
                 await Assert.That(nonzeroKinds.Contains(kind)).IsTrue();
             // The sample may leave calculated room loads unset or zero, but every whitelisted entry must be exported with its kind.
             await Assert.That(roomLoads.SetEquals(["coolingLoadDensity", "heatingLoadDensity", "airflowDensity"])).IsTrue();
+            if (Environment.GetEnvironmentVariable("BIMDOWN_SAMPLE_CONTEXT_ZIP") is { Length: > 0 } zip)
+                ZipFile.CreateFromDirectory(directory.FullName, zip);
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
+    public async Task DatasetContext_ReadsNativeMetadata()
+    {
+        var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+            $"Revit {Application.VersionNumber}", "Samples", "Snowdon Towers Sample Architectural.rvt");
+        var doc = Application.OpenDocumentFile(input);
+        var directory = Directory.CreateTempSubdirectory("bimdown-context-v12-");
+        try
+        {
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "space", "wall", "window", "door", "roof", "slab", "stair"],
+                DatasetContext = true, ExportMesh = false, WriteIdsToModel = false,
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+            var context = Path.Combine(directory.FullName, "dataset_context");
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(context, "manifest.json")));
+            await Assert.That(manifest.RootElement.GetProperty("version").GetInt32()).IsEqualTo(23);
+            var rows = File.ReadLines(Path.Combine(context, "objects.jsonl"))
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+            var native = rows.Where(row => row.GetProperty("origin").GetString() == "element").ToArray();
+            var derived = rows.Where(row => row.GetProperty("origin").GetString() == "derived").ToArray();
+            await Assert.That(native.Length).IsGreaterThan(0);
+            await Assert.That(derived.Length).IsGreaterThan(0);
+            foreach (var row in derived) await Assert.That(row.TryGetProperty("lifecycle", out _)).IsFalse();
+            foreach (var row in derived) await Assert.That(row.TryGetProperty("membership", out _)).IsFalse();
+            int phases = 0, demolished = 0, options = 0, worksets = 0;
+            var groupIds = new HashSet<string>();
+            var assemblyIds = new HashSet<string>();
+            var typeIds = new HashSet<string>();
+            var familyKeys = new HashSet<string>();
+            var roomIds = new HashSet<string>();
+            var spaceIds = new HashSet<string>();
+            foreach (var row in native.Where(row => row.GetProperty("status").GetString() == "observed"))
+            {
+                var instance = doc.GetElement(row.GetProperty("revitUniqueId").GetString()!)!;
+                var lifecycle = row.GetProperty("lifecycle");
+                foreach (var (field, expected) in new[] {
+                    ("phaseCreated", instance.CreatedPhaseId), ("phaseDemolished", instance.DemolishedPhaseId) })
+                {
+                    var entry = lifecycle.GetProperty(field);
+                    var status = entry.GetProperty("status").GetString()!;
+                    if (status == "observed")
+                    {
+                        var phase = (Phase)doc.GetElement(entry.GetProperty("revitUniqueId").GetString()!)!;
+                        await Assert.That(phase.Id.Value).IsEqualTo(expected.Value);
+                        await Assert.That(phase.Name).IsEqualTo(entry.GetProperty("name").GetString());
+                        if (field == "phaseCreated") phases++; else demolished++;
+                    }
+                    else
+                    {
+                        await Assert.That(status).IsEqualTo("none");
+                        await Assert.That(expected == ElementId.InvalidElementId || expected == null).IsTrue();
+                    }
+                }
+                var optionEntry = lifecycle.GetProperty("designOption");
+                var optionStatus = optionEntry.GetProperty("status").GetString()!;
+                if (optionStatus == "observed")
+                {
+                    var option = instance.DesignOption!;
+                    await Assert.That(option.UniqueId).IsEqualTo(optionEntry.GetProperty("revitUniqueId").GetString());
+                    await Assert.That(option.Name).IsEqualTo(optionEntry.GetProperty("name").GetString());
+                    options++;
+                }
+                else await Assert.That(optionStatus is "none").IsTrue();
+                var worksetEntry = lifecycle.GetProperty("workset");
+                var worksetStatus = worksetEntry.GetProperty("status").GetString()!;
+                if (!doc.IsWorkshared)
+                    await Assert.That(worksetStatus).IsEqualTo("not-workshared");
+                else if (worksetStatus == "observed")
+                {
+                    var id = instance.WorksetId;
+                    await Assert.That(id.IntegerValue).IsEqualTo(worksetEntry.GetProperty("id").GetInt32());
+                    var workset = doc.GetWorksetTable().GetWorkset(id)!;
+                    await Assert.That(workset.Name).IsEqualTo(worksetEntry.GetProperty("name").GetString());
+                    await Assert.That(workset.Kind.ToString()).IsEqualTo(worksetEntry.GetProperty("kind").GetString());
+                    await Assert.That(workset.IsOpen).IsEqualTo(worksetEntry.GetProperty("isOpen").GetBoolean());
+                    await Assert.That(workset.IsEditable).IsEqualTo(worksetEntry.GetProperty("isEditable").GetBoolean());
+                    worksets++;
+                }
+                else await Assert.That(worksetStatus is "none").IsTrue();
+                var membership = row.GetProperty("membership");
+                var groupEntry = membership.GetProperty("group");
+                var groupStatus = groupEntry.GetProperty("status").GetString()!;
+                if (groupStatus == "observed")
+                {
+                    var group = (Group)doc.GetElement(groupEntry.GetProperty("revitUniqueId").GetString()!)!;
+                    await Assert.That(group.UniqueId).IsEqualTo(groupEntry.GetProperty("revitUniqueId").GetString());
+                    await Assert.That(group.Name).IsEqualTo(groupEntry.GetProperty("name").GetString());
+                    await Assert.That(instance.GroupId.Value).IsEqualTo(group.Id.Value);
+                    var members = manifest.RootElement.GetProperty("members").GetProperty(group.UniqueId);
+                    await Assert.That(members.GetArrayLength()).IsEqualTo(group.GetMemberIds().Count);
+                    await Assert.That(members.EnumerateArray().Any(m => m.GetString() == instance.UniqueId)).IsTrue();
+                    groupIds.Add(group.UniqueId);
+                }
+                else await Assert.That(groupStatus is "none").IsTrue();
+                var assemblyEntry = membership.GetProperty("assembly");
+                var assemblyStatus = assemblyEntry.GetProperty("status").GetString()!;
+                if (assemblyStatus == "observed")
+                {
+                    var assembly = (AssemblyInstance)doc.GetElement(assemblyEntry.GetProperty("revitUniqueId").GetString()!)!;
+                    await Assert.That(assembly.Name).IsEqualTo(assemblyEntry.GetProperty("name").GetString());
+                    await Assert.That(assembly.GetMemberIds().Count).IsEqualTo(assemblyEntry.GetProperty("memberCount").GetInt32());
+                    await Assert.That(instance.AssemblyInstanceId.Value).IsEqualTo(assembly.Id.Value);
+                    await Assert.That(manifest.RootElement.GetProperty("members").GetProperty(assembly.UniqueId)
+                        .EnumerateArray().Any(m => m.GetString() == instance.UniqueId)).IsTrue();
+                    assemblyIds.Add(assembly.UniqueId);
+                }
+                else await Assert.That(assemblyStatus is "none").IsTrue();
+                var identity = row.GetProperty("typeIdentity");
+                var identityStatus = identity.GetProperty("status").GetString()!;
+                if (identityStatus == "observed")
+                {
+                    var typeUid = identity.GetProperty("revitUniqueId").GetString()!;
+                    await Assert.That(typeUid).IsEqualTo(row.GetProperty("relations").GetProperty("instanceOf").GetString());
+                    var elementType = (ElementType)doc.GetElement(typeUid)!;
+                    await Assert.That(elementType.Name).IsEqualTo(identity.GetProperty("name").GetString());
+                    typeIds.Add(typeUid);
+                    var family = identity.GetProperty("family");
+                    var familyStatus = family.GetProperty("status").GetString()!;
+                    if (familyStatus == "observed")
+                    {
+                        var elementFamily = (Family)doc.GetElement(family.GetProperty("revitUniqueId").GetString()!)!;
+                        await Assert.That(elementFamily.Name).IsEqualTo(family.GetProperty("name").GetString());
+                        if (elementType is FamilySymbol symbol)
+                            await Assert.That(symbol.Family.UniqueId).IsEqualTo(elementFamily.UniqueId);
+                        familyKeys.Add("uid:" + elementFamily.UniqueId);
+                    }
+                    else if (familyStatus == "name-only")
+                    {
+                        await Assert.That(family.GetProperty("name").GetString()).IsEqualTo(elementType.FamilyName);
+                        familyKeys.Add("name:" + elementType.FamilyName);
+                    }
+                    else await Assert.That(familyStatus is "none" or "extraction-failed").IsTrue();
+                }
+                else await Assert.That(identityStatus is "unavailable" or "extraction-failed").IsTrue();
+                var containment = row.GetProperty("containment");
+                if (containment.GetProperty("status").GetString() == "not-applicable")
+                    await Assert.That(instance is FamilyInstance).IsFalse();
+                else
+                {
+                    await Assert.That(containment.GetProperty("status").GetString()).IsEqualTo("evaluated");
+                    var family = (FamilyInstance)instance;
+                    var phase = doc.GetElement(family.CreatedPhaseId) as Phase;
+                    var samples = containment.GetProperty("phases");
+                    var ordered = doc.Phases.Cast<Phase>().ToArray();
+                    await Assert.That(samples.GetArrayLength()).IsEqualTo(ordered.Length);
+                    for (int i = 0; i < ordered.Length; i++)
+                    {
+                        var p = ordered[i];
+                        var sample = samples[i];
+                        await Assert.That(sample.GetProperty("phaseId").GetString()).IsEqualTo(p.UniqueId);
+                        var state = family.GetPhaseStatus(p.Id);
+                        if (state is ElementOnPhaseStatus.New or ElementOnPhaseStatus.Existing or ElementOnPhaseStatus.Temporary)
+                        {
+                            await Assert.That(sample.GetProperty("status").GetString()).IsEqualTo(state.ToString());
+                            foreach (var (field, expectedTarget) in new (string, Element?)[] {
+                                ("room", family.get_Room(p)), ("space", family.get_Space(p)),
+                                ("fromRoom", family.get_FromRoom(p)), ("toRoom", family.get_ToRoom(p)) })
+                            {
+                                var actual = sample.GetProperty(field);
+                                if (expectedTarget == null) await Assert.That(actual.GetProperty("status").GetString()).IsEqualTo("none");
+                                else await Assert.That(actual.GetProperty("revitUniqueId").GetString()).IsEqualTo(expectedTarget.UniqueId);
+                            }
+                        }
+                        else await Assert.That(sample.GetProperty("status").GetString()).IsEqualTo("not-applicable");
+                    }
+                    var phaseEntry = containment.GetProperty("phase");
+                    if (phase == null)
+                        await Assert.That(phaseEntry.GetProperty("status").GetString()).IsEqualTo("unavailable");
+                    else
+                    {
+                        await Assert.That(phaseEntry.GetProperty("status").GetString()).IsEqualTo("observed");
+                        await Assert.That(phaseEntry.GetProperty("revitUniqueId").GetString()).IsEqualTo(phase.UniqueId);
+                        foreach (var (field, getter, isSpace) in new (string, Func<Element?>, bool)[] {
+                            ("room", () => family.get_Room(phase), false), ("fromRoom", () => family.get_FromRoom(phase), false),
+                            ("toRoom", () => family.get_ToRoom(phase), false), ("space", () => family.get_Space(phase), true) })
+                        {
+                            var entry = containment.GetProperty(field);
+                            var status = entry.GetProperty("status").GetString()!;
+                            Element? expected;
+                            try { expected = getter(); } catch (Exception) { expected = null; }
+                            if (status == "observed")
+                            {
+                                await Assert.That(expected).IsNotNull();
+                                await Assert.That(expected!.UniqueId).IsEqualTo(entry.GetProperty("revitUniqueId").GetString());
+                                await Assert.That(expected.Name).IsEqualTo(entry.GetProperty("name").GetString());
+                                var check = entry.GetProperty("pointCheck");
+                                if (check.GetProperty("status").GetString() == "observed")
+                                {
+                                    XYZ[] OffsetPoints()
+                                    {
+                                        var wall = (Wall)family.Host;
+                                        var anchor = ((LocationPoint)family.Location).Point;
+                                        var box = family.get_BoundingBox(null);
+                                        var centre = new XYZ(anchor.X, anchor.Y, (box.Min.Z + box.Max.Z) / 2);
+                                        var offset = wall.Orientation.Normalize() * (wall.Width / 2 +
+                                            UnitUtils.ConvertToInternalUnits(100, UnitTypeId.Millimeters));
+                                        return [centre + offset, centre - offset];
+                                    }
+                                    var points = check.GetProperty("source").GetString() switch
+                                    {
+                                        "wallOffset" => OffsetPoints(),
+                                        "paired" => family.GetSpatialElementFromToCalculationPoints().ToArray(),
+                                        "calculation" => new[] { family.GetSpatialElementCalculationPoint() },
+                                        "insertion" => new[] { ((LocationPoint)family.Location).Point },
+                                        _ => throw new InvalidDataException()
+                                    };
+                                    var samplesAtTarget = check.GetProperty("samples");
+                                    await Assert.That(samplesAtTarget.GetArrayLength()).IsEqualTo(points.Length);
+                                    for (int j = 0; j < points.Length; j++)
+                                    {
+                                        var xyz = samplesAtTarget[j].GetProperty("xyzFeet");
+                                        var point = new XYZ(xyz[0].GetDouble(), xyz[1].GetDouble(), xyz[2].GetDouble());
+                                        await Assert.That(point.IsAlmostEqualTo(points[j])).IsTrue();
+                                        var inside = isSpace
+                                            ? ((Autodesk.Revit.DB.Mechanical.Space)expected).IsPointInSpace(point)
+                                            : ((Autodesk.Revit.DB.Architecture.Room)expected).IsPointInRoom(point);
+                                        await Assert.That(samplesAtTarget[j].GetProperty("inside").GetBoolean()).IsEqualTo(inside);
+                                    }
+                                }
+                                else await Assert.That(check.GetProperty("status").GetString()).IsEqualTo("unavailable");
+                                var target = manifest.RootElement.GetProperty("spatialTargets").GetProperty(expected.UniqueId);
+                                await Assert.That(target.GetProperty("kind").GetString()).IsEqualTo(isSpace ? "mep-space" : "room");
+                                await Assert.That(target.GetProperty("name").GetString()).IsEqualTo(expected.Name);
+                                (isSpace ? spaceIds : roomIds).Add(expected.UniqueId);
+                            }
+                            else if (status == "none") await Assert.That(expected).IsNull();
+                            else await Assert.That(status).IsEqualTo("extraction-failed");
+                        }
+                    }
+                }
+            }
+            Console.WriteLine($"v20 metadata: phases={phases}, demolished={demolished}, designOptions={options}, worksets={worksets}, groups={groupIds.Count}, assemblies={assemblyIds.Count}, types={typeIds.Count}, families={familyKeys.Count}, rooms={roomIds.Count}, spaces={spaceIds.Count}");
+            await Assert.That(phases).IsGreaterThan(0);
+            await Assert.That(typeIds.Count).IsGreaterThan(0);
+            await Assert.That(familyKeys.Count).IsGreaterThan(0);
+            if (Environment.GetEnvironmentVariable("BIMDOWN_SAMPLE_CONTEXT_ZIP") is { Length: > 0 } zip)
+                ZipFile.CreateFromDirectory(directory.FullName, zip);
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
+    public async Task DatasetContext_VerifiesDoorPhases()
+    {
+        var input = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk",
+            $"Revit {Application.VersionNumber}", "Samples", "Snowdon Towers Sample Architectural.rvt");
+        var doc = Application.OpenDocumentFile(input);
+        var directory = Directory.CreateTempSubdirectory("bimdown-door-phases-");
+        try
+        {
+            var phases = doc.Phases.Cast<Phase>().ToArray();
+            var symbol = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Doors)
+                .OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>().First(d => d.Host is Wall).Symbol;
+            var level = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().First();
+            var origin = new XYZ(5000, 5000, level.ProjectElevation);
+            var ids = new List<string>();
+            using (var tx = new Transaction(doc, "Temporary phase fixtures"))
+            {
+                tx.Start();
+                var wall = Wall.Create(doc, Line.CreateBound(origin, origin + XYZ.BasisX * 60), level.Id, false);
+                wall.CreatedPhaseId = phases[0].Id;
+                foreach (var x in new[] { 15, 45 })
+                {
+                    var door = doc.Create.NewFamilyInstance(origin + XYZ.BasisX * x, symbol, wall, level,
+                        Autodesk.Revit.DB.Structure.StructuralType.NonStructural);
+                    door.CreatedPhaseId = phases[0].Id;
+                    door.DemolishedPhaseId = phases[x == 15 ? 2 : 0].Id;
+                    ids.Add(door.UniqueId);
+                }
+                if (tx.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Door fixtures failed");
+            }
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "wall", "door"], DatasetContext = true, ExportMesh = false, WriteIdsToModel = false,
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+            var rows = File.ReadLines(Path.Combine(directory.FullName, "dataset_context", "objects.jsonl"))
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+            foreach (var uid in ids)
+            {
+                var row = rows.Single(r => r.GetProperty("revitUniqueId").GetString() == uid);
+                var samples = row.GetProperty("containment").GetProperty("phases");
+                var states = string.Join(",", samples.EnumerateArray().Select(p => p.GetProperty("status").GetString()));
+                await Assert.That(states).IsEqualTo(uid == ids[0] ? "New,Existing,not-applicable" : "Temporary,not-applicable,not-applicable");
+            }
+            if (Environment.GetEnvironmentVariable("BIMDOWN_SAMPLE_CONTEXT_ZIP") is { Length: > 0 } zip)
+                ZipFile.CreateFromDirectory(directory.FullName, zip);
+        }
+        finally
+        {
+            doc.Close(false);
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
+    [Explicit]
+    public async Task DatasetContext_VerifiesAssemblyAndWorkset()
+    {
+        var doc = RevitTestHelper.CreateTempDocument(Application);
+        var directory = Directory.CreateTempSubdirectory("bimdown-assembly-");
+        try
+        {
+            doc.EnableWorksharing("Test levels", "Test objects");
+            Wall wall;
+            AssemblyInstance assembly;
+            using (var tx = new Transaction(doc, "Synthetic assembly"))
+            {
+                tx.Start();
+                var level = Level.Create(doc, 10);
+                wall = Wall.Create(doc, Line.CreateBound(new XYZ(0, 0, 10), new XYZ(12, 0, 10)), level.Id, false);
+                doc.Regenerate();
+                assembly = AssemblyInstance.Create(doc, new List<ElementId> { wall.Id }, wall.Category.Id);
+                tx.Commit();
+            }
+            var (_, errors, _) = ExportPipeline.RunExport(doc, new ExportSettings
+            {
+                EnabledTables = ["level", "wall", "structure_wall"], DatasetContext = true,
+                ExportMesh = false, WriteIdsToModel = false
+            }, directory.FullName);
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors));
+            var context = Path.Combine(directory.FullName, "dataset_context");
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(context, "manifest.json")));
+            var row = File.ReadLines(Path.Combine(context, "objects.jsonl")).Select(line => JsonSerializer.Deserialize<JsonElement>(line))
+                .Single(item => item.GetProperty("revitUniqueId").GetString() == wall.UniqueId);
+            var workset = row.GetProperty("lifecycle").GetProperty("workset");
+            await Assert.That(workset.GetProperty("status").GetString()).IsEqualTo("observed");
+            await Assert.That(workset.GetProperty("id").GetInt32()).IsEqualTo(wall.WorksetId.IntegerValue);
+            var owner = row.GetProperty("membership").GetProperty("assembly");
+            await Assert.That(owner.GetProperty("revitUniqueId").GetString()).IsEqualTo(assembly.UniqueId);
+            var members = manifest.RootElement.GetProperty("members").GetProperty(assembly.UniqueId);
+            await Assert.That(members.EnumerateArray().Single().GetString()).IsEqualTo(wall.UniqueId);
             if (Environment.GetEnvironmentVariable("BIMDOWN_SAMPLE_CONTEXT_ZIP") is { Length: > 0 } zip)
                 ZipFile.CreateFromDirectory(directory.FullName, zip);
         }

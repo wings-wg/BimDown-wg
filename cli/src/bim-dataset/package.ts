@@ -77,6 +77,18 @@ export function buildCandidateTrace(candidate: Candidate): { trace: string[]; ra
   const ev = candidate.evidence as Record<string, any>;
   switch (candidate.kind) {
     case 'attribute':
+      if (ev.quantity === 'seriesResistance') {
+        const terms = ev.layers.map((layer: { widthM: number; conductivityWmK: number }) =>
+          layer.widthM + ' / ' + layer.conductivityWmK);
+        return {
+          trace: [terms.join(' + ') + ' ≈ ' + candidate.answer + ' m²K/W'],
+          rationale: '逐层用厚度（m）除以导热系数（W/(m·K)），求和后保留六位小数。忽略表面热阻和热桥。',
+        };
+      }
+      if (ev.materialObservation) {
+        const observation = ev.object + ' 的' + ev.materialObservation + '为 ' + ev.value + ' ' + ev.unit;
+        return { trace: [observation], rationale: '按 Revit 材料与构造记录，' + observation + '。' };
+      }
       if (typeof ev.value === 'number') {
         return {
           trace: [`读取 ${ev.object} 的 ${ev.owner === 'type' ? '类型' : '实例'}参数 ${ev.key} = ${ev.value} ${ev.unit}（${ev.quantity}）`],
@@ -127,6 +139,14 @@ export function buildCandidateTrace(candidate: Candidate): { trace: string[]; ra
       };
     case 'two-hop': {
       const [child, host] = ev.nodes as [{ object: string; edges: Record<string, string> }, { object: string; edges: Record<string, string> }];
+      if (ev.nodes.length === 4) return {
+        trace: [child.edges.portOwner + ' → ' + host.edges.portOwner + ' → ' + candidate.answer],
+        rationale: '四个端口属于同一系统，两对端口分别互相连接，中间两个端口属于同一构件。',
+      };
+      if (child.edges.connectedPort) return {
+        trace: [child.object + ' → ' + host.object + ' → ' + candidate.answer],
+        rationale: '由双向确认的物理连接找到对端，再读取该端口所属构件。',
+      };
       return {
         trace: [
           `第一跳：${child.object} --hostedBy--> ${host.object}`,

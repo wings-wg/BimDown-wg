@@ -166,11 +166,104 @@ Copy `BimDown.addin` to `%AppData%\Autodesk\Revit\Addins\{version}\` and update 
 
 IFC 自定义属性按相同名称映射。房间装修做法可用 `BIMDown_FloorFinish`、`BIMDown_BaseFinish`、`BIMDown_WallFinish`、`BIMDown_CeilingFinish`。 [算量规则及对账](../cli/src/qto/README.md#revit-与-ifc-取量)
 
-## 数据集增强导出 v7
+## 数据集增强导出 v23
 
-在 Revit 常规导出窗口勾选「数据集增强」及需要的类别，建议同时选择楼层及宿主类别。默认关闭，补充导出不可选。仅处理宿主文档，增加 [dataset_context](../spec/dataset_context.schema.yaml) 清单和逐对象 JSONL。源包含原始标识、定义名、参数值、共享数值参数 GUID、链接实例名称和原有项目数据，应保留在受控环境内。参数为模型观测，不代表复核量测。后续处理见 [CLI](../cli/src/bim-dataset/README.md)。
+v23 对跨文档网格命中点沿链接文档 Z 轴复核。当命中高度与目标定位点上方 1 m 的参考高度相差超过 1e-6 m 时，固定链接 XY，在高差中点和目标参考高度各取一点。将每个点变换回宿主坐标，分别调用原来两个对象的点包含测试。未重选目标。三处采样不能证明连续相交或完整竖向范围。
 
-[共用清单](../cli/src/bim-dataset/revit-profile.json) 配置 32 张对象表：27 张原有原生表，加上 `stair`、`stair_run`、`stair_landing`、`opening` 和 `connector`。修改清单后需重新构建插件及 CLI；CLI 继续接受旧版 v1/v2/v3/v4/v5/v6 增强包。
+### v22 网格采样
+
+v22 在 v21 定位点高度（定位点上方 1 m）取空间包围盒 XY 平面的 3×3 等分格中心，按 X 先递增、Y 后递增记录。逐点核验源对象包含性，只有内部点查询链接。即使原定位采样点在外，只要能取得高度仍可生成网格。每个目标独立采样，双向查询高度可能不同。命中次数不代表面积或体积比例。
+
+### v21 链接空间采样
+
+同时启用 DatasetLinks 和 space 表才会生成跨文档空间采样。每个文档私有清单含该文档的 Room 和 MEP Space（含未放置项）。使用定位点上移 1 m，先核对源对象包含性，再通过每个直接链接的逆变换和 Revit 原生阶段映射，查询另一类别的空间对象并复核点包含。阶段映射可能由 Revit 自动生成。单点命中不证明空间范围等同、唯一匹配或完全覆盖。
+
+v20 对每个已观测的房间和机电空间引用调用 IsPointInRoom 或 IsPointInSpace。成对计算点逐点核对，不按数组顺序推断方向。没有原生成对点时，直立直墙上的门窗可使用推导点 wallOffset。取插入点的 XY 和包围盒中间高度，沿墙法向正负各偏移半墙厚加 100 mm。插入点可能偏离墙中心，偏移距离是采样约定。FromRoom 和 ToRoom 无双点时记录 unavailable。其他引用可使用单个计算点，非门窗还可用插入点。私有坐标为文档内部坐标，单位英尺。点位不在目标内仅提示复查，不能证明归属错误。
+
+v19 为每个 FamilyInstance 按文档阶段顺序写入 containment.phases。GetPhaseStatus 返回 New、Existing、Temporary 时读取该阶段的 Room、FromRoom、ToRoom 和 MEP Space。其他状态记录 not-applicable，读取异常单独记录 extraction-failed。创建阶段原字段仍用于候选和版本差分。
+
+v18 按文档重新查找创建阶段归属引用的对象，将 Room 和 MEP Space 的原生类别及名称写入私有 spatialTargets。无需选择建筑房间表。对象查找失败时，该引用记录 extraction-failed。目录只核对目标身份，不能证明空间边界、几何包含或其他阶段归属。
+
+v17 在每个文档的 manifest 中写入阶段顺序和已引用分组、装配的直接成员清单。清单包含导出表之外的成员 ID，原包仅供私有核对。读取阶段属性失败时单独记录失败状态。房间归属仍限创建阶段。
+
+在 Revit 常规导出窗口勾选「数据集增强」及需要的类别，建议同时选择楼层及宿主类别。默认关闭，补充导出不可选。默认仅处理宿主文档，增加 [dataset_context](../spec/dataset_context.schema.yaml) 清单和逐对象 JSONL。源包含原始标识、定义名、参数值、共享数值参数 GUID、链接实例名称和原有项目数据，应保留在受控环境内。参数为模型观测，不代表复核量测。后续处理见 [CLI](../cli/src/bim-dataset/README.md)。
+
+[共用清单](../cli/src/bim-dataset/revit-profile.json) 配置 32 张对象表：27 张原有原生表，加上 `stair`、`stair_run`、`stair_landing`、`opening` 和 `connector`。修改清单后需重新构建插件及 CLI；CLI 继续接受旧版 v1–v15 增强包。
+
+### 原生机电端口（v16）
+
+勾选「数据集增强」后，按需要选择风管、管道、电缆桥架、线管、机电节点、设备和末端。尽量同时选择相邻构件类别。原生端口随所属构件写入 `objects.jsonl` 的 `mep`，无需额外勾选派生连接件表。链接文档按各自的放置路径取证。
+
+- 保留原生端口编号、类别、专业域、流向、系统分类、系统和系统类型引用。过滤逻辑端口等非目标类型，记录排除数量。流向读取异常为 null。标准导出的线管和桥架保留端点顺序，不用端点顺序推断流向。电气逻辑回路不在物理端口取证范围。
+- 物理对端需通过连接状态及连接关系核对。只有两侧互指、域相同且端口可定位才用于连接题。明确开口、无法定位、提取失败分别统计。
+- 实例的创建阶段房间及 MEP 空间引用沿用 v15。路径仅说明构件物理邻接，不能证明内部连通、流量平衡或故障。
+
+### 原生房间与空间引用（v15）
+
+v15 为原生 observed 行增加 `containment`，保留 v14 类型/族、v13 membership、v12 lifecycle、v11 材料等全部字段；派生行、失败行不写：
+
+- 非 `FamilyInstance`（墙、楼板、房间、楼梯部件等）记 `status: "not-applicable"`，不伪造房间归属。
+- `FamilyInstance` 记 `status: "evaluated"`，以该实例的 `CreatedPhaseId` 对应 `Phase` 调用 `get_Room(phase)`、`get_FromRoom(phase)`、`get_ToRoom(phase)`、`get_Space(phase)`。目标存在记 `observed` 并保留私有目标 UniqueId 与原名；API 返回空记 `none`；异常记 `extraction-failed`。若无法取得创建阶段，`phase` 为 `unavailable`，四个引用均为 `extraction-failed`。
+- 仅记录该创建阶段下的直接 API 返回；Room 与 MEP Space 是不同 Revit 概念，门等的 `FromRoom`/`ToRoom` 用于两侧房间，`Room`/`Space` 按 FamilyInstance API 原样记录。不推断其他阶段、占用合规、防火分区或链接房间归属。
+- 原始房间名、空间名、目标 UniqueId 只留受控源包；CLI 将目标按私有 UniqueId 映射到与导出房间共用的局部 E 代号（未导出的目标也可有未解析代号），并生成“所属房间 / 起始房间 / 终止房间 / 所属空间标识”关系题。`none`/`extraction-failed` 不出边不出题。
+
+### 原生类型与族身份（v14）
+
+v14 在私有原生 observed 行增加 `typeIdentity`，保留 v13 membership、v12 lifecycle、v11 材料构造等全部字段；派生行、失败行不写：
+
+- `status: "observed"` 时记录 `ElementType` 的私有 UniqueId 与原名。可加载族 `FamilySymbol` 的 `family` 为 `observed`，记录 `Family` 元素私有 UniqueId 与原名；系统类型等使用 `FamilyName` 记为 `name-only`；无可用族名记 `none`。类型不存在或不是 `ElementType`（例如实测房间）记 `unavailable`，API 异常记 `extraction-failed`，不编造标识或名称。
+- 只记录被导出原生实例引用的类型/族；不复制族几何、族参数、未引用类型或族目录内容。原始类型名、族名、UniqueId 只留受控源包。
+- CLI v14 校验经 `typeIdentity`，要求 observed 类型 UniqueId 与 `relations.instanceOf` 一致；每份文档放置按首次出现为不同已观测类型/族分配局部 `E#` 节点（类别“构件类型”“族”），类型节点以 `belongsToFamily` 指向族节点并生成“所属族标识”关系题。原生 `instanceOf` 边因此解析到已物化的类型节点。代号与计数不暴露原始名称，也不表达类型等价、族替换或规范合规。
+
+### 分组与装配归属（v13）
+
+v13 为每个已观测原生对象的私有行增加 `membership`，保留 v12 生命周期及 v11 材料等全部字段；派生行、失败行不写该字段。
+
+- `group`：由 `Element.GroupId` 定位 `Group`，状态 `observed` 保留组 UniqueId 与原名；未分组为 `none`，API 异常为 `extraction-failed`。不展开组成员、嵌套组或链接内成员；Revit `GroupType` 对象在实测 API 中不是稳定标量枚举，故不导出组类别。
+- `assembly`：由 `Element.AssemblyInstanceId` 定位 `AssemblyInstance`，状态 `observed` 保留装配 UniqueId、原名与 `GetMemberIds().Count` 成员数；未装配为 `none`，异常为 `extraction-failed`。不把装配当作几何或算量边界。
+- 名称、UniqueId 与成员数只留受控源包。CLI 为每份文档放置分别分配局部 `G#`、`A#` 代号，并只对已观测归属生成“分组标识 / 装配标识”关系题；未分组、未装配或提取失败不生成题。分组、装配是模型组织元数据，不表示施工流水段、构件完整性或工程复核结论。
+
+### 对象生命周期与协调元数据（v12）
+
+v12 为每个已观测原生对象在私有 `objects.jsonl` 行的 `lifecycle` 中记录 Revit 生命周期与协调信息；派生放置行、失败行不写该字段，已保存的 v11 字段全部保留：
+
+- `phaseCreated`/`phaseDemolished`：由 `CreatedPhaseId`/`DemolishedPhaseId` 解析到 `Phase` 的 UniqueId 与原名，状态为 `observed`；未设置或无效 ID 为 `none`，API 异常为 `extraction-failed`。仅创建阶段几乎总是存在，拆除阶段常为 `none`，不会伪造。
+- `designOption`：`Element.DesignOption` 非空时保留设计选项 UniqueId 与原名（`observed`），否则 `none`；不把“主模型”推断为某一选项。
+- `workset`：仅当 `doc.IsWorkshared` 时读取 `WorksetId`、`GetWorksetTable().GetWorkset(id)` 的名称、类别、打开及可编辑状态；未启用工作共享的记录为 `not-workshared`，无效 ID 为 `none`，异常为 `extraction-failed`。不会为未共享模型编造工作集。
+- 以上名称与原始 ID 只留在受控源包；CLI 为每份文档放置分配局部 `P#`、`O#`、`W#` 代号并输出创建阶段、拆除阶段、设计选项、工作集关系题，不复制原始名称/ID。阶段、选项、工作集是协调元数据，不代表规范适用性、审批、工程复核或施工状态。
+
+导出的宿主文档与可选链接子文档各自写入自己的生命周期字段；链接文档仍按每实例路径隔离，局部代号仅在该文档放置内有意义。
+
+### 材料与构造层
+
+v11 在勾选「数据集增强」后自动为每份文档写入 `dataset_context/materials.json`。范围为所选实例用量及复合构造层实际引用的材料。材料原名、类别与资产标识只保存在私有包。热工资产提供导热系数、密度和比热容。没有资产、无法定位、读取异常及单项缺值分别保留。
+
+- 原生对象的 `materialUse.body`、`paint` 分开读取 Revit 材料面积，只有本体读取体积。单项读取失败为 null，空列表只表示 API 没有返回材料。不要将涂装和本体面积相加作为构件面积。
+- 墙、板、屋面和天花等复合类型按原始层序保存厚度、功能、核心层、可变层及压型板标记。按类别取材时保留未解析状态。层厚为类型名义值，不能替代实例局部实测厚度。
+- 勾选链接内容时，每份子文档独立保存材料目录和摘要。已选构件之外的未使用材料不纳入本次采集。
+
+### 共享参数定义与引用
+
+v10 在每份私有清单的 `sharedDefinitions` 中按 GUID 保存遇到的共享参数定义、存储类型、量纲、参数组、项目绑定及类别 ID。绑定查不到时保留 unknown，不能据此判定参数未绑定。新增电流（A）和电气频率（Hz）。
+
+共享 ElementId 参数在所属文档内解析。原始 ID 用十进制字符串保存。已解析目标保留 UniqueId，区分材料、族类型、其他元素类型、楼层和其他元素。未赋值、无效 ID、特殊值、找不到目标和读取异常均不生成引用题。图片引用只读取引用关系，不提取附件。这里的材料引用不能证明构造层组成。
+
+### 选择链接内容
+
+常规导出时先勾选「数据集增强」，再勾选「包含已加载链接文档内容」。第二个选项默认关闭。两种模式均写 v11，清单用 `linksEnabled` 区分。请确认有权处理各链接文件中的原始标识、项目元数据和参数文本。
+
+- 仅读取已加载的文档，沿用宿主选择的表。链接侧不创建参数、不写回 ID，不导出网格、GeoJSON 或工程证据。宿主仍遵循原有写回选项。
+- 每个链接文档在 `dataset_context/documents/D#/` 下保存一份快照，包括 CSV、ID 映射、元数据、对象和清单。D 编号仅在当前导出包内有效。每个实例的 `content` 保存状态，成功时含文档编号、来源版本、警告数和子清单 SHA-256。
+- 最多读取四层。未加载、未知、循环、达到深度限制及提取失败均保留诊断。空表文档可以继续包含链接。检查子清单中的逐表统计，不以顶层成功代替链接完整性判断。
+
+### 覆盖统计
+
+v8 在 `dataset_context/manifest.json` 的 `coverage` 中增加导出质量记录。
+
+- `requestedTables` 保留选择清单。`execution` 按表标记是否显式选择、是否支持增强导出、未执行（not-run）、异常（failed）、返回空表（empty）或返回数据（completed）。自动添加的楼梯子表和网格也保留执行记录。
+- `rawRows` 是导出器返回的行数，含楼板洞口派生行，未运行或失败时为 null。`contextRows` 是最终 JSONL 行数，含提取失败行。楼梯展开、连接件过滤可导致两者不同。仍需检查表内失败数、警告及对象状态。
+- `sharedParameters` 按成功观测的原生对象逐次统计实例与类型共享参数。重复使用同一类型时重复计数。已记录包含未设值和读取失败，另计不支持的量纲、存储类型和分类异常。未绑定定义不在分母中。
+- 链接文件状态、加载状态和变换独立读取。加载未知记为 null，变换区分已观测、不可用和提取异常。
 
 - **原生行与派生行。** 原生行带 `origin: "element"`，以 Revit UniqueId 绑定 `_IdMap.csv`；关系 `instanceOf`、`hostedBy`、`belongsToLevel` 来自 Revit API。平台的 `hostedBy` 也识别楼梯梯段/平台的所属楼梯和洞口的宿主。派生行带 `origin: "derived"`、`derivation` 和 `derivedFrom`（原生源对象 UniqueId），不带参数副本：多层楼梯组按放置楼层展开的梯段、平台和楼梯本体（`stair-placement`，键在 `_PlacementMap.csv`），楼板内环派生洞口（`slab-opening`），以及设备、末端和附件端口（`connector-port`，后两者在 `_IdMap.csv`）。派生行不是额外的原生实例，不计入原生关系的分母。
 - **带类型的数值参数。** 长度参数仍同时写 `feet` 与 `metres`。白名单新增面积、体积、角度、无量纲数、整数和是/否：原生内置参数按清单的 `typedInstance` 逐项读取；共享参数按实际存储类型与数据类型分类（不按名称），数值采集长度、面积、体积、角度、数和整数/布尔，文本见下条，其他类型不采集。每条带 `kind`、`unit`、`status`、`raw` 与换算后的 `value`（面积 m²、体积 m³、角度 rad、无量纲 `1`、整数 `count`、布尔 `bool`）。`present` 以外的状态保留空值，不补零。主机面积、体积、房间面积等仍只是 Revit 原始定义，不替代完成面、可使用面积或工程复核量测。
@@ -178,6 +271,6 @@ IFC 自定义属性按相同名称映射。房间装修做法可用 `BIMDown_Flo
 - **多专业工程物理量（v5）。** 在 v3 的面积、体积、角度等基础上，新增流量 `flow`（m³/s）、速度 `velocity`（m/s）、压力 `pressure`（Pa）、比摩阻 `friction`（Pa/m）、粗糙度 `roughness`（m）、功率/得热 `power`（W）与功率密度 `powerDensity`（W/m²）。白名单读取风管流量与附加流量、风速、动压、压降、比摩阻及类型粗糙度；管道流量、流速、粗糙度；管件压降；末端实例流量及类型最大/最小流量；房间照明/电力设计及实际负荷、对应功率密度和人员总/显热/潜热得热。共享参数按实际 HVAC/管道等数据类型同样分类采集。规范值由 Revit `UnitUtils.ConvertFromInternalUnits` 换算，同时保留内部 `raw`；零值与未设置分开。负荷、得热、流量等可能是设计参数、计算值或零值，不证明实测性能、水力平衡或规范达标。
 - **热工与房间负荷密度（v7）。** 清单新增 `typedInstanceSince7`/`typedTypeSince7`，仅 v7+ 要求这些字段，旧包仍按各自版次校验。新增 `thermalResistance`（m²K/W，Revit 解析热阻）、`heatTransferCoefficient`（W/m²K，解析传热系数）、`thermalMass`（J/m²K，按面积热容 `HeatCapacityPerArea`，不是按质量比热容）、`coolingLoadDensity`/`heatingLoadDensity`（W/m²，计算冷/热负荷密度）与 `airflowDensity`（(m³/s)/m²，计算送风量密度）。白名单读取墙/幕墙/结构墙/板/结构板/屋顶/天花类型的解析热阻、传热系数、按面积热容及吸收比；门/窗类型的解析热阻、传热系数、太阳得热系数与可见光透射比（后四类无量纲参数沿用 `number`）；房间的计算冷/热负荷密度、计算送风密度及吊顶静压箱照明系数（`Factor` 作为无量纲 `number`）。值为 Revit 解析/计算参数，未设置不等同于零；不能据此断言围护结构合规、负荷计算完成或设备选型成立。
 - **覆盖与缺口统计。** `coverage` 按检查候选数、导出器原始输出行、被表条件过滤数及提取失败数记录每张已尝试的表，并列出 `nativeRows`、`derivedRows`、`failedRows` 与按派生类型汇总。显式洞口只计原生部分，楼板内环行计入派生。`emitted` 是流水线后续展开/移除前的原始行数，例如宿主未导出的连接件会被移除。未纳入增强契约的表（如 `mesh`）列在 `unprofiledTables`。这些计数只说明本次导出检查范围，不证明源模型完整。
-- **链接实例描述（v6）。** `linkedInstances` 列出宿主文档中的 `RevitLinkInstance`：实例与类型标识、链接文件状态、是否已加载、已加载文档标题及总变换（平移换算为米，基向量为 Revit 原始方向）。不打开或导出链接文档内容。v6 起 CLI 将宿主链接实例投影为独立的局部 `E#` 图节点（类别“链接模型”），输出类型关系、受控 `LinkedFileStatus` 状态题及有变换时的平移向量长度题；标题、原始标识与旋转基向量不进入候选，也不建立链接文档内部构件的关系。v1–v5 导出保持各自冻结的候选投影，不新增链接题。
+- **链接实例描述（v6）。** `linkedInstances` 列出宿主文档中的 `RevitLinkInstance`：实例与类型标识、链接文件状态、是否已加载、已加载文档标题及总变换（平移换算为米，基向量为 Revit 原始方向）。v6–v8 不导出链接文档内容。v6 起 CLI 将宿主链接实例投影为独立的局部 `E#` 图节点（类别“链接模型”），输出类型关系、受控 `LinkedFileStatus` 状态题及有变换时的平移向量长度题；标题、原始标识与旋转基向量不进入候选，v6–v8 不建立链接文档内部构件的关系。v1–v5 导出保持各自冻结的候选投影，不新增链接题。
 
 CLI 评审输出只把角色为 `attribute` 的内置文本转为 `text-attribute` 候选，并先剔除空值、控制字符、过长文本、路径/URL/邮箱样式、UUID、长数字串和文件扩展名样式；规范化仅去除首尾空白并合并水平空格。其余原文只留在受控的私有源包，供补证或后续受控标注。共享文本永不生成候选。该过滤是保守卫生措施，不构成匿名化证明。

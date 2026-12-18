@@ -41,12 +41,17 @@ public class MepConnectedSegmentExtractor : IFieldExtractor
 
         foreach (var (conn, refStr) in connected)
         {
-            if (conn.Direction == FlowDirectionType.In && fromConn is null)
+            // Raceway connectors have no HVAC/piping flow. Keep both endpoints for the order fallback.
+            if (conn.Domain is not (Domain.DomainHvac or Domain.DomainPiping)) continue;
+            FlowDirectionType direction;
+            try { direction = conn.Direction; }
+            catch (Autodesk.Revit.Exceptions.InvalidOperationException) { continue; }
+            if (direction == FlowDirectionType.In && fromConn is null)
             {
                 fromConn = conn;
                 fromRef = refStr;
             }
-            else if (conn.Direction == FlowDirectionType.Out && toConn is null)
+            else if (direction == FlowDirectionType.Out && toConn is null)
             {
                 toConn = conn;
                 toRef = refStr;

@@ -91,6 +91,10 @@ function perturbAnswer(candidate: Candidate): { answer: string | number; perturb
       return other ? { answer: other, perturbation: 'wrong-edge', note: '读取了另一条关系边' } : undefined;
     }
     case 'two-hop':
+      if (ev.nodes.length === 4)
+        return { answer: ev.nodes[1].edges.portOwner, perturbation: 'stopped-after-one-hop', note: '仅返回中间构件' };
+      if (ev.nodes[0].edges.connectedPort)
+        return { answer: ev.nodes[0].edges.connectedPort, perturbation: 'stopped-after-one-hop', note: '仅返回对端端口' };
       return { answer: ev.nodes[0].edges.hostedBy, perturbation: 'stopped-after-one-hop', note: '只走了一跳，返回宿主' };
     case 'room-chain': {
       const [a, b] = ev.edges as { rooms: string[] }[];

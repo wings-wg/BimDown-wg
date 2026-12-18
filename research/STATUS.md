@@ -1,5 +1,135 @@
 # 实现与验证状态
 
+### 2026-12-18 · v23 链接空间同高切片复核
+
+- 在链接坐标系固定网格命中点 XY。对有高差的点，在高差中点及目标参考高度复核原来两个对象的包含状态，CLI 核验高度、坐标变化与结果结构。仅为离散点证据。
+- Revit 2026 Snowdon 建筑和暖通链接测试均通过。建筑 947 个命中点中 760 个同高，其余 187 个在三个高度均被双方包含。暖通 320 个命中点中 271 个同高，其余 49 个中有 47 个在三个高度均被双方包含。切片无读取失败或缺证。
+- 建筑、暖通双向仍有 42 对一致关系。v22 新增的单向关系对应网格索引 1、2（从零起算）。两点在暖通采样高度及下移 1.7399 m 处均被双方包含，下移 3.4798 m 至建筑参考高度后仅被 Room 包含。不能由三个高度推算完整交叠体积或认定模型错误。
+- CLI 与 Revit 测试项目构建通过，dataset 214/214。全量 568/570，initProject mm、ft 仍失败。全局类型检查有 area、engineering 测试 24 项错误。V22、V23 两专业四包通过 CLI 复读与 PAL 验证，候选内容摘要按模型一致。未部署。
+
+### 2026-12-18 · v22 跨文档网格采样
+
+- 保留 v21 单点，另取同高 3×3 包围盒网格，源对象外部点和失败点不查询。按链接实例统计源目标对和高差，多来源统计隔离宿主阶段。采样不能证明空间分割合并或面积比例。
+- Revit 2026 Snowdon 建筑、暖通链接集成测试均通过。按全部加载链接汇总，建筑命中 947 点、121 对，其中 22 对存在采样高差。暖通命中 320 点、43 对，其中 7 对存在高差。源点和查询失败均为 0。仅对照建筑与暖通这对文档，原有 42 对双向命中保留，暖通向建筑增加 1 对。该空间 9 点中 2 点在源外，其余 5 点命中原房间、2 点命中另一房间。后两点在最小 Y 一排，较目标房间参考点高 3.4798 m，反向网格未命中该关系，仍需同高复核。
+- CLI 与 Revit 测试项目构建通过，dataset 212/212。全量 566/568，initProject mm、ft 仍失败。全局类型检查仍有 area、engineering 测试 24 项错误。V21 与 V22 建筑、暖通四包通过 CLI 复读和 PAL 验证，候选内容摘要按模型一致。未部署。
+
+### 2026-12-18 · v21 跨文档空间采样
+
+- 启用 DatasetLinks 和 space 后，按直接链接实例读取 GetPhaseMap，转换源对象定位点上方 1 m 的内部坐标。源点须在源对象内，命中后以目标包含测试复核。CLI 复算变换，检查目标类别、阶段及采样覆盖。私有数据包含未放置的 Room 和 MEP Space，不生成跨文档训练标签。
+- Revit 2026 Snowdon 建筑、暖通两个链接集成测试通过，各有 6 个加载链接。建筑 600 次查询含 121 次命中、41 次有同阶段目标但未命中、438 次无已知对应类别。暖通 402 次分别为 42、25、335。查询失败、阶段未映射及目标点复核冲突均为 0。单独对照两个 ZIP 的建筑与暖通空间目录及阶段序列，双向命中的 42 对身份完全相同。两文档间为单位变换，旋转和平移仅有合成测试。单点结果不证明唯一匹配或几何等同。
+- Revit 测试项目和 CLI 构建通过，V21 两包及 V16 链接包通过 CLI 复读和 PAL 参考计划验证。dataset 210/210，全量 564/566（initProject mm、ft 失败），全局类型检查仍有 area、engineering 测试 24 项错误。未部署。
+
+### 2026-12-18 · v20 空间点位复核
+
+- 按阶段和引用记录 Revit 空间点包含结果，私有坐标使用文档内部英尺。原生成对点没有方向假设。缺少原生点时，直立直墙门窗采用插入点 XY、包围盒中间高度、沿墙法向两侧各半墙厚加 100 mm 的诊断采样，其他适用实例可使用插入点。点位不能证明整体包含或归属正确性。
+- Revit 2026 Snowdon 建筑 578 条引用，墙侧采样 541 条，其中 536 条至少一点在内、5 条全部在外（门 FromRoom 3、窗 ToRoom 2），37 条无适用点位。暖通 1351 条插入点引用，1318 条在内、33 条在外（机电节点 23、末端 10）。两包均无原生单点或成对计算点正例。无点位和全部在外留待复查，未自动修改原生归属。
+- Revit 建筑原生元数据、暖通端口集成测试通过。V19、V20 建筑和暖通四包通过 CLI 复读及 PAL 参考计划验证，候选摘要按模型一致，点位提取失败 0。
+- CLI 与 Revit 测试项目构建通过，dataset 207/207，全量 561/563，initProject mm、ft 失败。全局类型检查仍有 area、engineering 测试 24 项错误。未部署。
+
+### 2026-12-18 · v19 族实例跨阶段空间归属
+
+- 按阶段读取原生 Room、FromRoom、ToRoom、Space。CLI 校验阶段顺序、已知生命周期、目标目录和创建阶段一致性，候选及版本差分仍用创建阶段。
+- Revit 2026 原生元数据、暖通端口及临时测试门三项集成测试通过。建筑 249 条有效、498 条不适用，暖通 1543 条有效、1543 条不适用。与 v18 的 7168 个创建阶段字段一致。两扇临时创建的门分别覆盖新建、既有、拆除和同阶段创建拆除，关闭时未保存模型。测试门未验证跨阶段房间目标发生变化或几何包含。
+- 三个 v19 包和两个 v18 包通过 CLI 复读和 PAL 参考计划验证。v19 阶段及引用读取失败均为 0，未核验空间目标为 0。CLI 和 Revit 测试项目构建通过，dataset 207/207。全局 tsc 仍有 area、engineering 测试的 24 项错误。未部署。
+
+### 2026-12-18 · v18 房间与机电空间目标核对
+
+- Revit 2026 重新导出 Snowdon 建筑、暖通项目。建筑目录含 49 个 Room 和 36 个 MEP Space，暖通目录含 40 个 MEP Space。与 v17 建筑、v16 暖通对照，996 和 6172 个归属字段的目标 ID 或状态逐项一致，引用提取失败均为 0，未核验目标分别由 36、40 降至 0。
+- Revit 测试项目与 CLI 构建通过，原生元数据和暖通端口集成测试通过，dataset 207/207。新旧四包均通过 CLI 复读与 PAL 参考计划验证，候选数分别保持 38465、63501，图节点无重复。仅核对创建阶段引用及目标身份，未验证几何包含。未部署。
+
+### 2026-12-18 · v17 修复 v12–v15 复核问题
+
+- Revit 增加文档阶段序列、直接成员目录和阶段读取异常隔离。CLI 按文档检查身份冲突、创建与归属阶段一致性及成员双向证据。失败行及缺少完整覆盖依据的单侧缺失不判增删。
+- Revit 2026 构建通过，Snowdon 建筑和临时工作共享项目测试通过，分别核对 45 个分组和 1 个装配。v17 两包与 v16 建筑、暖通、链接三包均通过 CLI 复读及 PAL 参考计划验证，无重复图节点。建筑包 36 个、暖通包 40 个空间目标未在对象表核验。旧包不具备 v17 阶段顺序及反向成员证据。
+- CLI 构建通过，dataset 207/207。全量 561/563，initProject 的 mm、ft 用例失败。tsc --noEmit 在 area、engineering 测试中报告 24 项错误。未部署。
+
+### 2026-12-18 · v12–v15 复核及 v16 机电端口
+
+现有 v12–v15 已有生命周期、组织归属、类型与族、创建阶段房间和空间引用。本轮补齐跨放置协调代号隔离、同类型族冲突与归属阶段校验。宿主版本差分比较有证据的原生身份，跳过单侧缺证或阶段不一致的空间归属并报告 skippedMetadata。跨版变更以合成测试验证，未完成授权多版本实模人工验收。
+
+[原生机电取证](../revit-addin/DatasetConnections.cs) 与 [CLI 拓扑](../cli/src/bim-dataset/mep-topology.ts) 只使用同域、双向确认的物理端口对。新增 peer_owner@1 和 mep_chain@1。路径题仅表示同系统构件邻接，不能证明内部通路、运行流向或故障。设备所属房间及空间沿用创建阶段观测。
+
+Revit 2026 真机 Snowdon HVAC 初始四类机电表及楼层，2607 行，5155 个端口，148 个系统，2528 对物理连接，854 条同系统两跳构件题。37 个明确开口，62 条引用无法定位到已观测对端构件。63501 条候选逐条 PAL 复算与开发打包审计通过，仅 dev-unapproved。建筑包 38465 条、含六份链接的示例 78362 条、旧 v11 建筑包 36018 条均通过逐条复算。给排水示例 12414 个端口、5786 对连接、2753 条两跳构件题，135439 条候选通过复算。
+
+电气回归初次发现线管及桥架因读取不适用的流向而漏行。修复标准段端点与 connector.csv 流向提取。临时线管正例通过后已移除，原版 Electrical 样例及独立 connector.csv 宿主绑定测试复跑通过。原版 3014 个物理端口、645 对双向连接，26314 条候选通过复算。896 个非目标端口被排除，1 个构件无端口管理器，59 个连接未解析，607 条引用未定位到已观测对端构件。未观测到物理端口系统身份，不生成同系统路径；不能据此判定没有电气回路。
+
+CLI ESM/DTS 构建通过，dataset 16 文件 196 项通过。全 CLI 延长超时后 550/552，既有 initProject mm 和 ft 断言未通过。独立 tsc 仍有 area 与 engineering 测试 24 项错误。后续验收范围见 [路线图](BIM_DATASET_ROADMAP.md#v12-以后的剩余验收)。
+
+### 2026-12-18 · Revit 增强导出 v15 原生房间与空间引用
+
+v15 为原生 observed `FamilyInstance` 增加创建阶段下的房间/空间引用观测 `containment`，完整保留 v14 类型/族、v13 membership、v12 lifecycle、v11 材料构造、v10 共享引用及全部旧投影；v14 及更早包不要求也不产生 containment 题。
+
+- **原始导出。** [DatasetContextExporter.cs](../revit-addin/DatasetContextExporter.cs) 对非 `FamilyInstance` 记 `not-applicable`；对 FamilyInstance 取 `CreatedPhaseId` 对应 `Phase`，调用 `get_Room/get_FromRoom/get_ToRoom/get_Space(phase)`，分别记录私有目标 UniqueId/原名（observed）、空（none）或异常（extraction-failed）。阶段缺失时 phase 为 unavailable、四个引用为 extraction-failed，不伪造归属。仅记录创建阶段的直接 API 返回；Room 与 MEP Space 保持区别，不推断其他阶段、占用合规或防火分区。派生行、失败行不写该字段。
+- **CLI 校验与投影。** [project.ts](../cli/src/bim-dataset/project.ts) 对 v15+ 原生行校验 not-applicable/evaluated、phase 状态及私有 ID、四个引用状态/名称/非自引用；未观测记录不得携带标识名称。observed 引用用目标私有 UniqueId 映射到与导出房间共用的 E 代号，未导出目标可得到未解析代号。observed 引用在原生节点 edges 增加 `room/fromRoom/toRoom/space` 并生成“所属房间 / 起始房间 / 终止房间 / 所属空间标识是什么？”关系题；复用 `read_edge@1`。评审清单 `containment` 只统计该放置不同已观测房间目标（room/fromRoom/toRoom）与空间目标（space），链接子放置同样携带自己的计数；原始房间/空间名与目标 UniqueId 不进入评审输出。工具集保持 `bim-project-tools@1` 22 个。
+
+真机实测（Revit 2026 Snowdon Architectural，表 level/space/wall/window/door/roof/slab/stair）：插件及测试构建 0 警告 0 错误；显式测试 `DatasetContext_ReadsNativeMetadata`（v15，含 containment 逐项对照 API）通过。原始 v15 共 1699 行：1687 原生 observed 均有 containment，12 派生均无。`not-applicable` 1438；`evaluated` 249，全部 phase observed。引用状态：`room` observed 133 / none 116；`fromRoom` observed 158 / none 91；`toRoom` observed 162 / none 87；`space` observed 125 / none 124；合计 578 个 observed 引用。observed 分布：门 fromRoom 75、toRoom 139、room 93、space 87；窗 fromRoom 83、room 40、toRoom 23、space 38。共引用 49 个不同房间目标与 36 个不同空间目标。CLI 输出 `containment = {rooms:49, spaces:36}`，候选总数 38465（较 v14 的 37887 增加 578 条引用题：所属房间 133、起始房间 158、终止房间 162、所属空间 125）；`relation` 6310，图边 13450 / 已解析 4096（新增边 578，其中 453 指向已物化的已导出房间/对象）。v14 `typeSummary={types:115,families:27}`、v13 membership、v12 coordination、材料/参数/文本/链接候选保持。原始房间/空间名与 UniqueId 扫描未进入评审输出。真实 v15 审核目录打包 38465 条通过脱敏审计，`toolset=bim-project-tools@1`，输出 `dev-unapproved`。
+
+验证执行：CLI ESM/DTS 构建通过；`bim-dataset` 15 个测试文件 186 项全部通过。新增 v15 合成测试覆盖 evaluated/not-applicable、room/fromRoom/toRoom/space 四个局部代号、fromRoom 指向已导出房间时解析到同一节点、参考计划逐条复算、计数/边数变化，以及缺失 containment、非法状态、不适用记录携带引用、缺 phase、unavailable 携带 ID、phase 自引用或携带原名、引用非法状态/缺 ID/缺名/自引用、none 携带 ID、空间自引用、缺引用字段、extraction-failed 携带名称等拒绝。仍仅 dev-unapproved，未执行授权实模人工校验、其他阶段引用、跨版本 containment 比较或权重训练；既有 initProject、area/engineering 问题未触及。
+
+### 2026-12-18 · Revit 增强导出 v14 原生类型与族身份
+
+v14 为原生 observed 行增加 `typeIdentity`（Revit `ElementType` 与族身份），完整保留 v13 分组/装配、v12 生命周期、v11 材料构造、v10 共享引用等全部字段；v13 及更早包不要求也不物化类型/族节点，冻结候选不变。
+
+- **原始导出。** [DatasetContextExporter.cs](../revit-addin/DatasetContextExporter.cs) 对每个原生 observed 行记录被引用类型的私有 UniqueId/名称；`FamilySymbol` 解析到 `Family` 元素时 `family = observed`（私有 UniqueId/名称），其他系统类型使用 `FamilyName` 记 `name-only`，不可用为 `none`，类型缺失/非 `ElementType` 为 `unavailable`，异常 `extraction-failed`。不复制族几何、族参数、未引用类型或族目录；派生行、失败行不写。实测 54 个房间的类型不是 `ElementType`，正确保留 `unavailable`。
+- **CLI 校验与物化。** [project.ts](../cli/src/bim-dataset/project.ts) 对 v14+ 校验 typeIdentity 状态、名称、非自引用及 family 字段；observed 类型的局部代号必须等于原生 `relations.instanceOf`。每个文档放置按首次出现将不同已观测类型物化为类别“构件类型”的 E 节点（复用既有类型代号），将不同 observed 族（按族 UniqueId）或 name-only 族（按私有名称隔离键）物化为类别“族”的 E 节点。类型节点增加 `belongsToFamily` 并生成“E# 的所属族标识是什么？”关系题；原生 instanceOf 边解析到类型节点。类型/族节点参与局部计数、`edges` 与 `resolvedEdges`，链接放置携带各自 `manifest.typeSummary`。原始类型名/族名/UniqueId 不进入评审输出；工具集仍为 `bim-project-tools@1` 的 22 个，仅扩展 `read_edge@1` 题面解析。
+
+真机实测（Revit 2026 Snowdon Architectural，表 level/space/wall/window/door/roof/slab/stair）：插件及测试构建 0 警告 0 错误；显式测试 `DatasetContext_ReadsLifecycleMembershipAndTypeIdentity`（v14）通过并逐行对照 Revit API。原始 v14 共 1699 行：1687 原生 observed 均有 typeIdentity，12 派生均无。类型状态 observed 1633 / unavailable 54；family 引用 observed 249（18 个不同族元素 UniqueId） / name-only 1384（9 个不同系统族名）。原始不同已观测类型 115、族 27。CLI 输出 `typeSummary = {types:115, families:27}`，总数 37887 条候选，较 v13 的 37767 增加 120：115 条所属族关系题（每类型一条）与 5 条类别计数题（115 类型按每块 32 条为 4 条，27 族为 1 条）；`relation` 5732、`count` 63，图边 12872 / 已解析 3643。v13 的 `membership={groups:45,assemblies:0}`、v12 `coordination={phases:2,designOptions:2,worksets:0}`、材料/参数/文本/链接候选保持。对原始类型名和族名做精确值扫描未发现进入评审输出（通用 `Level` 子串仅出现在公开边名 `belongsToLevel`）。真实 v14 审核目录打包 37887 条通过脱敏审计，`toolset=bim-project-tools@1`，输出 `dev-unapproved`。
+
+验证执行：CLI ESM/DTS 构建通过；`bim-dataset` 15 个测试文件 170 项全部通过。新增 v14 合成测试覆盖类型/族节点物化、共享 observed 族与 name-only 系统族、局部代号、instanceOf 解析、belongsToFamily 参考计划逐条复算、类型/族计数，以及 v13 无 typeSummary 的冻结兼容；拒绝缺失 typeIdentity、非法状态、unavailable 携带 ID、类型缺名、name-only 携带 ID、非法族状态、类型与 instanceOf 不一致、自引用类型/族、族缺名/缺记录、none 带名等。仍仅 dev-unapproved，未进行授权实模人工标注、跨版本 type/族比较或权重训练；既有 initProject、area/engineering 问题未触及。
+
+### 2026-12-18 · Revit 增强导出 v13 分组与装配归属
+
+v13 为已观测原生对象增加模型组织元数据 `membership`（Revit 编辑分组与装配实例），完整保留 v12 生命周期、v11 材料目录/构造层、v10 共享定义/引用、v9 链接快照及旧参数投影；v12 及更早包不要求也不产生 membership 候选。
+
+- **原始导出。** [DatasetContextExporter.cs](../revit-addin/DatasetContextExporter.cs) 在原生 observed 行写 `group`（由 `Element.GroupId` 解析 `Group` 的私有 UniqueId/名称，或无/异常状态）与 `assembly`（由 `Element.AssemblyInstanceId` 解析 `AssemblyInstance` 的私有 UniqueId/名称/成员数，或无/异常状态）。派生行和失败行不写；不展开组成员、嵌套组、链接内成员或装配内部几何。实测发现 Revit `GroupType` 属性返回类对象而不是稳定标量枚举，故未写入该字段，避免输出无意义 `Autodesk.Revit.DB.GroupType` 字符串。
+- **CLI 校验与投影。** [project.ts](../cli/src/bim-dataset/project.ts) 对 v13+ 原生行校验 membership 结构、状态、名称/计数与禁止自引用，拒绝未观测记录携带标识名称计数；相同原始组 UniqueId 名称或相同装配 UniqueId 的名称/成员数冲突时失败关闭。每份文档放置按首次出现分配局部 `G1…`/`A1…`，在原生节点 `edges` 增加 `group`、`assembly` 并生成“分组标识 / 装配标识”关系题；none/extraction-failed 不出边不出题，代号不属于 E 对象节点、不展开成员。评审清单 `membership` 只列出该放置不同分组/装配种数，链接子放置同步保留自己的计数；原始名称、UniqueId、成员清单不进入输出。工具集保持 `bim-project-tools@1`（22 个），复用 `read_edge@1`，参考计划解析新增分组/装配题面。
+
+真机实测（Revit 2026 Snowdon Architectural，表 level/space/wall/window/door/roof/slab/stair）：插件与测试构建 0 警告、0 错误；显式测试 `DatasetContext_ReadsLifecycleMetadata`（已扩为校验 v13 membership，同时核对 v12 lifecycle）通过。原始 v13 1699 行：1687 原生 observed、12 派生（派生均无 lifecycle/membership）。membership 状态：`group` observed 419 / none 1268；`assembly` observed 0 / none 1687。observed 分组分布于 wall 337、slab 45、door 37，共 45 个不同原始组；该示例无装配实例，observed 装配路径由合成 CLI 测试覆盖。构建版 CLI 从真实 ZIP 生成 37767 条候选（较 v12 的 37348 增加 419 条分组题，即 observed group 行数），`coordination = {phases:2, designOptions:2, worksets:0}` 保持，`membership = {groups:45, assemblies:0}`，关系候选 5617 条。原始组名、装配名、UUID、阶段/选项名与路径扫描未进入评审输出。真实 v13 审核目录打包 37767 条通过脱敏审计，`toolset=bim-project-tools@1`，输出 `dev-unapproved`。
+
+验证执行：CLI ESM/DTS 构建通过；`bim-dataset` 15 个测试文件 156 项全部通过。新增 v13 合成测试覆盖 G/A 代号分配与复用、仅 observed 出题、分组/装配边被 `read_edge@1` 正确读取、原名称不泄露、v12 无 membership 字段冻结输出，以及缺失 membership、组名冲突、装配名/成员数冲突、自引用组/装配、none 携带标识、非法状态、零成员数、缺名称等拒绝。本轮未重跑 Revit 其他显式集成测试、全 CLI 其余命令套件、独立 tsc、授权实模验收或权重训练；既有 initProject/area/engineering 问题未触及。
+
+### 2026-12-18 · Revit 增强导出 v12 对象生命周期与协调元数据
+
+v12 为已观测原生对象记录 Revit 创建阶段、拆除阶段、设计选项和工作集；保留 v11 材料目录、v10 共享定义/引用、v9 链接快照及全部旧字段。旧包继续读取且不要求或投影 `lifecycle`，真实 v11 材料候选保持冻结。
+
+- **原始导出。** [DatasetContextExporter.cs](../revit-addin/DatasetContextExporter.cs) 在每个原生 observed 行的私有 `lifecycle` 中写入 `phaseCreated`、`phaseDemolished`、`designOption`、`workset`；派生行与失败行不写。阶段/设计选项仅在 Revit API 可解析时保留原始 UniqueId 与名称；无效 ID 为 `none`，异常 `extraction-failed`。工作集仅在 `doc.IsWorkshared` 时读取 WorksetId、名称、类别、isOpen、isEditable，非工作共享记录为 `not-workshared`，不编造工作集。原始名称/ID 只留私有包。
+- **CLI 校验与投影。** [project.ts](../cli/src/bim-dataset/project.ts) 仅在 v12+ 校验生命周期形状、状态、布尔/整数字段、自引用和缺失观测不得携带标识名称；同一文档相同阶段/选项 UniqueId 的名称、相同工作集 id 的名称+类别签名冲突时拒绝。每个文档放置按首次出现分配局部 `P#`/`O#`/`W#`，为已观测项在原生节点 `edges` 增加 `phaseCreated`/`phaseDemolished`（阶段代号）、`designOption`、`workset` 并生成中文 `relation` 题；none/not-workshared/extraction-failed 不出边不出题。它们是协调代号而非 E# 对象节点。评审清单 `coordination` 仅汇总观测到的阶段/选项/工作集种数，链接放置按子文档汇总，不输出原始名称、ID、工作集状态或路径。
+- **工具与轨迹。** 复用既有 `read_edge@1`，`bim-project-tools@1` 保持 22 个工具；关系参考计划解析新增“创建阶段/拆除阶段/设计选项/工作集”题面。未改跨版本变更对；生命周期变更比较属后续工作。
+
+真机实测（Revit 2026 Snowdon Architectural，表 level/space/wall/window/door/roof/slab/stair）：插件与测试构建 0 警告 0 错误；新增显式测试 `DatasetContext_V12_ReadsLifecycleMetadata` 通过并逐行对照 Revit API。原始 v12 共 1699 行：1687 原生 observed、12 派生（派生行均无 lifecycle）。原生生命周期观测：`phaseCreated` observed 1615 / none 72；`phaseDemolished` observed 6 / none 1681；`designOption` observed 36 / none 1651；`workset` not-workshared 1687（该示例非工作共享，observed 工作集路径仅由合成 CLI 测试覆盖）。共解析 2 个不同阶段、2 个设计选项、0 个工作集；CLI `coordination = {phases: 2, designOptions: 2, worksets: 0}`，生命周期题 1657 条（1615+6+36）。构建版 CLI 从真实 v12 ZIP 生成 37348 条候选，保留材料/文本/链接题，原始阶段名、选项名、工作集名、UUID 与路径扫描未进入评审输出。真实 v12 审核目录打包 37348 条通过脱敏审计，`toolset=bim-project-tools@1`，输出 `dev-unapproved`。
+
+验证执行：CLI ESM/DTS 构建通过；`bim-dataset` 15 个测试文件 145 项通过，其中新增 v12 合成测试覆盖 P/O/W 局部代号、阶段复用、设计选项/工作集边、关系题参考计划逐条复算、v11 无 coordination 冻结投影，以及缺失 lifecycle、名称冲突、自指选项、非法状态、none 携带 ID、工作集字段缺失、阶段缺名称等拒绝。Revit 显式测试 `DatasetContext_V12_ReadsLifecycleMetadata`、`DatasetContext_ReadsTypedBuiltInsAndSharedValues`、`DatasetContext_V7_ReadsThermalAndLoadDensities`（含材料与构造回归）在 v12 构建下通过。未修改或重跑全 CLI 其余命令套件，既有 initProject 两项失败与 area/engineering 类型检查问题未触及；授权实模人工复核及权重训练仍待开展。
+
+### 2026-12-18 · Revit 增强导出 v11 材料与构造层
+
+[材料契约](../spec/dataset_context.schema.yaml) 按文档记录所选对象的材料、热工资产、复合构造层和本体及涂装用量。CLI 校验目录摘要与引用、层序、英尺和米换算、固定构造总厚度。新增 series_resistance@1，仅计算有完整正值证据的固定各向同性固体层，忽略表面热阻和热桥。未使用材料、实际安装状态和节能合规未验证。
+
+Revit 2026 插件和测试项目构建通过，Snowdon 建筑及链接两项真机测试通过。建筑包 1668 行，62 种材料，46 项热工资产观测，68 个构造类型，191 层，3494 条本体和 92 条涂装用量，3 处材料未解析。16 个可复算构造的未舍入串联热阻与 Revit 解析热阻最大绝对差为 1.11×10⁻¹⁶ m²K/W。一个竖向可变构造层厚总和不等于类型宽度，已排除在固定厚度校验及串联计算之外。
+
+构建版 CLI 逐条 PAL 复算通过，v11 建筑 36018 条，含 6 份链接文档的另一示例 59745 条。v10 两包复读分别为 28742 和 52523 条。CLI ESM/DTS 构建、dataset 135/135 通过。全 CLI 延长超时后 489/491，initProject 的 mm、ft 断言仍失败。独立 tsc 仍有 area 和 engineering 测试 24 项错误。
+
+### 2026-12-18 · Revit 增强导出 v10 共享定义、引用及电气参数
+
+[数据契约](../spec/dataset_context.schema.yaml) 新增私有 sharedDefinitions、共享 ElementId 引用、电流和电气频率。两种导出均写 v10，linksEnabled 区分链接模式。仅已解析引用生成局部关系题，未赋值或特殊 ID 保留原因。项目绑定信息只覆盖遇到的定义，不枚举未绑定项。
+
+Revit 2026 插件及测试项目构建 0 警告、0 错误。共享参数、Snowdon 建筑与链接三项真机测试通过，受控材料引用、6 A 与 50 Hz 读取通过。建筑示例 3282 次共享参数观测全部记录，此前不支持的 1614 次均为同一个类型级图片引用未赋值。实际 ZIP 经构建版 CLI 复读，v10 建筑 28742 条、链接 52523 条，分别与 v8、v9 示例候选数量相同，四包逐条参考计划复算通过。已赋值引用的 CLI 投影和异常输入用合成测试验证。未验收授权项目或图片内容。
+
+CLI ESM/DTS 构建和 dataset 125/125 通过。全 CLI 30 秒超时配置下 479/481，既有 initProject mm、ft 两项断言仍失败。独立 tsc 在 area 和 engineering 测试中仍报 24 项错误。
+
+### 2026-12-18 · Revit 增强导出 v9 链接文档
+
+[可选链接导出](../revit-addin/README.md#选择链接内容) 按文档保存只读数据快照。CLI 校验各子清单和对象绑定，按放置路径分配局部标识，生成所属链接关系和可复算候选。默认关闭时维持 v8。仅在导出包内区分身份，不推断碰撞、跨专业空间关系或跨版本对应。
+
+Revit 2026 插件及测试项目构建通过，新增链接测试及原宿主窗测试通过。Snowdon Architectural 示例选择 level、wall、beam、duct。ZIP 复读宿主 1087 行，6 份链接文档 2327 行，24 个下级链接未加载。3444 个图节点标识互异，52523 条候选经 verifiedReferencePlan 逐条复算通过。旋转与平移组合、重复实例、循环引用、路径及摘要异常使用合成测试。未验证真实多层加载项目、人工工程裁决和授权实模。
+
+CLI ESM/DTS 构建通过，dataset 专项 117/117。全 CLI 默认 5 秒在并发运行时出现超时，30 秒复跑 471/473，剩余 initProject 的 mm、ft 两项断言失败。独立 tsc 仍有 area、engineering 测试 24 项错误。
+
+### 2026-12-18 · Revit 增强导出 v8 质量诊断
+
+[导出契约](../spec/dataset_context.schema.yaml) 在清单中保留选择表、逐表执行结果、原始与最终行数、已观测对象共享参数分类统计。链接加载未知保留 null，文件与变换分开取证。[CLI](../cli/src/bim-dataset/README.md) 校验清单与对象行并兼容 v1–v7。表执行完成不保证对象完整，未绑定共享参数和链接文档内部对象仍未采集。
+
+Revit 2026 插件及测试项目构建 0 警告、0 错误。Snowdon 示例 DatasetContext 集成测试 6/6 通过。CLI ESM/DTS 构建通过，dataset 110/110 通过，含 v8 合成异常与重复共享参数观测。独立 tsc 在 area、engineering 测试仍报 24 项错误。Snowdon 建筑示例另行导出 v8 ZIP 并经构建后的 CLI 复读，8 表 1668 个对象，失败 0 行，28742 条候选，6 个链接均已加载。共享参数共检查 3282 次，记录 1668 次，存储类型不支持 1614 次，分类异常 0 次。观测次数包含重复类型，不等同于独立参数数。尚未验收授权真实项目。
+
 ### 2026-12-18 · JG-03 反事实批次与 IFC 分层抽样
 
 [slab-batch 与 curate](../cli/src/bim-dataset/README.md#楼板反事实批次与冻结包抽样) 已接入 CLI。JG-03 生成 384 条 PAL 开发样本，pass、fail、indeterminate 各 128 条，352 对单字段变化，96 个单位等价组。原 41 题冻结 dataset.json 逐字节一致。沿用同一合成项目，不计入独立留出。

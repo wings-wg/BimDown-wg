@@ -16,8 +16,11 @@ internal static class ExportPipeline
     /// Returns the number of exported tables and any errors encountered.
     /// </summary>
     internal static (int TableCount, List<string> Errors, Engineering.EngineeringEvidenceExporter.RoomExportSummary? RoomExport) RunExport(
-        Document doc, ExportSettings settings, string outputDir)
+        Document doc, ExportSettings settings, string outputDir, DatasetLinkExport? links = null, int depth = 0)
     {
+        var child = depth > 0;
+        if (!child && settings.DatasetContext && settings.DatasetLinks)
+            links = new DatasetLinkExport(doc, outputDir, settings.EnabledTables);
         var enabled = settings.EnabledTables;
         var engineeringRevision = Guid.NewGuid().ToString("N");
         var sourceRevision = Engineering.EngineeringEvidenceExporter.ReadSourceRevision(doc);
@@ -82,11 +85,12 @@ internal static class ExportPipeline
             settings.Supplement.Seed(idGen);
         else
         {
-            EnsureParameter(doc, errors);
+            if (!child) EnsureParameter(doc, errors);
             SeedIds(doc, idGen, errors);
         }
         var exportStats = new Dictionary<string, Tables.ExportStats>();
-        var exported = ExportTables(doc, withMesh, errors, settings.DatasetContext ? exportStats : null);
+        var results = settings.DatasetContext ? new Dictionary<string, int?>() : null;
+        var exported = ExportTables(doc, withMesh, errors, settings.DatasetContext ? exportStats : null, results);
         RunStep("Stair placements", errors, () => StairPlacementExporter.Expand(doc, exported));
         // Capture native identities before IDs are replaced. Do not expand engineering evidence scope.
         if (settings.DatasetContext)
@@ -114,11 +118,14 @@ internal static class ExportPipeline
 
         WriteCsvs(outputDir, exported, levelIndex, errors);
         WriteIdMap(outputDir, idGen);
-        // Room feature evidence is independent of mesh export and precedes row mutation by WriteGeometry.
-        RunStep("Area feature evidence", errors, () =>
-            Area.AreaFeatureExporter.Write(doc, outputDir, idGen.Mappings, idGen.GetDirectory, errors));
-        RunStep("Revit area plan evidence", errors, () =>
-            Engineering.RevitAreaPlanExporter.Write(doc, outputDir, engineeringRevision, idGen.Mappings));
+        if (!child)
+        {
+            // Room feature evidence is independent of mesh export and precedes row mutation by WriteGeometry.
+            RunStep("Area feature evidence", errors, () =>
+                Area.AreaFeatureExporter.Write(doc, outputDir, idGen.Mappings, idGen.GetDirectory, errors));
+            RunStep("Revit area plan evidence", errors, () =>
+                Engineering.RevitAreaPlanExporter.Write(doc, outputDir, engineeringRevision, idGen.Mappings));
+        }
         Engineering.EngineeringEvidenceExporter.RoomExportSummary? roomExport = null;
         IEnumerable<Engineering.ExportObject> SourceObjects(string key) =>
             exported.SelectMany(table => table.Rows
@@ -126,16 +133,17 @@ internal static class ExportPipeline
                     .Select(row => new Engineering.ExportObject(
                         new Engineering.ObjectRef(table.Exporter.IsGlobal ? "global" : GetPartitionDir(row, levelIndex),
                             table.Exporter.TableName, row["id"]!), row[key]!, row)));
-        RunStep("Engineering evidence", errors, () =>
-            roomExport = Engineering.EngineeringEvidenceExporter.Write(doc, outputDir, engineeringRevision, sourceRevision,
-                SourceObjects("_engineering_uid"),
-                enabled.Contains("space"), enabled.Contains("level")));
+        if (!child)
+            RunStep("Engineering evidence", errors, () =>
+                roomExport = Engineering.EngineeringEvidenceExporter.Write(doc, outputDir, engineeringRevision, sourceRevision,
+                    SourceObjects("_engineering_uid"),
+                    enabled.Contains("space"), enabled.Contains("level")));
         if (settings.DatasetContext)
             RunStep("Dataset context", errors, () => DatasetContextExporter.Write(doc, outputDir,
-                engineeringRevision, SourceObjects("_dataset_uid"), enabled, errors.Count, exportStats));
-        WriteGeometry(outputDir, exported, levelIndex, errors);
+                engineeringRevision, SourceObjects("_dataset_uid"), enabled, errors.Count, exportStats, results!, links, depth));
+        if (!child) WriteGeometry(outputDir, exported, levelIndex, errors);
         WriteMetadata(outputDir, doc, engineeringRevision, errors);
-        if (settings.WriteIdsToModel && settings.Supplement == null)
+        if (!child && settings.WriteIdsToModel && settings.Supplement == null)
             WriteIdsToModel(doc, idGen, errors);
 
         return (exported.Count, errors, roomExport);
@@ -172,11 +180,12 @@ internal static class ExportPipeline
     }
 
     static List<(ITableExporter Exporter, List<Dictionary<string, string?>> Rows)> ExportTables(
-        Document doc, ITableExporter[] exporters, List<string> errors, Dictionary<string, Tables.ExportStats>? stats = null)
+        Document doc, ITableExporter[] exporters, List<string> errors, Dictionary<string, Tables.ExportStats>? stats, Dictionary<string, int?>? results)
     {
         var exported = new List<(ITableExporter Exporter, List<Dictionary<string, string?>> Rows)>();
         foreach (var exporter in exporters)
         {
+            if (results != null) results[exporter.TableName] = null;
             RunStep(exporter.TableName, errors, () =>
             {
                 var rows = exporter.Export(doc);
@@ -188,6 +197,7 @@ internal static class ExportPipeline
                         if (row.GetValueOrDefault("id") is { Length: > 0 } uid) row["_engineering_uid"] = uid;
                 if (rows.Count > 0)
                     exported.Add((exporter, rows));
+                if (results != null) results[exporter.TableName] = rows.Count;
             });
         }
         return exported;

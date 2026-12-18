@@ -1,3 +1,4 @@
+import { nativeIdentities } from './native-identities.js';
 import { createHash } from 'node:crypto';
 import { openProjectText } from '../utils/project-package.js';
 import { objectId, type ObjectRef } from '../engineering/model-catalog.js';
@@ -40,12 +41,13 @@ type SnapshotRow = {
   table: Table;
   category: string;
   hostedBy: string | null;
+  metadata?: Record<string, string | null>;
   params: Record<string, ParamValue>;
 };
 
 const sha = (v: string) => createHash('sha256').update(v).digest('hex');
 const valid = (v: unknown): v is string => typeof v === 'string' && !!v.trim();
-const numericKinds = new Set(['area', 'volume', 'angle', 'number', 'integer', 'flow', 'velocity', 'pressure',
+const numericKinds = new Set(['current', 'frequency', 'area', 'volume', 'angle', 'number', 'integer', 'flow', 'velocity', 'pressure',
   'friction', 'roughness', 'power', 'powerDensity']);
 
 function changedValue(a: ParamValue | null, b: ParamValue | null) {
@@ -54,7 +56,7 @@ function changedValue(a: ParamValue | null, b: ParamValue | null) {
   return a !== b;
 }
 
-function loadRevisionSnapshot(path: string, legacy = false): { source: 'revit-host' | 'ifc-import'; revision: string; rows: Map<string, SnapshotRow> } {
+function loadRevisionSnapshot(path: string, legacy = false): { source: 'revit-host' | 'ifc-import'; revision: string; rows: Map<string, SnapshotRow>; complete?: Set<string>; failed?: Set<string> } {
   const read = openProjectText(path);
   const rawMeta = read('project_metadata.json');
   if (rawMeta === undefined) throw new Error('缺少项目文件 project_metadata.json');
@@ -70,10 +72,28 @@ function loadRevisionSnapshot(path: string, legacy = false): { source: 'revit-ho
     const rawObjects = read('dataset_context/objects.jsonl');
     if (rawObjects === undefined || manifest.modelRevision !== revision || manifest.objectsSha256 !== sha(rawObjects))
       throw new Error('Revit 增强导出版本或摘要不一致');
+    const inventory = nativeIdentities(manifest, rawObjects);
+    const failed = new Set<string>();
+    const complete = new Set<string>();
+    const counts = new Map<string, number>();
+    for (const table of inventory.rows.values()) counts.set(table, (counts.get(table) ?? 0) + 1);
+    for (const table of Object.keys(profiles)) {
+      const execution = manifest.coverage?.execution?.[table];
+      const stats = manifest.coverage?.tables?.[table];
+      if (manifest.version >= 8 && manifest.count === inventory.rows.size && manifest.tables?.includes(table) && execution?.profiled === true &&
+          execution.requested === true && execution.state === (execution.rawRows ? 'completed' : 'empty') && stats?.failed === 0 && stats.filtered === 0 &&
+          execution.contextRows === (counts.get(table) ?? 0) && execution.rawRows === stats.emitted &&
+          stats.examined === stats.emitted && stats.emitted === execution.contextRows &&
+          manifest.priorWarnings === 0) complete.add(table);
+    }
     for (const line of rawObjects.split(/\r?\n/)) {
       if (!line.trim()) continue;
       const row = JSON.parse(line);
-      if (row.status !== 'observed') continue;
+      if (row.status !== 'observed') {
+        failed.add(row.revitUniqueId);
+        complete.delete(row.object.table);
+        continue;
+      }
       const ref: ObjectRef = row.object;
       if (!Object.hasOwn(profiles, ref.table)) continue;
       const table = ref.table as Table;
@@ -95,7 +115,27 @@ function loadRevisionSnapshot(path: string, legacy = false): { source: 'revit-ho
           if (normalized !== undefined) params[key] = normalized;
         }
       }
+      // Compare native identities only where both revisions provide evidence.
+      const metadata: Record<string, string | null> = {};
+      function observation(field: string, entry: any) {
+        if (entry?.status === 'observed' && valid(entry.revitUniqueId)) metadata[field] = entry.revitUniqueId;
+        else if (entry?.status === 'none') metadata[field] = null;
+      }
+      if (manifest.version >= 12) {
+        for (const field of ['phaseCreated', 'phaseDemolished', 'designOption']) observation(field, row.lifecycle?.[field]);
+        const workset = row.lifecycle?.workset;
+        if (workset?.status === 'observed' && Number.isSafeInteger(workset.id)) metadata.workset = 'workset:' + workset.id;
+      }
+      if (manifest.version >= 13) for (const field of ['group', 'assembly']) observation(field, row.membership?.[field]);
+      if (manifest.version >= 14) {
+        observation('instanceOf', row.typeIdentity);
+        observation('belongsToFamily', row.typeIdentity?.family);
+      }
+      if (manifest.version >= 15 && row.containment?.phase?.status === 'observed' &&
+          valid(metadata.phaseCreated) && metadata.phaseCreated === row.containment.phase.revitUniqueId)
+        for (const field of ['room', 'fromRoom', 'toRoom', 'space']) observation(field, row.containment[field]);
       rows.set(row.revitUniqueId, {
+        metadata,
         stableId: row.revitUniqueId,
         refKey: objectId(ref),
         slashKey: `${ref.scope}/${ref.table}/${ref.id}`,
@@ -105,7 +145,7 @@ function loadRevisionSnapshot(path: string, legacy = false): { source: 'revit-ho
         params,
       });
     }
-    return { source: 'revit-host', revision, rows };
+    return { source: 'revit-host', revision, rows, complete, failed };
   }
 
   const rawEvidence = read('engineering_evidence.json');
@@ -217,14 +257,22 @@ export function buildChangePairs(
     }
   }
 
+  const unknown = new Set([...(before.failed ?? []), ...(after.failed ?? [])]);
+  function canConfirmAbsence(snapshot: typeof before, row: SnapshotRow) {
+    if (snapshot.source === 'ifc-import') return true;
+    if (snapshot.complete?.has(row.table) && !unknown.has(row.stableId)) return true;
+    unknown.add(row.stableId);
+    return false;
+  }
   const deletedOnly = new Map<string, SnapshotRow>(); // refKey -> row
   const addedOnly = new Map<string, SnapshotRow>();   // refKey -> row
   const events: ChangeEvent[] = [];
+  const skippedMetadata: Record<string, number> = {};
 
   for (const [id, rowA] of before.rows) {
     const rowB = after.rows.get(id);
     if (!rowB) {
-      deletedOnly.set(rowA.refKey, rowA);
+      if (canConfirmAbsence(after, rowA)) deletedOnly.set(rowA.refKey, rowA);
       continue;
     }
     if (before.source === 'ifc-import' && rowA.table !== rowB.table) throw Error('IFC 同一身份对应不同对象表');
@@ -236,6 +284,17 @@ export function buildChangePairs(
       if (changedValue(a, b)) {
         changedFields.push({ field: key, before: a, after: b });
       }
+    }
+    const fields = new Set([...Object.keys(rowA.metadata ?? {}), ...Object.keys(rowB.metadata ?? {})]);
+    for (const field of fields) {
+      const a = rowA.metadata?.[field], b = rowB.metadata?.[field];
+      if (a === undefined || b === undefined || (['room', 'fromRoom', 'toRoom', 'space'].includes(field) &&
+          rowA.metadata?.phaseCreated !== rowB.metadata?.phaseCreated)) {
+        skippedMetadata[field] = (skippedMetadata[field] ?? 0) + 1;
+        continue;
+      }
+      if (a === b) continue;
+      changedFields.push({ field, before: a === null ? null : alias(a), after: b === null ? null : alias(b) });
     }
     if (rowA.hostedBy !== rowB.hostedBy) {
       changedFields.push({
@@ -257,7 +316,7 @@ export function buildChangePairs(
   }
 
   for (const [id, rowB] of after.rows) {
-    if (!before.rows.has(id)) addedOnly.set(rowB.refKey, rowB);
+    if (!before.rows.has(id) && canConfirmAbsence(before, rowB)) addedOnly.set(rowB.refKey, rowB);
   }
 
   // Detect delete + recreate at the same scoped ref with different stable identity
@@ -351,6 +410,8 @@ export function buildChangePairs(
       beforeCount: before.rows.size,
       afterCount: after.rows.size,
       byChangeKind,
+      ...(before.source === 'revit-host' ? { indeterminateObjects: unknown.size } : {}),
+      ...(Object.keys(skippedMetadata).length ? { skippedMetadata } : {}),
       recordedReasons: events.filter(e => e.reasonSource === 'change-log').length,
       candidates: candidates.length,
     },

@@ -1,7 +1,7 @@
 name: dataset_context
-version: 7
+version: 23
 profile: "../cli/src/bim-dataset/revit-profile.json (embedded in Revit and bundled into CLI)"
-compatibility: "CLI also accepts v1 door/window exports, v2 exports with length parameters only, v3 exports with numeric typed parameters, v4 exports adding whitelisted text, v5 exports adding engineering quantities and v6 exports adding host link projection. Revit writes v7. Link facts are projected into review candidates only for v6+; v7 profile additions are required only for v7; older versions keep their frozen candidate projection."
+compatibility: "CLI also accepts v1 door/window exports, v2 exports with length parameters only, v3 exports with numeric typed parameters, v4 exports adding whitelisted text, v5 exports adding engineering quantities, v6 exports adding host link projection and v7 thermal quantities. Revit writes v23 with vertical samples, v22 grid samples, v21 linked spatial probes, v20 spatial point checks, v19 phase-specific containment and v18 spatial targets, retaining v17 phase order and direct membership inventories and v16 native MEP ports. CLI accepts v22, v21, v20, v19, v18, v17 and v16 and retains v15 phase-specific native room/space containment references in addition to v14 type/family identity, v13 group/assembly membership, v12 lifecycle metadata and v11 material catalog fields; it supports v10 explicit linksEnabled and accepts v9 linked/v8 host snapshots, while CLI also accepts v11 material, v12 lifecycle, v13 membership and v14 type snapshots. Link facts are projected only for v6+, v7 profile additions required only for v7+, v11 materials only for v11+, lifecycle only for v12+, membership only for v13+, type/family nodes only for v14+, and containment edges only for v15+; older versions keep their frozen candidate projection."
 description: Optional private Revit host snapshot for local review. Parameters are raw model observations, never confirmed engineering measurements.
 profile_format:
   fields:
@@ -40,7 +40,15 @@ profile_format:
 manifest:
   path: dataset_context/manifest.json
   fields:
-    version: 7
+    version: 23
+    spatialSites.grid: "v22 each measured site retains its v21 anchor. At the same internal Z use the centres of a 3 by 3 XY bounding-box grid, X increasing fastest then Y. Observed grid includes boundsM [minX,minY,maxX,maxY] and nine samples with pointM and inside, outside or extraction-failed status. Grid unavailable or extraction-failed has null bounds and samples. Unmeasured sites have null grid."
+    spatialSites: "v21 when linksEnabled and space table requested. Private document-scoped Room and MEP Space inventory keyed by UniqueId, with kind, phaseId and status. For inside/outside, pointM is location plus 1 m along internal Z, tested with IsPointInRoom or IsPointInSpace. For unavailable/extraction-failed, pointM is null. Disabled inventory is null or absent."
+    spatialTargets: "v18 private document-local map keyed by referenced spatial UniqueId. Values contain kind (room or mep-space) and name, resolved via Document.GetElement. Every observed containment reference must match its target kind and name."
+    phaseOrder: "v17 private phase UniqueIds in document order. Observed creation must not follow observed demolition."
+    members: "v17 private map from each referenced group or assembly UniqueId to distinct direct GetMemberIds() UniqueIds, including members outside exported tables. Both observed owner references require memberCount equal to inventory length."
+    materialsSha256: "v11 lowercase SHA-256 of exact materials.json UTF-8 bytes, separately for every document."
+    linksEnabled: "Required boolean since v10. True for every document in an export with linked snapshots. False prohibits link content."
+    sharedDefinitions: "v10 private dictionary keyed by shared:GUID. For encountered shared parameters retain kind (null when unsupported), name, Revit storage, spec and group type IDs, binding (instance/type/unknown) and category IDs. If metadata extraction fails retain kind and binding extraction-failed. Never project the dictionary to review candidates."
     source: revit-host
     modelRevision: "Same as project_metadata.json engineering_revision"
     trainingPermission: pending
@@ -58,15 +66,23 @@ manifest:
       invariant: "nativeRows + derivedRows + failedRows == count"
       byDerivation: "Counts keyed by stair-placement, slab-opening and connector-port; zero counts omitted."
       tables: "Raw Revit exporter statistics keyed by attempted profile table, including zero-row tables: examined (candidate elements or ports), emitted (raw exporter rows, native for opening), filtered (excluded by table predicates or missing host), failed (caught extraction errors)."
+      requestedTables: "v8. Explicit table selection before automatic stair children and optional mesh."
+      execution: "v8. Per table requested, profiled, state (not-run, failed, empty, completed), rawRows (null if not run or failed, includes derived slab openings), contextRows (final JSONL count including failed observations). State describes exporter return, not success of each observation or CSV write."
+      sharedParameters: "v8. For observed native rows, examined = recorded + unsupportedSpec + unsupportedStorage + classificationFailed. Count owner/GUID occurrences per object including repeated type observations. Recorded includes missing or failed readings. Does not enumerate unbound definitions."
       unprofiledTables: "Attempted tables outside the enhanced profile, e.g. mesh. They remain in the standard export but have no object rows."
     linkedInstances:
-      description: "Host-document RevitLinkInstance descriptors. Present in raw exports since v3; CLI projects them into local graph nodes and candidates only for v6+. Linked document contents are not exported."
+      description: "Host-document RevitLinkInstance descriptors. Present in raw exports since v3; CLI projects them into local graph nodes and candidates only for v6+. v9 and v10+ with linksEnabled=true include linked document snapshots."
       fields:
         revitUniqueId: "Link instance UniqueId."
         typeUniqueId: "RevitLinkType UniqueId when available."
+        spatialCheck.grids.slices: "v23 grid hits only. Status same-height when the linked hit Z differs from target location Z plus 1 m by at most 1e-6 m, unavailable if no target reference, extraction-failed on error. Otherwise observed with midpoint and reference. Both samples retain linked hit XY. Their Z is halfway to and at target reference Z respectively. Each stores linked pointM, transformed hostPointM, sourceInside and targetInside for the original objects."
+        spatialCheck.grids: "v22 observed link checks include one nine-slot array per observed host grid, keyed by source UniqueId. Interior points require v21 probe results in the same order. Other slots must be null. Recheck source grid and placement transform within 1e-6 m per axis."
+        spatialCheck: "v21 loaded links with spatialSites. Status unavailable, extraction-failed or observed. Observed includes host-to-child phaseMap from GetPhaseMap and probes keyed by every inside source. Each hit, inconsistent or no-hit stores child pointM (inverse GetTotalTransform, metres) and targetId (null on no-hit). Query opposite spatial kind at mapped phase. Unmapped or failed probes carry status unmapped or extraction-failed only. Compare points within 1e-6 m per axis."
+        content: "v9 or v10+ with linksEnabled. State exported or no-rows includes documentId (D followed by positive decimal), sourceRevision (versionGuid, numberOfSaves, hadUnsavedChanges), warnings and manifestSha256. Other states unloaded, unknown, extraction-failed, cycle and depth-limit carry no document reference."
         documentTitle: "Loaded linked document title when available; sensitive, kept in the private source package only."
         linkedFileStatus: "Revit LinkedFileStatus name, or extraction-failed."
-        isLoaded: "Whether the link resolves to a loaded document."
+        isLoaded: "Whether the link resolves to a loaded document. Null for unknown in v8."
+        transformStatus: "v8. observed iff transform exists, unavailable for null, extraction-failed for a thrown error."
         transform: "originM in metres from host internal coordinates; basisX/basisY/basisZ dimensionless Revit basis vectors. null when unavailable."
       review_projection_v6:
         nodes: "Each link instance gets one local E# alias and graph node with category 链接模型; typeUniqueId, when present, is aliased through instanceOf. No document names, paths, raw IDs or basis vectors enter candidates."
@@ -74,6 +90,12 @@ manifest:
         link-offset: "When transform is present, evidence {object, category, translationM:[x,y,z]} in metres; answer is the Euclidean vector length rounded to six decimals. Zero is explicit. This is not a distance to any element, clearance, collision or fit result."
         relation: "Each link node with a type target emits the same 类型标识 relation question as native nodes. Questions involving counts include a link-category count only when links are present."
         manifest_v6: "Review manifest adds linkNodes records (object, category, type, fileStatus, isLoaded, hasTransform, nonIdentityTransform, offsetM) and keeps the existing linkedInstances summary."
+linked_documents_v9:
+  location: "dataset_context/documents/{documentId}/ relative to the root export, including nested references. Each folder contains project_metadata.json, ID maps, selected table CSVs and its own dataset_context manifest and JSONL."
+  identity: "Document IDs are export-local. Each occurrence is qualified by the ordered link instance path, document, directory, table and id. Preserve native UniqueId within the document. Never use a D or E alias as cross-revision identity."
+  traversal: "Loaded documents only. Reuse snapshots within the export, stop ancestor cycles and limit descent to four links. A no-rows document may still contain links."
+  transform: "Local transform maps to immediate parent. Compose parent times child for host offset. Missing transforms propagate unknown. Translation in metres. Orthonormal bases may reflect."
+  scope: "No linked mesh, geometry or engineering sidecars. CLI projects inLink edges, local parameters and relations, and a placements summary. Root object and coverage counts stay host-only."
 objects:
   path: dataset_context/objects.jsonl
   encoding: "UTF-8 without BOM, one JSON object per line"
@@ -84,6 +106,13 @@ objects:
     origin: "element (native Revit element) or derived (row computed from a native element). v3 only."
     parameters: "Native observed rows only. One record per profile owner/key plus supported shared numeric parameters."
     relations: "Native observed rows only: instanceOf (GetTypeId), hostedBy (native host/stairs owner/or opening host), belongsToLevel (LevelId), each an element UniqueId or null."
+    lifecycle: "v12 native observed rows only; derived and failed rows omit it. Object with phaseCreated, phaseDemolished, designOption and workset entries. Phase entries have status observed with private revitUniqueId and name, none for unset/invalid phase, or extraction-failed. designOption status observed with revitUniqueId/name, none, or extraction-failed. workset status observed with private id, name, kind, isOpen, isEditable, or not-workshared, none, extraction-failed. Raw names and IDs remain private and are never copied into candidates; missing or failed observations carry no identifier or name."
+    membership: "v13 native observed rows only; derived and failed rows omit it. Object with group and assembly entries. group status observed with private Revit group revitUniqueId and name, none, or extraction-failed. assembly status observed with private Revit AssemblyInstance revitUniqueId, name and memberCount (GetMemberIds().Count), none, or extraction-failed. Raw names and IDs remain private and never enter candidates; non-observed entries carry no identifier, name or count."
+    typeIdentity: "v14 native observed rows only; derived and failed rows omit it. status observed with private ElementType revitUniqueId and name plus family: observed (loadable family revitUniqueId and private name), name-only (system Type FamilyName string, no unique id), none, or extraction-failed. status unavailable when the type is absent/not an ElementType, or extraction-failed. Names/IDs are private and never output; observed revitUniqueId must equal relations.instanceOf."
+    mep: "v16 observed native rows only. Null outside duct, pipe, cable_tray, conduit, mep_node, equipment and terminal. No inferred ports on derived connector rows."
+    containment.pointCheck: "v20 each observed spatial reference, both creation and active phase samples. Status observed requires source paired or wallOffset (two points), calculation or insertion (one point), samples with xyzFeet in private document internal coordinates and boolean inside from Room.IsPointInRoom or Space.IsPointInSpace. From/to only permit paired or wallOffset. Derived wallOffset uses insertion XY at bounding box mid-height plus/minus the straight vertical wall normal times half the wall width plus 100 mm. No door/window insertion fallback. Status unavailable or extraction-failed carries no samples or source."
+    containment.phases: "v19 evaluated containment only. One record per phaseOrder entry in order, keyed by phaseId. New, Existing and Temporary require room, fromRoom, toRoom and space using the creation-phase reference format. not-applicable and extraction-failed carry no references. The creation-phase sample must agree with the original fields when available."
+    containment: "v15 native observed rows only; derived and failed rows omit it. status not-applicable for non-FamilyInstance elements. Otherwise status evaluated with phase (observed private Phase revitUniqueId, or unavailable) and four reference entries room, fromRoom, toRoom, space. Each reference is observed with private target revitUniqueId and name, none, or extraction-failed. FamilyInstance get_Room/get_FromRoom/get_ToRoom/get_Space are evaluated for CreatedPhaseId only; references are Revit API observations, not confirmed occupancy or code applicability."
   derived_fields:
     derivation: "stair-placement (multistory stair/run/landing copy), slab-opening (slab sketch inner loop) or connector-port (MEP connector)."
     derivedFrom: "UniqueId of the native stair/run/landing, slab, or connector host element. May lie outside the exported scope, like other relation targets."
@@ -117,3 +146,53 @@ limitations:
   - "Raw names, values, IDs and link titles remain in this private source package. Review candidates drop them and retain only local aliases and numeric/relational facts."
   - "Whitelisted built-in text values can be copied into review candidates after normalization and a conservative token filter. Such values are model-entered text, may be wrong or sensitive, and are not authoritative fire ratings, finishes, occupancy or compliance conclusions. Shared text is never copied into candidates."
   - "Host-area, host-volume, room-area and other native parameters keep their Revit definitions. They do not establish finished surfaces, usable area, clear height or other reviewed engineering quantities."
+
+shared_extensions_v10:
+  quantities: "Shared electrical current (current, A) and electrical frequency (frequency, Hz). Revit double raw equals canonical value, checked by CLI."
+  reference: "Shared StorageType.ElementId only. Record owner, key, kind reference, status, reason, elementId, target and targetKind. No numeric quantity. ID is signed int64 decimal text or null, scoped to document."
+  resolved: "present/resolved requires positive ID, target Revit UniqueId, targetKind material, family-type, element-type, level or element. CLI replaces target with an E alias local to this document placement."
+  unavailable: "Null target and targetKind. unset/no-value or extraction-failed/read-error with null ID, unset/invalid-id for -1, unsupported/special-id for other nonpositive values, extraction-failed/unresolved for positive IDs without a target."
+  projection: "Only resolved references produce a relation candidate and instanceS# or typeS# edge. No raw definition name, GUID, ElementId, UniqueId or attachment content enters the candidate."
+
+material_catalog_v11:
+  path: dataset_context/materials.json
+  scope: "Private, document-local dictionaries keyed by native UniqueId. Includes materials encountered through selected element quantities and host compound layers, not unused library assets."
+  materials: "name, materialClass and thermal. Thermal status observed, unassigned, unresolved or extraction-failed. Observed fields asset, medium, behavior, conductivityWmK (W/m/K), densityKgM3 (kg/m3), specificHeatJKgK (J/kg/K). Null measurements are unavailable."
+  assemblies: "Keyed by HostObjAttributes UniqueId. Status observed, unavailable or extraction-failed. Observed vertical, widthM and layers in Revit order. Each layer has index (zero-based), function, core, variable, deck, widthFeet, widthM, byCategory and nullable material UID. By-category material is not resolved by guessing."
+  materialUse: "Required on observed native objects. assembly references instanceOf or is null. body and paint each have status observed with rows or extraction-failed. Rows have nullable material, areaM2, volumeM3. Paint volume is always null. No automatic summation across lists."
+  derived: "Verify feet to metres and constant non-deck widths. Only fully assigned fixed uniform layers with positive isotropic solid conductivity and positive thickness support series_resistance@1. Compare unrounded sum of thickness/conductivity to the observed analytical resistance when present. No surface resistance, thermal bridges or compliance interpretation."
+
+coordination_metadata_v12:
+  scope: "Host and linked-document native objects only. Revit phases, design options and worksets are document-local coordination records; they are not engineering applicability, approval, schedule or code-compliance conclusions."
+  raw: "Private lifecycle observations on each native row: CreatedPhaseId/DemolishedPhaseId resolved as Phase UniqueId and Name, DesignOption UniqueId and Name, WorksetId integer plus workset in-memory name/kind/isOpen/isEditable when doc.IsWorkshared. A non-workshared document records workset status not-workshared; no worksets are invented. Missing IDs use none; API failures use extraction-failed without fabrication."
+  projection: "v12 CLI validates each lifecycle entry, rejects malformed/self/contradictory records and assigns document-local codes: observed phases P1, P2... by first occurrence of raw phase UniqueId; design options O1... by UniqueId; worksets W1... by workset id. Raw names and IDs never enter candidates. A raw name conflict for the same phase/option, or workset signature conflict for the same id, fails closed."
+  edges: "Observed entries add edges phaseCreated, phaseDemolished (both phase codes), designOption (option code) and workset (workset code) on the native object's local graph node and emit relation questions for 创建阶段/拆除阶段/设计选项/工作集. none, not-workshared and extraction-failed omit the edge/question. Edge targets are local coordination codes, not E# object aliases or Revit IDs; they do not add graph nodes or count as resolved object edges."
+  manifest: "Review manifest.coordination lists counts of distinct local phases, designOptions and worksets observed in that document placement. Tools read_edge@1 reads these edge codes; no new tool version is required."
+
+membership_metadata_v13:
+  scope: "Single-document editing groups and assembly instances containing selected native objects. Only direct Element.GroupId and Element.AssemblyInstanceId are recorded; ungrouped/unassembled elements use none. No expansion of group members, assembly parts, nested groups or linked-document members is inferred."
+  raw: "Private membership object on native observed rows. Revit group name and UniqueId plus assembly name, UniqueId and member count. API exceptions become extraction-failed without fabricated identifiers. Group type class is not exported because Revit's GroupType object does not provide a stable scalar token in the tested API."
+  projection: "v13 CLI validates entries, rejects malformed/self/contradictory observations, assigns document-placement-local G1, G2... for distinct group UniqueIds and A1, A2... for distinct assembly UniqueIds, and rejects a raw name or member-count conflict for the same identity. Codes are not E aliases and do not add graph nodes."
+  edges: "Observed group adds edge group and relation question 的分组标识是什么; observed assembly adds edge assembly and relation question 的装配标识是什么. none/extraction-failed omit edges/questions. Both codes are read by read_edge@1; no new tool version is required."
+  manifest: "Review manifest.membership lists counts of distinct observed groups and assemblies for that document placement; linked placement summaries include each child's counts. No raw group or assembly name, UniqueId or member list enters review output."
+
+type_catalog_v14:
+  scope: "Per-document referenced Type and Family identity for observed native objects. Does not copy family geometry, family parameters, unreferenced types, type catalogues or linked-document members beyond each document's own rows."
+  raw: "typeIdentity is extracted from the Revit ElementType. Loadable FamilySymbol types record their Family element's private UniqueId/name. Other ElementType instances use FamilyName as name-only; blank/absent family is none. API errors become extraction-failed without fabricated identifiers. Rooms or other rows whose type is unavailable keep status unavailable."
+  projection: "v14 CLI validates type identity and family statuses/names/self-reference and requires observed type unique ids to match the native instanceOf edge. Each distinct observed type becomes a local E# graph node of category 构件类型; each distinct observed family (by family UniqueId when observed, or by private name when name-only) becomes a local E# node of category 族. Type nodes add a belongsToFamily edge for observed/name-only families and emit relation question 的所属族标识是什么 with the family E# alias. Neither raw type names nor family names are output. Type/family nodes participate in local counts; original native instanceOf edges now resolve to materialized type nodes."
+  manifest: "Review manifest.typeSummary lists distinct observed types and families for that document placement; linked placement summaries include each child's counts. Material usage, lifecycle, membership and all prior candidate kinds remain unchanged."
+
+containment_metadata_v15:
+  scope: "Revit FamilyInstance phase-specific room/space references for the element's CreatedPhaseId. Room and MEP Space are distinct Revit concepts; raw names including private room names stay in the source package. Only direct API getters are recorded; no other phases, linked rooms or inferred occupancy are included. not-applicable elements carry no references."
+  raw: "containment.status evaluated includes phase and references. API getters returning null or no target are none; exceptions are extraction-failed and never fabricated. A missing Phase marks phase unavailable and all four references extraction-failed. Cross-room doors use FromRoom/ToRoom; room/space results reflect whatever Revit returns for that family instance."
+  projection: "v15 CLI validates phase status/private ID, reference statuses and names; observed references alias their private target UniqueId to the same E# namespace as exported rooms so references to exported rooms resolve to those room nodes. No raw names/IDs enter candidates. Observed refs add edges room, fromRoom, toRoom, space and relation questions 所属房间/起始房间/终止房间/所属空间标识是什么 with E aliases. none/extraction-failed omit edges/questions. No new tool is needed; read_edge@1 reads each key."
+  manifest: "Review manifest.containment counts distinct referenced room targets (room/fromRoom/toRoom) and space targets observed for that document placement; linked placement summaries include each child's counts. Raw room/space names and target UniqueIds never enter review output."
+
+mep_v16:
+  scope: "A port key is (document placement, owner UniqueId, Connector.Id). E aliases are local. IDs do not imply cross-revision continuity."
+  status: "unavailable, extraction-failed, or observed with nonnegative excluded count and ports. Only End, Curve and Physical are included."
+  fields: "id, kind, domain, direction (In, Out, Bidirectional or null), classification (domain-specific enum or null), system, connection."
+  system: "observed with uid and nullable typeUid, none or extraction-failed. System classification is independent of system identity."
+  connection: "open, unresolved, extraction-failed, or connected with distinct peers (owner, port). Revit AllRefs is filtered by differing owner, domain match, physical kind, IsConnected and IsConnectedTo."
+  projection: "Only reciprocal scoped references form edges. Count pairs once. Separate open from absent owner, absent port, asymmetric reference and unresolved state. A single physical peer permits peer_owner@1."
+  paths: "mep_chain@1 checks four distinct ports, one system, two reciprocal pairs and three distinct owners. Sample at most one same-domain path via each mep_node. This is undirected adjacency, not hydraulic continuity."

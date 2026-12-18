@@ -14,7 +14,7 @@ namespace BimDown.RevitAddin;
 /// </summary>
 internal static class DatasetContextExporter
 {
-    const int SchemaVersion = 7;
+    const int SchemaVersion = 23;
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     record Reading(string Owner, string Key, string Status, string? Name = null, double? Feet = null, double? Metres = null);
     record Quantity(string Owner, string Key, string Kind, string Unit, string Status, string? Name = null,
@@ -49,6 +49,8 @@ internal static class DatasetContextExporter
 
     static string Unit(string kind) => kind switch
     {
+        "current" => "A",
+        "frequency" => "Hz",
         "area" => "m2",
         "volume" => "m3",
         "angle" => "rad",
@@ -170,6 +172,10 @@ internal static class DatasetContextExporter
                 case "powerDensity" when p.StorageType == StorageType.Double &&
                     (spec.Equals(SpecTypeId.ElectricalPowerDensity) || spec.Equals(SpecTypeId.HvacPowerDensity)):
                     return Converted(p, owner, key, kind, name, UnitTypeId.WattsPerSquareMeter);
+                case "current" when spec.Equals(SpecTypeId.Current):
+                    return Converted(p, owner, key, kind, name, UnitTypeId.Amperes);
+                case "frequency" when spec.Equals(SpecTypeId.ElectricalFrequency):
+                    return Converted(p, owner, key, kind, name, UnitTypeId.Hertz);
                 case "thermalResistance" when p.StorageType == StorageType.Double && spec.Equals(SpecTypeId.ThermalResistance):
                     return Converted(p, owner, key, kind, name, UnitTypeId.SquareMeterKelvinsPerWatt);
                 case "heatTransferCoefficient" when p.StorageType == StorageType.Double && spec.Equals(SpecTypeId.HeatTransferCoefficient):
@@ -202,14 +208,32 @@ internal static class DatasetContextExporter
     }
 
     // Shared numeric parameters are classified by their actual data type, never by name.
-    static string? SharedKind(Parameter p)
+    sealed class SharedSurvey
+    {
+        public int Recorded { get; set; }
+        public int UnsupportedSpec { get; set; }
+        public int UnsupportedStorage { get; set; }
+        public int ClassificationFailed { get; set; }
+        public int Examined => Recorded + UnsupportedSpec + UnsupportedStorage + ClassificationFailed;
+
+        public void Add(SharedSurvey row)
+        {
+            Recorded += row.Recorded;
+            UnsupportedSpec += row.UnsupportedSpec;
+            UnsupportedStorage += row.UnsupportedStorage;
+            ClassificationFailed += row.ClassificationFailed;
+        }
+    }
+
+    static string? SharedKind(Parameter p, SharedSurvey survey)
     {
         try
         {
-            if (!p.IsShared) return null;
             var spec = p.Definition.GetDataType();
             if (p.StorageType == StorageType.Double)
             {
+                if (spec.Equals(SpecTypeId.Current)) return "current";
+                if (spec.Equals(SpecTypeId.ElectricalFrequency)) return "frequency";
                 if (IsLength(spec)) return "length";
                 if (spec.Equals(SpecTypeId.Area)) return "area";
                 if (spec.Equals(SpecTypeId.Volume)) return "volume";
@@ -229,14 +253,60 @@ internal static class DatasetContextExporter
                 if (spec.Equals(SpecTypeId.HeatingLoadDividedByArea)) return "heatingLoadDensity";
                 if (spec.Equals(SpecTypeId.AirFlowDensity)) return "airflowDensity";
             }
+            if (p.StorageType == StorageType.ElementId) return "reference";
             if (p.StorageType == StorageType.Integer) return spec.Equals(SpecTypeId.Boolean.YesNo) ? "boolean" : "integer";
             if (p.StorageType == StorageType.String && IsText(spec)) return "text";
+            if (p.StorageType is StorageType.Double or StorageType.Integer or StorageType.String)
+                survey.UnsupportedSpec++;
+            else survey.UnsupportedStorage++;
         }
-        catch (Exception) { }
+        catch (Exception) { survey.ClassificationFailed++; }
         return null;
     }
 
-    static IEnumerable<object> Readings(Element instance, Element? type, Profile profile)
+    record ReferenceReading(string Owner, string Key, string Status, string Reason,
+        string? ElementId = null, string? Target = null, string? TargetKind = null, string Kind = "reference");
+
+    static ReferenceReading ReadReference(Document doc, Parameter p, string owner, string key)
+    {
+        try
+        {
+            if (!p.HasValue) return new(owner, key, "unset", "no-value");
+            var id = p.AsElementId();
+            var raw = id.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (id == ElementId.InvalidElementId) return new(owner, key, "unset", "invalid-id", raw);
+            if (id.Value <= 0) return new(owner, key, "unsupported", "special-id", raw);
+            var target = doc.GetElement(id);
+            if (target == null) return new(owner, key, "extraction-failed", "unresolved", raw);
+            var category = target switch
+            {
+                Material => "material", FamilySymbol => "family-type", ElementType => "element-type",
+                Level => "level", _ => "element"
+            };
+            return new(owner, key, "present", "resolved", raw, target.UniqueId, category);
+        }
+        catch (Exception) { return new(owner, key, "extraction-failed", "read-error"); }
+    }
+
+    static object DescribeShared(Document doc, Parameter p, string? kind)
+    {
+        try
+        {
+            var definition = p.Definition;
+            var binding = doc.ParameterBindings.get_Item(definition) as ElementBinding;
+            return new
+            {
+                kind, name = definition.Name, storage = p.StorageType.ToString(),
+                spec = definition.GetDataType().TypeId, group = definition.GetGroupTypeId().TypeId,
+                binding = binding switch { InstanceBinding => "instance", TypeBinding => "type", _ => "unknown" },
+                categories = binding?.Categories.Cast<Category>().Select(c => c.Id.Value).Order().ToArray()
+            };
+        }
+        catch (Exception) { return new { kind, binding = "extraction-failed" }; }
+    }
+
+    static IEnumerable<object> Readings(Element instance, Element? type, Profile profile, SharedSurvey survey,
+        Dictionary<string, object> definitions)
     {
         foreach (var (owner, element, keys) in new[] {
             ("instance", instance, profile.Instance), ("type", type, profile.Type) })
@@ -268,9 +338,16 @@ internal static class DatasetContextExporter
             foreach (var p in element.Parameters.Cast<Parameter>().Where(p => p.IsShared)
                 .OrderBy(p => p.GUID).ThenBy(p => p.Element.Id.Value))
             {
-                var kind = SharedKind(p);
-                if (kind == null) continue;
+                var kind = SharedKind(p, survey);
                 var key = "shared:" + p.GUID.ToString("D");
+                if (!definitions.ContainsKey(key)) definitions[key] = DescribeShared(element.Document, p, kind);
+                if (kind == null) continue;
+                survey.Recorded++;
+                if (kind == "reference")
+                {
+                    yield return ReadReference(element.Document, p, owner, key);
+                    continue;
+                }
                 yield return kind == "length" ? ReadLength(element, owner, key, p) : ReadTyped(element, owner, key, kind, p);
             }
         }
@@ -288,7 +365,7 @@ internal static class DatasetContextExporter
     static double[] Vector(XYZ v) => [UnitConverter.Length(v.X), UnitConverter.Length(v.Y), UnitConverter.Length(v.Z)];
     static double[] Direction(XYZ v) => [v.X, v.Y, v.Z];
 
-    static List<object> ReadLinks(Document doc)
+    static List<object> ReadLinks(Document doc, DatasetLinkExport? documents, int depth, DatasetLinkedSpaces? sites)
     {
         var links = new List<object>();
         var instances = new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance))
@@ -296,41 +373,284 @@ internal static class DatasetContextExporter
         foreach (var instance in instances)
         {
             var uid = instance.UniqueId;
+            string? typeUniqueId = null, documentTitle = null;
+            string linkedFileStatus = "extraction-failed";
+            Document? linkedDocument = null;
+            bool? isLoaded = null;
+            object? transform = null;
+            string transformStatus;
+            Transform? placement = null;
             try
             {
-                var type = doc.GetElement(instance.GetTypeId()) as RevitLinkType;
-                var linkedDocument = instance.GetLinkDocument();
-                var transform = instance.GetTotalTransform();
-                var status = type?.GetLinkedFileStatus().ToString();
-                links.Add(new
+                if (doc.GetElement(instance.GetTypeId()) is RevitLinkType type)
                 {
-                    revitUniqueId = uid,
-                    typeUniqueId = type?.UniqueId,
-                    documentTitle = linkedDocument?.Title,
-                    linkedFileStatus = status,
-                    isLoaded = linkedDocument != null,
-                    transform = transform == null ? null : new
-                    {
-                        originM = Vector(transform.Origin),
-                        basisX = Direction(transform.BasisX),
-                        basisY = Direction(transform.BasisY),
-                        basisZ = Direction(transform.BasisZ),
-                    },
-                });
+                    typeUniqueId = type.UniqueId;
+                    linkedFileStatus = type.GetLinkedFileStatus().ToString();
+                }
             }
-            catch (Exception)
+            catch (Exception) { linkedFileStatus = "extraction-failed"; }
+            try
             {
-                links.Add(new { revitUniqueId = uid, linkedFileStatus = "extraction-failed", isLoaded = false });
+                linkedDocument = instance.GetLinkDocument();
+                isLoaded = linkedDocument != null;
+                documentTitle = linkedDocument?.Title;
             }
+            catch (Exception) { documentTitle = null; }
+            try
+            {
+                var t = placement = instance.GetTotalTransform();
+                transform = t == null ? null : new
+                {
+                    originM = Vector(t.Origin), basisX = Direction(t.BasisX),
+                    basisY = Direction(t.BasisY), basisZ = Direction(t.BasisZ)
+                };
+                transformStatus = t == null ? "unavailable" : "observed";
+            }
+            catch (Exception) { transformStatus = "extraction-failed"; }
+            var descriptor = new Dictionary<string, object?>
+            {
+                ["revitUniqueId"] = uid, ["typeUniqueId"] = typeUniqueId, ["documentTitle"] = documentTitle,
+                ["linkedFileStatus"] = linkedFileStatus, ["isLoaded"] = isLoaded,
+                ["transformStatus"] = transformStatus, ["transform"] = transform
+            };
+            if (documents != null)
+                descriptor["content"] = linkedDocument == null
+                    ? new { state = isLoaded == false ? "unloaded" : "unknown" }
+                    : documents.Export(linkedDocument, depth + 1);
+            if (sites != null && linkedDocument != null)
+                descriptor["spatialCheck"] = sites.Check(instance, linkedDocument, placement);
+            links.Add(descriptor);
         }
         return links;
     }
 
+    static object ReadPhase(Document doc, Func<ElementId> read)
+    {
+        try
+        {
+            var id = read();
+            if (id == null || id == ElementId.InvalidElementId) return new { status = "none" };
+            if (doc.GetElement(id) is not Phase phase) return new { status = "extraction-failed" };
+            return new { status = "observed", revitUniqueId = phase.UniqueId, name = phase.Name };
+        }
+        catch (Exception) { return new { status = "extraction-failed" }; }
+    }
+
+    static object ReadLifecycle(Document doc, Element instance)
+    {
+        object designOption;
+        try
+        {
+            var option = instance.DesignOption;
+            designOption = option == null ? new { status = "none" }
+                : new { status = "observed", revitUniqueId = option.UniqueId, name = option.Name };
+        }
+        catch (Exception) { designOption = new { status = "extraction-failed" }; }
+        object workset;
+        try
+        {
+            if (!doc.IsWorkshared) workset = new { status = "not-workshared" };
+            else
+            {
+                var id = instance.WorksetId;
+                if (id == null || id.IntegerValue < 0) workset = new { status = "none" };
+                else
+                {
+                    var item = doc.GetWorksetTable().GetWorkset(id);
+                    workset = item == null ? new { status = "extraction-failed" }
+                        : new { status = "observed", id = id.IntegerValue, name = item.Name, kind = item.Kind.ToString(),
+                            isOpen = item.IsOpen, isEditable = item.IsEditable };
+                }
+            }
+        }
+        catch (Exception) { workset = new { status = "extraction-failed" }; }
+        return new
+        {
+            phaseCreated = ReadPhase(doc, () => instance.CreatedPhaseId),
+            phaseDemolished = ReadPhase(doc, () => instance.DemolishedPhaseId),
+            designOption, workset
+        };
+    }
+
+    static object ReadMembership(Document doc, Element instance, Dictionary<string, string[]> members)
+    {
+        int Register(Element owner, Func<ICollection<ElementId>> read)
+        {
+            if (!members.TryGetValue(owner.UniqueId, out var ids))
+            {
+                ids = read().Select(id => doc.GetElement(id)?.UniqueId ?? throw new InvalidDataException())
+                    .Order(StringComparer.Ordinal).ToArray();
+                members.Add(owner.UniqueId, ids);
+            }
+            return ids.Length;
+        }
+        object group;
+        try
+        {
+            var id = instance.GroupId;
+            if (id == null || id == ElementId.InvalidElementId) group = new { status = "none" };
+            else if (doc.GetElement(id) is Group item)
+                group = new { status = "observed", revitUniqueId = item.UniqueId, name = item.Name, memberCount = Register(item, item.GetMemberIds) };
+            else group = new { status = "extraction-failed" };
+        }
+        catch (Exception) { group = new { status = "extraction-failed" }; }
+        object assembly;
+        try
+        {
+            var id = instance.AssemblyInstanceId;
+            if (id == null || id == ElementId.InvalidElementId) assembly = new { status = "none" };
+            else if (doc.GetElement(id) is AssemblyInstance item)
+                assembly = new { status = "observed", revitUniqueId = item.UniqueId, name = item.Name, memberCount = Register(item, item.GetMemberIds) };
+            else assembly = new { status = "extraction-failed" };
+        }
+        catch (Exception) { assembly = new { status = "extraction-failed" }; }
+        return new { group, assembly };
+    }
+
+    static object ReadTypeIdentity(Element? type)
+    {
+        if (type is not ElementType elementType) return new { status = "unavailable" };
+        try
+        {
+            object family;
+            if (type is FamilySymbol symbol && symbol.Family != null)
+                family = new { status = "observed", revitUniqueId = symbol.Family.UniqueId, name = symbol.Family.Name };
+            else
+            {
+                var familyName = elementType.FamilyName;
+                family = string.IsNullOrWhiteSpace(familyName)
+                    ? new { status = "none" }
+                    : new { status = "name-only", name = familyName };
+            }
+            return new { status = "observed", revitUniqueId = elementType.UniqueId, name = elementType.Name, family };
+        }
+        catch (Exception) { return new { status = "extraction-failed" }; }
+    }
+
+    // Paired points are tested together. Their list order is not evidence of a particular side.
+    static object CheckSpatialPoints(FamilyInstance family, Element target, bool side)
+    {
+        try
+        {
+            string source;
+            IList<XYZ> points;
+            if (family.HasSpatialElementFromToCalculationPoints)
+            {
+                source = "paired";
+                points = family.GetSpatialElementFromToCalculationPoints();
+                if (points.Count != 2) return new { status = "extraction-failed" };
+            }
+            else if (!side && family.HasSpatialElementCalculationPoint)
+            {
+                source = "calculation";
+                points = [family.GetSpatialElementCalculationPoint()];
+            }
+            else if ((side || family.Category?.Id.Value == (long)BuiltInCategory.OST_Doors ||
+                      family.Category?.Id.Value == (long)BuiltInCategory.OST_Windows) &&
+                     family.Host is Wall wall && wall.CrossSection == WallCrossSection.Vertical &&
+                     wall.Location is LocationCurve { Curve: Line } && wall.Width > 0 &&
+                     family.Location is LocationPoint anchor && family.get_BoundingBox(null) is { } box)
+            {
+                // Diagnostic only: insertion XY may not coincide with the wall centreline.
+                var centre = new XYZ(anchor.Point.X, anchor.Point.Y, (box.Min.Z + box.Max.Z) / 2);
+                var offset = wall.Orientation.Normalize() * (wall.Width / 2 + 0.1 / 0.3048);
+                source = "wallOffset";
+                points = [centre + offset, centre - offset];
+            }
+            else if (!side && family.Category?.Id.Value != (long)BuiltInCategory.OST_Doors &&
+                     family.Category?.Id.Value != (long)BuiltInCategory.OST_Windows &&
+                     family.Location is LocationPoint location)
+            {
+                source = "insertion";
+                points = [location.Point];
+            }
+            else return new { status = "unavailable" };
+
+            var samples = points.Select(point => new
+            {
+                xyzFeet = new[] { point.X, point.Y, point.Z },
+                inside = target switch
+                {
+                    Room room => room.IsPointInRoom(point),
+                    Autodesk.Revit.DB.Mechanical.Space space => space.IsPointInSpace(point),
+                    _ => throw new InvalidOperationException("Unexpected spatial target")
+                }
+            }).ToArray();
+            return new { status = "observed", source, samples };
+        }
+        catch (Exception) { return new { status = "extraction-failed" }; }
+    }
+
+    static object ReadContainment(Document doc, Element instance, Phase[] phases, Dictionary<string, object> spatialTargets)
+    {
+        if (instance is not FamilyInstance family) return new { status = "not-applicable" };
+        object ReadContainmentRef(Func<Element?> read, bool side = false)
+        {
+            try
+            {
+                var element = read();
+                if (element == null) return new { status = "none" };
+                var uid = element.UniqueId;
+                var name = element.Name;
+                if (!spatialTargets.ContainsKey(uid))
+                {
+                    // Resolve the target independently in this document, even outside selected tables.
+                    var target = doc.GetElement(uid);
+                    var kind = target switch
+                    {
+                        Room => "room",
+                        Autodesk.Revit.DB.Mechanical.Space => "mep-space",
+                        _ => throw new InvalidOperationException("Unexpected spatial target")
+                    };
+                    spatialTargets.Add(uid, new { kind, name = target.Name });
+                }
+                return new { status = "observed", revitUniqueId = uid, name, pointCheck = CheckSpatialPoints(family, element, side) };
+            }
+            catch (Exception) { return new { status = "extraction-failed" }; }
+        }
+
+        Phase? phase = null;
+        try { phase = doc.GetElement(family.CreatedPhaseId) as Phase; }
+        catch (Exception) { }
+        (object room, object fromRoom, object toRoom, object space) ReadAt(Phase p) => (
+            ReadContainmentRef(() => family.get_Room(p)), ReadContainmentRef(() => family.get_FromRoom(p), true),
+            ReadContainmentRef(() => family.get_ToRoom(p), true), ReadContainmentRef(() => family.get_Space(p)));
+
+        object failed = new { status = "extraction-failed" };
+        var initial = phase == null ? (room: failed, fromRoom: failed, toRoom: failed, space: failed) : ReadAt(phase);
+        object Sample(Phase p)
+        {
+            var phaseId = p.UniqueId;
+            ElementOnPhaseStatus state;
+            try { state = family.GetPhaseStatus(p.Id); }
+            catch (Exception) { return new { phaseId, status = "extraction-failed" }; }
+            if (state is not (ElementOnPhaseStatus.New or ElementOnPhaseStatus.Existing or ElementOnPhaseStatus.Temporary))
+                return new { phaseId, status = "not-applicable" };
+            var refs = p.Id == phase?.Id ? initial : ReadAt(p);
+            return new { phaseId, status = state.ToString(), refs.room, refs.fromRoom, refs.toRoom, refs.space };
+        }
+        return new
+        {
+            status = "evaluated",
+            phase = phase == null ? (object)new { status = "unavailable" }
+                : new { status = "observed", revitUniqueId = phase.UniqueId },
+            initial.room, initial.fromRoom, initial.toRoom, initial.space,
+            phases = phases.Select(Sample).ToArray()
+        };
+    }
+
     internal static void Write(Document doc, string root, string modelRevision, IEnumerable<ExportObject> objects,
-        HashSet<string> enabled, int priorWarnings, IReadOnlyDictionary<string, ExportStats>? exportStats = null)
+        HashSet<string> enabled, int priorWarnings, IReadOnlyDictionary<string, ExportStats> stats,
+        IReadOnlyDictionary<string, int?> results, DatasetLinkExport? documents, int depth)
     {
         var entries = objects.ToList();
-        var stats = exportStats ?? new Dictionary<string, ExportStats>();
+        var members = new Dictionary<string, string[]>();
+        var spatialTargets = new Dictionary<string, object>();
+        var phases = doc.Phases.Cast<Phase>().ToArray();
+        var phaseOrder = phases.Select(phase => phase.UniqueId).ToArray();
+        var materials = new DatasetMaterials(doc);
+        var sharedParameters = new SharedSurvey();
+        var sharedDefinitions = new Dictionary<string, object>();
         var dir = Directory.CreateDirectory(Path.Combine(root, "dataset_context")).FullName;
         var file = Path.Combine(dir, "objects.jsonl");
         int count = 0, failed = 0, native = 0, derived = 0;
@@ -359,19 +679,26 @@ internal static class DatasetContextExporter
                         var instance = doc.GetElement(entry.RevitUniqueId)
                             ?? throw new InvalidDataException();
                         var type = doc.GetElement(instance.GetTypeId());
-                        var parameters = Readings(instance, type, Profiles[entry.Object.Table]).ToArray();
+                        var survey = new SharedSurvey();
+                        var parameters = Readings(instance, type, Profiles[entry.Object.Table], survey, sharedDefinitions).ToArray();
                         line = JsonSerializer.Serialize(new {
-                            entry.Object, entry.RevitUniqueId, status = "observed", origin = "element", parameters,
+                            entry.Object, entry.RevitUniqueId, status = "observed", origin = "element", parameters, materialUse = materials.Observe(instance, type),
+                            lifecycle = ReadLifecycle(doc, instance),
+                            membership = ReadMembership(doc, instance, members),
+                            typeIdentity = ReadTypeIdentity(type),
+                            containment = ReadContainment(doc, instance, phases, spatialTargets),
+                            mep = DatasetConnections.Read(instance, entry.Object.Table),
                             relations = new {
                                 instanceOf = type?.UniqueId,
                                 hostedBy = NativeHost(instance),
                                 belongsToLevel = doc.GetElement(instance.LevelId)?.UniqueId
                             }
                         }, Json);
+                        sharedParameters.Add(survey);
                         native++;
                         foreach (var raw in parameters)
                         {
-                            var status = raw switch { Reading r => r.Status, Quantity q => q.Status, _ => "extraction-failed" };
+                            var status = raw switch { Reading r => r.Status, Quantity q => q.Status, ReferenceReading reference => reference.Status, _ => "extraction-failed" };
                             statuses[status] = statuses.GetValueOrDefault(status) + 1;
                         }
                     }
@@ -392,10 +719,21 @@ internal static class DatasetContextExporter
                 examined = pair.Value.Examined, emitted = pair.Value.Emitted,
                 filtered = pair.Value.Filtered, failed = pair.Value.Failed,
             });
-        var links = ReadLinks(doc);
+        var contextRows = entries.GroupBy(e => e.Object.Table).ToDictionary(g => g.Key, g => g.Count());
+        var execution = enabled.Union(results.Keys).Union(contextRows.Keys).Order(StringComparer.Ordinal)
+            .ToDictionary(table => table, table => new
+            {
+                requested = enabled.Contains(table), profiled = Supports(table),
+                state = !results.TryGetValue(table, out var emitted) ? "not-run" :
+                    emitted == null ? "failed" : emitted == 0 ? "empty" : "completed",
+                rawRows = emitted, contextRows = contextRows.GetValueOrDefault(table)
+            });
+        var sites = documents != null && enabled.Contains("space") ? new DatasetLinkedSpaces(doc) : null;
+        var links = ReadLinks(doc, documents, depth, sites);
         using var stream = File.OpenRead(file);
         var manifest = new {
-            version = SchemaVersion, modelRevision, source = "revit-host", trainingPermission = "pending",
+            materialsSha256 = materials.Write(dir, Json),
+            version = SchemaVersion, spatialSites = sites?.Sites, phaseOrder, members, spatialTargets, linksEnabled = documents != null, sharedDefinitions, modelRevision, source = "revit-host", trainingPermission = "pending",
             tables,
             objectsSha256 = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(),
             count, failed, statuses, priorWarnings,
@@ -403,7 +741,8 @@ internal static class DatasetContextExporter
                 basis = "host-document table exporters; native counts exclude derived rows; emitted is raw exporter output before derived expansion or unattached connector removal",
                 nativeRows = native, derivedRows = derived, failedRows = failed,
                 byDerivation = byDerivation.ToDictionary(pair => pair.Key, pair => pair.Value),
-                tables = coverageTables,
+                tables = coverageTables, execution, sharedParameters,
+                requestedTables = enabled.Order(StringComparer.Ordinal).ToArray(),
                 unprofiledTables = stats.Keys.Where(table => !Supports(table)).Order(StringComparer.Ordinal).ToArray(),
             },
             linkedInstances = links,
