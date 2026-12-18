@@ -20,7 +20,7 @@ internal static class ExportPipeline
     {
         var child = depth > 0;
         if (!child && settings.DatasetContext && settings.DatasetLinks)
-            links = new DatasetLinkExport(doc, outputDir, settings.EnabledTables, settings.DatasetVerticalSegments);
+            links = new DatasetLinkExport(doc, outputDir, settings.EnabledTables, settings.DatasetVerticalSegments, settings.DatasetSolidOverlaps);
         var enabled = settings.EnabledTables;
         var engineeringRevision = Guid.NewGuid().ToString("N");
         var sourceRevision = Engineering.EngineeringEvidenceExporter.ReadSourceRevision(doc);
@@ -141,7 +141,7 @@ internal static class ExportPipeline
         if (settings.DatasetContext)
             RunStep("Dataset context", errors, () => DatasetContextExporter.Write(doc, outputDir,
                 engineeringRevision, SourceObjects("_dataset_uid"), enabled, errors.Count, exportStats, results!, links, depth,
-                settings.DatasetVerticalSegments, placementPath));
+                settings.DatasetVerticalSegments, settings.DatasetSolidOverlaps, placementPath));
         if (!child) WriteGeometry(outputDir, exported, levelIndex, errors);
         WriteMetadata(outputDir, doc, engineeringRevision, errors);
         if (!child && settings.WriteIdsToModel && settings.Supplement == null)

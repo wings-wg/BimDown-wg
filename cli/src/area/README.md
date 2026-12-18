@@ -55,7 +55,7 @@ bimdown area-project ./project-directory -c project-config.json -o report.json
 
 配置沿用nodes/groups/buildingTotals；selections代替手工填写面积，指定id、owner、level、table、elementId、kind、factor、source及可选features。每个选择从`level/table.geojson`查找唯一匹配ID的Polygon，XY投影并按project_metadata.json的m/mm/ft/in转换为米。支持孔洞。需要确认这些轮廓符合测算边界要求；普通space轮廓不自动等于套内产权面积。二维轮廓以外的墙体面积等可通过parts补充（始终平方米）。同一模型轮廓禁止重复选择；不同轮廓之间仍需人工检查空间重叠。
 
-factor=auto调用已有规则。若根目录存在 area_features.json，按楼层目录和房间 ID 绑定明确的布尔值 covered、enclosed 和 connectedToIndoor。旧记录没有楼层时，仅兼容唯一的房间 ID 记录。采样覆盖率和墙边界仍需人工复核。显式 features 优先。其余适用条件需要配置提供，缺失时拒绝出具结果。报告包含 modelSources，保留模型几何路径及识别证据。未选择的模型对象不会自动参与面积总量。buildingTotals 应填写独立审核总量以检查遗漏。
+factor=auto调用已有规则。若根目录存在 area_features.json，按楼层目录和房间 ID 绑定明确的布尔值 covered、enclosed 和 connectedToIndoor。版本 2 的 observed 记录携带采样/边界状态；unavailable 或 extraction-failed 记录的三个布尔值为 null，只作为失败证据保留，绝不算作 false 或零覆盖。旧记录没有楼层时，仅兼容唯一的房间 ID 记录。采样覆盖率和墙边界仍需人工复核。显式 features 优先。其余适用条件需要配置提供，缺失时拒绝出具结果。报告包含 modelSources，保留模型几何路径及识别证据。未选择的模型对象不会自动参与面积总量。buildingTotals 应填写独立审核总量以检查遗漏。
 
 仅支持format_version=2的GeoJSON输入。压缩包在内存读取，不解压、不修改原模型。输入应为可信项目文件；当前没有为超大压缩包实现资源配额。未实现自动识别户界、用途、分摊服务范围、精确顶盖覆盖和闭合围护；本入口自动执行的是“模型轮廓测算→已确认特征系数→配置分摊”，不是无配置的法定房产测绘。
 

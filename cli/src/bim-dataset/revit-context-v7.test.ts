@@ -621,6 +621,35 @@ it.each(['missing', 'bad-status', 'none-with-id', 'missing-name', 'name-only-id'
     expect(() => buildProjectCandidates(typeFixture(change), 'group')).toThrow(/类型|族/);
   });
 
+it('v14 shares one name-only system family when the same type is exported under two tables', () => {
+  const root = typeFixture();
+  const path = join(root, 'dataset_context', 'manifest.json');
+  const file = join(root, 'dataset_context', 'objects.jsonl');
+  const manifest = JSON.parse(readFileSync(path, 'utf8'));
+  const rows = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const wall = rows.find(row => row.object.id === 'w1');
+  const window = rows.find(row => row.object.id === 'wn1');
+  window.typeIdentity.family = { status: 'name-only', name: 'Shared System Family' };
+  wall.relations.instanceOf = window.typeIdentity.revitUniqueId;
+  wall.typeIdentity = { ...window.typeIdentity, family: { ...window.typeIdentity.family } };
+  wall.materialUse = JSON.parse(JSON.stringify(window.materialUse));
+  const text = rows.map(row => JSON.stringify(row)).join('\n') + '\n';
+  manifest.objectsSha256 = createHash('sha256').update(text).digest('hex');
+  writeFileSync(file, text);
+  writeFileSync(path, JSON.stringify(manifest));
+  const result = buildProjectCandidates(root, 'group');
+  expect(result.manifest).toMatchObject({ typeSummary: { types: 3, families: 3 } });
+  const wallNode = result.graph.find(node => node.category === '墙')!;
+  const windowNode = result.graph.find(node => node.category === '窗')!;
+  expect(wallNode.edges.instanceOf).toBe(windowNode.edges.instanceOf);
+  const typeNode = result.graph.find(node => node.object === wallNode.edges.instanceOf)!;
+  expect(typeNode.category).toBe('构件类型');
+  const familyNode = result.graph.find(node => node.object === typeNode.edges.belongsToFamily)!;
+  expect(familyNode.category).toBe('族');
+  expect(result.candidates.filter(c => c.kind === 'relation' && c.question.includes('的所属族标识是什么？'))).toHaveLength(3);
+  for (const candidate of result.candidates) verifiedReferencePlan(candidate);
+});
+
 function containmentFixture(change = '') {
   const root = typeFixture();
   const context = join(root, 'dataset_context');

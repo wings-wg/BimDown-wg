@@ -6,9 +6,9 @@ using Nice3point.TUnit.Revit;
 namespace BimDown.RevitTests;
 
 /// <summary>
-/// V24.5 draft skeleton for Windows / Revit 2026 verification.
+/// V24.5 native vertical-segment Revit 2026 verification.
 ///
-/// NOTE: Drafted on macOS without dotnet/Revit compiler. Execute on Windows with Revit 2026:
+/// Run on Windows with Revit 2026:
 ///   dotnet build revit-addin/Tests/BimDown.RevitTests.csproj -p:RevitVersion=2026
 ///   dotnet run --no-build --project revit-addin/Tests/BimDown.RevitTests.csproj -- --treenode-filter "/*/*/DatasetVerticalSegmentsTests/*"
 /// </summary>
@@ -200,7 +200,6 @@ public class DatasetVerticalSegmentsTests : RevitApiTest
 
             await Assert.That(completed).IsGreaterThan(0);
             await Assert.That(interiorChecks).IsGreaterThan(0);
-            // TODO (V24.5): If any conflict occurs on Snowdon, save minimal repro fixture and block definite conclusion.
             await Assert.That(conflicts).IsEqualTo(0);
         }
         finally

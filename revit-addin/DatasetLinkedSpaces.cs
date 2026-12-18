@@ -98,7 +98,8 @@ internal sealed class DatasetLinkedSpaces
         RevitLinkInstance instance,
         Document linked,
         Transform? transform,
-        DatasetVerticalSegments.Options? verticalOptions = null)
+        DatasetVerticalSegments.Options? verticalOptions = null,
+        DatasetSolidOverlaps.Options? solidOptions = null)
     {
         if (transform == null) return new { status = "unavailable" };
         try
@@ -111,6 +112,7 @@ internal sealed class DatasetLinkedSpaces
             var verticalRequests = verticalOptions is { Enabled: true }
                 ? new List<DatasetVerticalSegments.HitRequest>()
                 : null;
+            var gridHitPairs = solidOptions is { Enabled: true } ? new HashSet<string>() : null;
             object Probe(Site site, double[] xyz, string? gridSource = null, int gridIndex = -1)
             {
                 if (!phaseMap.TryGetValue(site.phaseId!, out var phase)) return new { status = "unmapped" };
@@ -127,6 +129,7 @@ internal sealed class DatasetLinkedSpaces
                     };
                     if (inside && gridSource != null)
                     {
+                        gridHitPairs?.Add(gridSource + "\u0000" + target!.UniqueId + "\u0000" + site.phaseId + "\u0000" + phase.UniqueId);
                         if (verticalRequests != null && gridIndex >= 0)
                         {
                             verticalRequests.Add(new DatasetVerticalSegments.HitRequest(
@@ -156,6 +159,9 @@ internal sealed class DatasetLinkedSpaces
                     grids[uid] = samples.Select((s, idx) => s.status == "inside" ? Probe(site, s.pointM, uid, idx) : null).ToArray();
             }
             var mappedPhases = phaseMap.ToDictionary(kv => kv.Key, kv => kv.Value.UniqueId);
+            var solid = solidOptions is { Enabled: true }
+                ? DatasetSolidOverlaps.Build(doc, linked, transform, Sites, mappedPhases, gridHitPairs!, solidOptions)
+                : null;
             if (verticalOptions != null)
             {
                 var vertical = DatasetVerticalSegments.Build(
@@ -164,8 +170,11 @@ internal sealed class DatasetLinkedSpaces
                     transform,
                     verticalRequests ?? (IReadOnlyList<DatasetVerticalSegments.HitRequest>)Array.Empty<DatasetVerticalSegments.HitRequest>(),
                     verticalOptions);
+                if (solid != null)
+                    return new { status = "observed", grids, phaseMap = mappedPhases, probes, vertical, solid };
                 return new { status = "observed", grids, phaseMap = mappedPhases, probes, vertical };
             }
+            if (solid != null) return new { status = "observed", grids, phaseMap = mappedPhases, probes, solid };
             return new { status = "observed", grids, phaseMap = mappedPhases, probes };
         }
         catch (Exception) { return new { status = "extraction-failed" }; }

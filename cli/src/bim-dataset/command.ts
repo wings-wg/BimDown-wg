@@ -4,7 +4,7 @@ import { auditGeometry } from './geometry-audit.js';
 import { buildCounterfactuals, evaluateCounterfactuals } from './counterfactual.js';
 import { auditProjectReview, validateProjectSplits } from './audit.js';
 import { analyzeDatasetFailures } from './failures.js';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { supervisedRow, views, type View } from './dataset.js';
@@ -88,9 +88,28 @@ export function registerBimDataset(program: Command, action: (work: () => Promis
       const files: Record<string, string> = {};
       const emit = (name: string, rows: unknown[]) => {
         if (!rows.length) return;
-        const text = rows.map(row => JSON.stringify(row)).join('\n') + '\n';
-        writeFileSync(join(output, name), text, { flag: 'wx' });
-        files[name] = createHash('sha256').update(text).digest('hex');
+        // Real-model packages can exceed V8's maximum single-string length.
+        // Stream bounded chunks to disk while hashing exactly the same JSONL bytes.
+        const path = join(output, name);
+        const fd = openSync(path, 'wx');
+        const digest = createHash('sha256');
+        let chunk = '';
+        const flush = () => {
+          if (!chunk) return;
+          digest.update(chunk);
+          writeSync(fd, chunk);
+          chunk = '';
+        };
+        try {
+          for (const row of rows) {
+            chunk += JSON.stringify(row) + '\n';
+            if (chunk.length >= 4 * 1024 * 1024) flush();
+          }
+          flush();
+        } finally {
+          closeSync(fd);
+        }
+        files[name] = digest.digest('hex');
       };
       for (const split of Object.keys(result.splits) as DatasetSplit[]) {
         for (const view of ['text-qa', 'text-qra', 'pal-qra'] as PackageView[]) emit(`${split}.${view}.jsonl`, result.splits[split][view]);

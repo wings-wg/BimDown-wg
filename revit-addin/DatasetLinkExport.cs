@@ -6,13 +6,14 @@ using BimDown.RevitAddin.Engineering;
 namespace BimDown.RevitAddin;
 
 /// <summary>One private snapshot per open linked document. Never open files or start link transactions.</summary>
-internal sealed class DatasetLinkExport(Document host, string root, HashSet<string> enabled, bool verticalSegments = false)
+internal sealed class DatasetLinkExport(Document host, string root, HashSet<string> enabled, bool verticalSegments = false, bool solidOverlaps = false)
 {
     readonly Dictionary<Document, object> snapshots = new();
     readonly Dictionary<Document, (string DocumentId, string ModelRevision)> metadata = new();
     readonly HashSet<Document> ancestors = [host];
 
     internal bool VerticalSegments => verticalSegments;
+    internal bool SolidOverlaps => solidOverlaps;
 
     internal bool TryGetMetadata(Document doc, out string documentId, out string modelRevision)
     {
@@ -44,6 +45,7 @@ internal sealed class DatasetLinkExport(Document host, string root, HashSet<stri
             {
                 DatasetContext = true,
                 DatasetVerticalSegments = verticalSegments,
+                DatasetSolidOverlaps = solidOverlaps,
                 EnabledTables = enabled,
                 WriteIdsToModel = false,
                 ExportMesh = false,

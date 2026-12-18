@@ -17,11 +17,18 @@ internal static class AreaFeatureExporter
     internal static void Write(Document doc, string directory,
         IReadOnlyDictionary<string, string> ids, Func<string, string?> scopeOf, List<string> errors)
     {
-        var rooms = new FilteredElementCollector(doc).OfClass(typeof(SpatialElement))
-            .OfType<Room>().Where(r => scopeOf(r.UniqueId) is not null && r.Area > 0 && r.Location is LocationPoint).ToList();
+        // Keep every mapped room in the evidence, including rooms whose geometry
+        // cannot be extracted. Missing evidence is never silently dropped or
+        // turned into zero/false observations.
+        var rooms = new FilteredElementCollector(doc).OfClass(typeof(SpatialElement)).OfType<Room>()
+            .Select(room => (Room: room, Scope: scopeOf(room.UniqueId)))
+            .Where(item => item.Scope is not null)
+            .OrderBy(item => item.Scope, StringComparer.Ordinal)
+            .ThenBy(item => item.Room.UniqueId, StringComparer.Ordinal).ToList();
         var doors = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Doors)
             .WhereElementIsNotElementType().OfType<FamilyInstance>().ToList();
         var covers = new List<(string Id, Solid Solid, BoundingBoxXYZ Box)>();
+        int coverGeometryWarnings = 0;
         BuiltInCategory[] coverCategories = rooms.Count == 0 ? [] :
             [BuiltInCategory.OST_Roofs, BuiltInCategory.OST_Floors, BuiltInCategory.OST_Ceilings];
         foreach (var category in coverCategories)
@@ -34,15 +41,67 @@ internal static class AreaFeatureExporter
                     if (geometry is null) continue;
                     foreach (var solid in GeometryUtils.PositiveVolumeSolids(geometry)) covers.Add((element.UniqueId, solid, box));
                 }
-                catch (Exception ex) { errors.Add($"Area cover geometry {element.UniqueId}: {ex.Message}"); }
+                catch (Exception ex)
+                {
+                    coverGeometryWarnings++;
+                    errors.Add($"Area cover geometry {element.UniqueId}: {ex.Message}");
+                }
         var results = new List<object>();
-        foreach (var room in rooms)
+        int observed = 0, unavailable = 0, extractionFailed = 0;
+        foreach (var (room, scope) in rooms)
         {
+            var id = ids.GetValueOrDefault(room.UniqueId);
+            var confirmationSource = "Optional BimDown_Area_* text parameters; geometry remains evidence";
+            var reviewReasons = new[] { "Sampled cover is not exact area coverage", "Room boundary does not prove full-height enclosure",
+                "Door adjacency does not establish indoor use or traversability", "Host document only; links, design options and non-door openings require review" };
+            object Missing(string status, string reason, string? detail = null)
+            {
+                if (status == "extraction-failed")
+                {
+                    extractionFailed++;
+                    // Keep the established warning text for the pipeline/UI while
+                    // also persisting a structured per-room failure record.
+                    errors.Add($"Area room {room.UniqueId}: {detail ?? reason}");
+                }
+                else unavailable++;
+                return new
+                {
+                    id, scope, uuid = room.UniqueId, name = room.Name, status, reason, detail,
+                    isCommon = (bool?)null, covered = (bool?)null, enclosed = (bool?)null,
+                    connectedToIndoor = (bool?)null, confirmationSource,
+                    coverEvidence = new
+                    {
+                        status = "unavailable", reason, samples = (int?)null, coveredSamples = (int?)null,
+                        sampledCoverageRatio = (double?)null, coverUuids = Array.Empty<string>(),
+                        method = "uniform-XY-upward-solid-intersection", sampleStepMetres = (double?)null, maxRayMetres = 100
+                    },
+                    enclosureEvidence = new
+                    {
+                        status = "unavailable", reason, boundaryUuids = Array.Empty<string>(),
+                        allBoundariesAreWalls = (bool?)null
+                    },
+                    connections = Array.Empty<object>(), reviewReasons
+                };
+            }
             try
             {
+                if (room.Area <= 0)
+                {
+                    results.Add(Missing("unavailable", "non-positive-area"));
+                    continue;
+                }
+                if (room.Location is not LocationPoint location)
+                {
+                    results.Add(Missing("unavailable", "missing-location-point"));
+                    continue;
+                }
                 var box = room.get_BoundingBox(null);
-                if (box is null) continue;
-                var origin = ((LocationPoint)room.Location).Point;
+                if (box is null)
+                {
+                    results.Add(Missing("unavailable", "missing-bounding-box"));
+                    continue;
+                }
+                var origin = location.Point;
                 var z = origin.Z + UnitConverter.LengthToFeet(0.1);
                 var step = UnitConverter.LengthToFeet(0.5);
                 // Cap work for large spaces; each sample has the same cell area.
@@ -96,30 +155,44 @@ internal static class AreaFeatureExporter
                         isUnitEntrance = Confirmed(door, "IsUnitEntrance"),
                         relation = other is null ? "unresolved_or_exterior" : "door_adjacency" });
                 }
+                observed++;
                 results.Add(new {
-                    id = ids.GetValueOrDefault(room.UniqueId), scope = scopeOf(room.UniqueId), uuid = room.UniqueId, name = room.Name,
+                    id, scope, uuid = room.UniqueId, name = room.Name, status = "observed",
+                    reason = (string?)null, detail = (string?)null,
                     phaseUuid = doc.GetElement(room.get_Parameter(BuiltInParameter.ROOM_PHASE).AsElementId())?.UniqueId,
                     isCommon = Confirmed(room, "IsCommon"),
                     // Sampling evidence is deliberately not asserted as an exact coverage boolean.
                     covered = Confirmed(room, "Covered"), enclosed = Confirmed(room, "Enclosed"),
                     connectedToIndoor = Confirmed(room, "ConnectedToIndoor"),
-                    confirmationSource = "Optional BimDown_Area_* text parameters; geometry remains evidence",
-                    coverEvidence = new { samples, coveredSamples = covered,
-                        sampledCoverageRatio = samples == 0 ? (double?)null : (double)covered / samples,
+                    confirmationSource,
+                    coverEvidence = new { status = samples == 0 ? "unavailable" : "observed",
+                        reason = samples == 0 ? "no-interior-samples" : null, samples, coveredSamples = covered,
+                        sampledCoverageRatio = samples == 0 ? (double?)null : (double?)covered / samples,
                         coverUuids = hitIds.OrderBy(x => x), method = "uniform-XY-upward-solid-intersection",
                         sampleStepMetres = UnitConverter.Length(step), maxRayMetres = 100 },
                     enclosureEvidence = new { boundaryUuids = boundaryIds.OrderBy(x => x),
                         allBoundariesAreWalls = boundariesSupported,
                         status = "requires-wall-height-and-opening-review" },
                     connections,
-                    reviewReasons = new[] { "Sampled cover is not exact area coverage", "Room boundary does not prove full-height enclosure",
-                        "Door adjacency does not establish indoor use or traversability", "Host document only; links, design options and non-door openings require review" }
+                    reviewReasons
                 });
             }
-            catch (Exception ex) { errors.Add($"Area room {room.UniqueId}: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                results.Add(Missing("extraction-failed", "geometry-extraction-failed", ex.Message));
+            }
         }
         File.WriteAllText(Path.Combine(directory, "area_features.json"), JsonSerializer.Serialize(
-            new { version = 1, units = "m", source = "Revit room evidence", rooms = results },
+            new
+            {
+                version = 2, units = "m", source = "Revit room evidence",
+                summary = new
+                {
+                    total = rooms.Count, observed, unavailable, extractionFailed,
+                    coverGeometryWarnings
+                },
+                rooms = results
+            },
             new JsonSerializerOptions { WriteIndented = true }));
     }
 }

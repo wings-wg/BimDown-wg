@@ -428,7 +428,7 @@ function readSnapshot(read: ReturnType<typeof openProjectText>, projectGroup: st
       typeof manifest.sharedDefinitions !== 'object' || Array.isArray(manifest.sharedDefinitions) ||
       !Object.keys(manifest.sharedDefinitions).every(key => sharedKeyPattern.test(key))))
     throw new Error('共享参数定义清单无效');
-  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24].includes(contextVersion) || manifest.source !== 'revit-host' || !valid(meta.engineering_revision) ||
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25].includes(contextVersion) || manifest.source !== 'revit-host' || !valid(meta.engineering_revision) ||
       manifest.modelRevision !== meta.engineering_revision || manifest.objectsSha256 !== hash(text) ||
       !Array.isArray(manifest.tables) || !manifest.tables.every((t: unknown) => valid(t) &&
         (contextVersion === 1 ? t === 'door' || t === 'window' : Object.hasOwn(profiles, t))) ||
@@ -657,7 +657,7 @@ function readSnapshot(read: ReturnType<typeof openProjectText>, projectGroup: st
           familyObject = alias('family-uid:' + family.revitUniqueId);
         } else if (family.status === 'name-only') {
           if (!valid(family.name) || family.revitUniqueId !== undefined) throw new Error('族名称来源无效');
-          familyObject = alias(JSON.stringify(['family-name', table, family.name]));
+          familyObject = alias(JSON.stringify(['family-name', family.name]));
         } else if (family.revitUniqueId !== undefined || family.name !== undefined) throw new Error('未观测族携带标识或名称');
         const signature = JSON.stringify([identity.name, family.status, familyObject, family.name]);
         if (typeFamilies.has(typeObject) && typeFamilies.get(typeObject) !== signature)

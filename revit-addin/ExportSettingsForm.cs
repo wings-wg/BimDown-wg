@@ -12,6 +12,8 @@ sealed class ExportSettings
     public bool DatasetContext { get; set; }
     /// <summary>Opt-in V24 vertical line-interval extraction (default false; preserves V23 when off).</summary>
     public bool DatasetVerticalSegments { get; set; }
+    /// <summary>Opt-in V25 native solid-volume overlap evidence (default false; preserves V24/V23 when off).</summary>
+    public bool DatasetSolidOverlaps { get; set; }
     public bool WriteIdsToModel { get; set; } = true;
     public bool Confirmed { get; set; }
 }
@@ -63,13 +65,15 @@ sealed class ExportSettingsForm : BaseForm
     readonly CheckBox _writeIdsCheck;
     readonly CheckBox _datasetCheck;
     readonly CheckBox _linksCheck;
+    readonly CheckBox _verticalCheck;
+    readonly CheckBox _solidCheck;
 
     public ExportSettings Result { get; } = new();
 
     public ExportSettingsForm()
     {
         Text = L.ExportSettingsTitle;
-        Size = new Size(520, 712);
+        Size = new Size(520, 764);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -227,7 +231,28 @@ sealed class ExportSettingsForm : BaseForm
             Size = new Size(460, 22),
             Enabled = false,
         };
-        _datasetCheck.CheckedChanged += (_, _) => _linksCheck.Enabled = !_supplement.Checked && _datasetCheck.Checked;
+        _datasetCheck.CheckedChanged += (_, _) =>
+        {
+            _linksCheck.Enabled = !_supplement.Checked && _datasetCheck.Checked;
+            UpdateAdvancedDatasetOptions();
+        };
+        y += 26;
+        _verticalCheck = new CheckBox
+        {
+            Text = L.S("V24: also export vertical line-interval evidence for linked spaces", "V24：附加导出链接空间的竖向线段交叠证据"),
+            Location = new Point(32, y),
+            Size = new Size(460, 22),
+            Enabled = false,
+        };
+        y += 26;
+        _solidCheck = new CheckBox
+        {
+            Text = L.S("V25: also export native 3D solid-volume overlap evidence", "V25：附加导出 Revit 原生三维实体体积交叠证据"),
+            Location = new Point(32, y),
+            Size = new Size(460, 22),
+            Enabled = false,
+        };
+        _linksCheck.CheckedChanged += (_, _) => UpdateAdvancedDatasetOptions();
         y += 26;
         _writeIdsCheck = new CheckBox
         {
@@ -275,11 +300,19 @@ sealed class ExportSettingsForm : BaseForm
             _writeIdsCheck.Enabled = !update;
             _datasetCheck.Enabled = !update;
             _linksCheck.Enabled = !update && _datasetCheck.Checked;
+            UpdateAdvancedDatasetOptions();
             _writeIdsCheck.Checked = !update && UserSettings.GetBool("WriteIdsToModel", true);
             exportBtn.Text = update ? L.S("Update", "补充导出") : L.Export;
         };
         Controls.AddRange([_supplement, folderLabel, _pathBox, browseBtn, catLabel, selectAllBtn, deselectAllBtn,
-            _categoryList, _meshCheck, _datasetCheck, _linksCheck, _writeIdsCheck, exportBtn, cancelBtn]);
+            _categoryList, _meshCheck, _datasetCheck, _linksCheck, _verticalCheck, _solidCheck, _writeIdsCheck, exportBtn, cancelBtn]);
+    }
+
+    void UpdateAdvancedDatasetOptions()
+    {
+        var enabled = !_supplement.Checked && _datasetCheck.Checked && _linksCheck.Checked;
+        _verticalCheck.Enabled = enabled;
+        _solidCheck.Enabled = enabled && _linksCheck.Checked;
     }
 
     void SetAllChecked(bool check)
@@ -325,6 +358,8 @@ sealed class ExportSettingsForm : BaseForm
         Result.ExportMesh = _meshCheck.Checked;
         Result.DatasetContext = !_supplement.Checked && _datasetCheck.Checked;
         Result.DatasetLinks = Result.DatasetContext && _linksCheck.Checked;
+        Result.DatasetVerticalSegments = Result.DatasetLinks && _verticalCheck.Checked;
+        Result.DatasetSolidOverlaps = Result.DatasetLinks && _solidCheck.Checked;
         Result.WriteIdsToModel = _writeIdsCheck.Checked;
 
         // Map checked items back to table names

@@ -305,6 +305,25 @@ internal static class DatasetContextExporter
         catch (Exception) { return new { kind, binding = "extraction-failed" }; }
     }
 
+    /// <summary>
+    /// Revit can surface an instance-bound shared parameter on ElementType.Parameters.
+    /// It is not a type parameter in that position; reject the mismatched reading so
+    /// owner and document parameter binding stay consistent in the exported evidence.
+    /// </summary>
+    static bool SharedOwnerMatchesBinding(Document doc, Parameter p, string owner)
+    {
+        try
+        {
+            return doc.ParameterBindings.get_Item(p.Definition) switch
+            {
+                InstanceBinding => owner == "instance",
+                TypeBinding => owner == "type",
+                _ => true,
+            };
+        }
+        catch (Exception) { return true; }
+    }
+
     static IEnumerable<object> Readings(Element instance, Element? type, Profile profile, SharedSurvey survey,
         Dictionary<string, object> definitions)
     {
@@ -338,6 +357,7 @@ internal static class DatasetContextExporter
             foreach (var p in element.Parameters.Cast<Parameter>().Where(p => p.IsShared)
                 .OrderBy(p => p.GUID).ThenBy(p => p.Element.Id.Value))
             {
+                if (!SharedOwnerMatchesBinding(element.Document, p, owner)) continue;
                 var kind = SharedKind(p, survey);
                 var key = "shared:" + p.GUID.ToString("D");
                 if (!definitions.ContainsKey(key)) definitions[key] = DescribeShared(element.Document, p, kind);
@@ -372,6 +392,7 @@ internal static class DatasetContextExporter
         DatasetLinkedSpaces? sites,
         string hostRevision,
         bool verticalSegments,
+        bool solidOverlaps,
         string[] placementPath)
     {
         var links = new List<object>();
@@ -444,7 +465,24 @@ internal static class DatasetContextExporter
                             LinkedRevision: "",
                             PlacementPath: linkPath);
                 }
-                descriptor["spatialCheck"] = sites.Check(instance, linkedDocument, placement, verticalOptions);
+                DatasetSolidOverlaps.Options? solidOptions = null;
+                if (solidOverlaps && documents != null)
+                {
+                    solidOptions = documents.TryGetMetadata(linkedDocument, out var solidDocId, out var solidRevision)
+                        ? new DatasetSolidOverlaps.Options(
+                            Enabled: true,
+                            HostRevision: hostRevision,
+                            LinkedDocumentId: solidDocId,
+                            LinkedRevision: solidRevision,
+                            PlacementPath: linkPath)
+                        : new DatasetSolidOverlaps.Options(
+                            Enabled: false,
+                            HostRevision: hostRevision,
+                            LinkedDocumentId: "",
+                            LinkedRevision: "",
+                            PlacementPath: linkPath);
+                }
+                descriptor["spatialCheck"] = sites.Check(instance, linkedDocument, placement, verticalOptions, solidOptions);
             }
             links.Add(descriptor);
         }
@@ -669,7 +707,7 @@ internal static class DatasetContextExporter
     internal static void Write(Document doc, string root, string modelRevision, IEnumerable<ExportObject> objects,
         HashSet<string> enabled, int priorWarnings, IReadOnlyDictionary<string, ExportStats> stats,
         IReadOnlyDictionary<string, int?> results, DatasetLinkExport? documents, int depth,
-        bool verticalSegments = false, string[]? placementPath = null)
+        bool verticalSegments = false, bool solidOverlaps = false, string[]? placementPath = null)
     {
         var entries = objects.ToList();
         var members = new Dictionary<string, string[]>();
@@ -757,12 +795,13 @@ internal static class DatasetContextExporter
                 rawRows = emitted, contextRows = contextRows.GetValueOrDefault(table)
             });
         var useVertical = verticalSegments && documents != null;
+        var useSolid = solidOverlaps && documents != null;
         var sites = documents != null && enabled.Contains("space") ? new DatasetLinkedSpaces(doc) : null;
-        var links = ReadLinks(doc, documents, depth, sites, modelRevision, useVertical, placementPath ?? []);
+        var links = ReadLinks(doc, documents, depth, sites, modelRevision, useVertical, useSolid, placementPath ?? []);
         using var stream = File.OpenRead(file);
         var manifest = new {
             materialsSha256 = materials.Write(dir, Json),
-            version = useVertical ? 24 : SchemaVersion, spatialSites = sites?.Sites, phaseOrder, members, spatialTargets, linksEnabled = documents != null, sharedDefinitions, modelRevision, source = "revit-host", trainingPermission = "pending",
+            version = useSolid ? 25 : useVertical ? 24 : SchemaVersion, spatialSites = sites?.Sites, phaseOrder, members, spatialTargets, linksEnabled = documents != null, sharedDefinitions, modelRevision, source = "revit-host", trainingPermission = "pending",
             tables,
             objectsSha256 = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(),
             count, failed, statuses, priorWarnings,

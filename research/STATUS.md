@@ -1,5 +1,48 @@
 # 实现与验证状态
 
+### 2026-12-18 · AreaFeatureExporter 显式缺证与失败房间记录
+
+修改 `revit-addin/Area/AreaFeatureExporter.cs`：`area_features.json` 升为版本 2，不再只把无闭合体积等房间异常写入 `errors` 后省略该房间；每个已映射房间均有一条按 scope/UniqueId 稳定排序的结构化记录，顶层 `summary` 汇总 total/observed/unavailable/extractionFailed/coverGeometryWarnings。成功记录的覆盖采样与边界字段保持，并增加 status observed 及覆盖证据状态（无内部采样时为 unavailable/no-interior-samples，比例 null）；非正面积、缺定位点、缺包围盒记 unavailable 及稳定 reason，不记录警告异常；处理中异常记 extraction-failed、reason geometry-extraction-failed、detail 原始异常文本，保留既有 `Area room ...` 警告和 priorWarnings。失败记录的 isCommon/covered/enclosed/connectedToIndoor 均为 JSON null，coverEvidence/enclosureEvidence 为 unavailable，采样数、比例、覆盖实体和目标属于 null/空，connections 为空；不输出 false、零覆盖或空边界作为阴性证据。下游面积输入仅接收显式布尔值，null 不会被自动转为 false；旧 v1 房间证据仍兼容。
+
+Golden Nugget 真机重导出（`.data/golden-nugget-v23-area-final.zip`，1m43s）验证：area_features version 2、summary `{total:90, observed:85, unavailable:0, extractionFailed:5, coverGeometryWarnings:0}`；5 条失败分布在 lv-13 sp-2、lv-48 sp-2/sp-4/sp-5/sp-6，全部 geometry-extraction-failed、四个确认布尔 null、覆盖/边界证据 unavailable、采样数/比例 null、覆盖/边界/连接数组空；其余85条 observed 且均有覆盖采样。宿主 dataset 清单仍 v23、count1815、failed0、priorWarnings5，错误列表仍为原5条 Area room 警告。扩展 GoldenNuggetExportTests 对这些状态、错误与汇总一致性逐条断言并通过；Revit Debug/测试项目与 Release 插件构建0警告0错误；CLI `src/area/project.test.ts` 3/3通过。同步更新 Revit README 与 CLI area README；未提交 Git。
+
+### 2026-12-18 · Golden Nugget 全表实模导出与复核
+
+使用指定 Autodesk Revit 2026 随附项目 `BIM_Projekt_Golden_Nugget-Architektur_und_Ingenieurbau.rvt`，通过 `GoldenNuggetExportTests.Export_AllDatasetTables_WithLinkedDocuments` 以默认 v23、全部 UI 可选表、已加载链接内容、DatasetContext/DatasetLinks、无网格、不写回 ID 导出。原始 ZIP（`.data/golden-nugget-v23-fixed.zip`，2175526 字节）保留在受控私有区，不提交项目模型或导出内容。
+
+**实模发现并修复的三项问题：**
+
+- **同一类型跨表导致 CLI 误报类型/族冲突。** 真实模型同一 name-only 系统类型 UID 同时出现在 wall 与 structure_wall（3 个类型）、beam 与 brace（3 个类型）。原 v14 name-only 族隔离键包含表名，使同一类型在不同表算出不同族代号，触发“类型与族身份冲突”。按契约改为仅按私有 `FamilyName` 归并，同一类型的所有表引用共享同一类型/族节点；新增跨表回归测试。observed 可加载族仍按 Family UniqueId 归并。此问题是 CLI 过度约束了合法系统类型复用，不需要改原始类型 UID。
+- **链接机电文档把实例绑定共享参数误记为 type owner。** 原导出遍历 `instance.Parameters` 与 `type.Parameters`，Revit 会把 `InstanceBinding` 的共享参数也暴露在 `ElementType.Parameters`，导致链接 D1 有 671 条 `owner:"type"` 而文档绑定为 instance 的记录（如 Luftvolumenstrom、SC_Typ、DIN 276）；CLI 的绑定/owner 一致性校验正确拒绝。Revit 导出现在在读取共享参数前按 `ParameterBindings.get_Item` 的 `InstanceBinding`/`TypeBinding` 校验实际 owner，只保留匹配位置的真实观测；链接 D1 的 present 参数由 36010 降为 35339（移除 671 条误记），绑定/owner 不一致为 0，宿主参数不变。未放宽 CLI 校验。
+- **真实规模打包触发 V8 字符串长度上限。** 180487 条候选生成 text-QA 147 MB、text-QRA 178 MB、PAL-QRA 841 MB、偏好对 1051 MB 时，`bim-dataset package` 将数组一次 `join` 成巨大字符串报 `Invalid string length`。命令层 `emit` 改为每约 4 MB 有界块同步写入并同时更新 SHA-256，避免单个巨大字符串；实际包 2334592679 字节（约 2.33 GB），5 个文件的 SHA-256 全部与清单一致，默认 Node 堆即可完成。流式输出字节与 JSONL 格式未改。
+
+**真机导出与审核结果：**
+
+- Revit 导出耗时约 1m39s，退出成功；仅有 5 条既有的 `Area room ... The input solid is not a closed geometric volume` 非致命面积特征警告（`priorWarnings=5`），对象行无失败。这些房间的面积/覆盖特征只可视为提取不完整，不能当作零值或阴性证据。
+- 宿主清单 v23：1815 行 = 1726 原生 + 89 派生（connector-port 26、slab-opening 63），failed 0，全部 observed。实际有内容的表 28 张；cable_tray/column/conduit/duct 为空。宿主包含 87 种材料、85 个观测构造类型、20 项固定实体层串联热阻复算和 15 项解析热阻对照，materials 缺失 0、提取失败列表 0；226 个已观测类型、75 个族（按名称/UID 去重）；2 个阶段、3 个设计选项（observed designOption 行 78）、workset 全为 not-workshared；group/assembly 均 none；生命周期 created observed 1527、demolished observed 31，派生行无原生元数据。
+- 一个根链接已加载并导出 D1 `BIM_Projekt_Golden_Nugget-Gebaeudetechnik`：7197 行 = 5782 原生 + 1415 派生 connector-port，failed 0；表的行数：level 39、wall 1、slab 1、duct 277、pipe 2381、cable_tray 12、mep_node 2447、equipment 175、terminal 449、connector 1415；priorWarnings 0、91 个共享定义、材料清单存在。该子文档另有一个未加载链接（路径 E2281/E17761）；没有递归读取未加载内容。宿主根链接 loaded 1、变换均 identity。
+- 构建后的 CLI 已成功读取修复后的 ZIP：`bim-dataset project` 输出 v23/contextVersion 23、180487 条去标识候选，failed 0，trainingPermission pending；`coordination={phases:2,designOptions:3,worksets:0}`、`membership={groups:0,assemblies:0}`、`typeSummary={types:226,families:75}`、`containment={rooms:69,spaces:0}`。按题型：relation 80177、attribute 47627、conversion 14882、text-attribute 22698、two-hop 13199、count 330、footprint-area 88、projection-area 448、higher-level 390、missing-room 85、room-side 119、boundary-count 84、neighbor-count 52、room-chain 23、filtered-count 281、link-status/link-offset 各 2；图边 83318、解析 69051、missingRelations 2175（未解析边不等同提取失败）。空间复核 D1：定位 roomToSpace 57、noHit 33；3×3 网格 roomToSpace 411、noHit275、differentHeightPairs4、multiSourceTargets1、distinctPairs57；切片 sameHeight380、bothAtAllSamples17、midpoint both31、reference both17；未出现提取失败或映射失败。子文档 MEP 轮询：owners5741、ports11545、systems96、pairs5361、paths2336、failedSystems0、failed0。
+- `bim-dataset package --allow-pending` 实际生成 dev-unapproved 包：180487 examples、去重 0、auditPassed true、reward `bim-project-reward@1`、toolset `bim-project-tools@1`。仅作为本地开发复核包，不是授权训练集，也没有运行模型训练。
+
+验证：修复后 Revit 插件与测试项目 Debug 构建 0 警告 0 错误；真机全表导出测试再跑通过（1m39s）；CLI ESM/DTS 构建通过、`tsc --noEmit -p cli` 0 错误、`bim-dataset` 22 文件 248 项通过；实际 180487 条打包及 5 个文件摘要复验通过。新增明确真机入口 `GoldenNuggetExportTests`（允许并报告既有 area 非致命警告；其他错误拒绝）。未提交 Git；包保留在 `.data` 且源模型包含真实项目文本，需按受控私有数据处理。
+
+### 2026-12-18 · Revit V24 修复与 V25 原生三维实体交叠导出
+
+- **修复 V24 链接 MEP Space 几何失败。** `DatasetVerticalSegments.TryExtractClosedSolids` 在 Revit 2026 对链接 MEP Space 调用 `SpatialElementGeometryCalculator.CalculateSpatialElementGeometry` 抛 `InvalidOperationException: Failed to calculate the room 3d geometry.` 时，改用 `SpatialElement.get_Geometry(Options)` 返回的原生 Solid；仍只接受体积正且有面的原生闭合实体，绝不由包围盒/层高/采样合成实体。验证了同一 Space 的 `Volume > 0`、`CanCalculateGeometry == true` 但计算器失败，而原生 `get_Geometry` 返回相同体积 Solid。先前失败的 Snowdon Architectural 竖向交叉复核恢复通过，V24 显式测试 5/5 通过。
+- **V25 Revit 原生导出落地。** 新增 `DatasetSolidOverlaps`：同阶段、异类别的宿主 Room 与链接 MEP Space 候选由变换后的 8 角点包围盒筛选并合入 v22 网格命中（`grid-and-bbox` / `bbox-only` / `grid-only`）；以原生闭合 Solid 的 `BooleanOperationsUtils.ExecuteBooleanOperation(...BooleanOperationsType.Intersect)` 计算交叠体积，源/目标/交叠体积由 ft³ × 0.028316846592 输出 m³。输出 `hostRevision`、`linkedDocumentId`、`linkedRevision`、`placementPath`、`host-internal-xyz`、`ft3`/`m3`、`finish`、容差、`solid-volume-overlap@1`、预算（默认最多 2000 对）、遗漏统计、每对候选来源/状态/交叠关系及 `solidMeta`。包围盒只筛选，绝不算体积；镜像降级 `degraded-mirror`，无效实体记 `degraded-invalid-solid`，不伪造零值。每条完成记录同时原生输出 `sourceRatio`/`targetRatio`（零分母为 null），每个有完成记录的源对象输出 `unionCoverageM3`：无正体积交叠为 0、单一正目标用该交叠、多目标由 Revit 布尔并集合成后取体积；并集失败时省略该可选字段，绝不直接相加充当并集。
+- **设置与链路。** `ExportSettings` 增加默认关闭的 `DatasetSolidOverlaps`；Revit 导出弹窗在同时勾选数据集增强、链接内容时提供 V24/V25 两个附加复选框。V24 写版本 24，V25 写版本 25，关闭时仍写 v23；标志与版本沿宿主、链接子文档传递，保留既有 V24/V23 输出。CLI `project.ts` 接受版本 25，使原生 V25 包可进入审核、PAL 与打包链路。更新了 Revit/CLI README、dataset 契约 v24/v25 说明与 roadmap。
+
+**实际执行结果（Revit 2026）：**
+
+- Debug/Release 插件与 Debug 测试项目编译 0 警告 0 错误；CLI ESM/DTS 构建通过，`tsc --noEmit -p cli` 0 错误；`bim-dataset` 22 个测试文件 247 项通过。
+- `DatasetVerticalSegmentsTests` 5/5 通过（含修复后的 `V24_Snowdon_Architectural_VerticalSegments_CrossCheck`，四例此前已通过），总耗时 4m39s；`DatasetSolidOverlapsTests` 2/2 通过，总耗时 2m34s，含直接多链接复核与 v24+v25 同时打开的完整 `ExportPipeline.RunExport`。
+- Snowdon Architectural 的 V25 原生结果（`EnabledTables=["space"]` 端到端导出、保存于 `.data/v25-arch-pipeline.zip`）：6 个已加载根链接中 Plumbing / HVAC / Electrical 分别完成 118 / 194 / 216 条候选，共 528 条全部 `completed`；positive-overlap 33 / 43 / 48 共 124 条，余下 404 条为无界面接触的布尔空交集、分类 `disjoint`；0 touch-only、0 unavailable、0 extraction-failed。v24 竖向同时保留且全部完成。三项有交叠链接的 v23/v24/v25 三层交叉为 consistent 117/193/215、grid-missed-but-solid-overlap 1/1/1、conflict 0。V25 完整 `budget` 均 maxPairs 2000、未截断；`omissions` 分别记录 bbox-only 网格漏采等诊断。
+- 构建后的 CLI 对实际 V25 ZIP 的 `bim-dataset project` 退出 0（contextVersion 25、54 个对象、2611 条候选；仅 space 表验证范围），CLI 独立通过版本 25 的实体交叠单位、体积上下界、预算、遗漏及三层交叉校验；`bim-dataset package --allow-pending` 打包 2611 条通过脱敏审计，`bim-project-tools@1`，`dev-unapproved`。
+
+- **V25 可选比例与多目标并集补全。** completed 记录输出 sourceRatio/targetRatio（零分母 null）。对每个有 completed 记录的源对象输出 unionCoverageM3：无正目标为 0，单一正目标取该交叠，多个正目标时仅对正体积原生交叠实体逐次执行 `BooleanOperationsType.Union` 后取体积，失败则省略该源字段。复测 Plumbing 118、HVAC 194、Electrical 216 条记录均通过 CLI 比例/并集复算，unionChecksPassed 45/53/53 共 151 个源对象；HVAC 一处两正目标交叠为 169.426683、375.935950，报告并集375.935950（不是直接相加的545.362633）；Plumbing 一处两正目标198.757719、170.534047报告并集369.291766。更新后的原生 V25 pipeline 测试通过（2m09s），实际包经 CLI project 完整校验退出0。
+
+边界：本轮仅对随附 Snowdon Architectural 真机验证；V25 仍是原生布尔观测并标记待独立几何复核，不是规范合规或面积确认；工作共享/其他专业/授权实模、镜像链接正向求交暂未覆盖。未提交 Git。
+
 ### 2026-12-18 · `engineering` C1 规则包语义审计与 C2 JT-11 条件依赖/跨对象影响重诊
 
 - **C1 规则包语义审计与版本新鲜度**：`cli/src/engineering/rule-package.ts`（经 `cli/src/lib.ts` 导出）新增 `auditRulePackageSemantics` 与 `checkRuleBindingFreshness`，在 `verifyRulePackageV1` 之后拦截未审核候选（`unreviewed-candidate`，停留在 C1 不放行至 C3）、检测同类型同适用范围规则冲突（`duplicate-applicability-conflict`）与同文档多版次混用（`mixed-source-edition`），并按规则版本校验既有绑定的 `fresh`/`stale`/`missing` 状态。

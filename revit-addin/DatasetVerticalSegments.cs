@@ -5,13 +5,10 @@ using Space = Autodesk.Revit.DB.Mechanical.Space;
 namespace BimDown.RevitAddin;
 
 /// <summary>
-/// V24.3 draft skeleton: extracts coaxial vertical line-segment intersections against native
+/// V24.3: extracts coaxial vertical line-segment intersections against native
 /// Revit Room and MEP Space solids along a fixed linked-document XY axis.
-///
-/// NOTE: Drafted on macOS (without Windows/Revit 2026 compiler). Verify compilation and
-/// Revit API behavior on Windows/.NET 8 with Revit 2026 before enabling in production exports.
-/// Bounding-box heights, level heights, and discrete sample points must NEVER substitute
-/// for closed solid intersections.
+/// Bounding-box heights, level heights, and discrete sample points are never
+/// substituted for closed solid intersections.
 /// </summary>
 internal static class DatasetVerticalSegments
 {
@@ -220,9 +217,12 @@ internal static class DatasetVerticalSegments
     /// <summary>
     /// Extracts positive-volume closed solids from a Room or MEP Space using
     /// SpatialElementGeometryCalculator with explicit boundary location.
-    /// Never falls back to bounding-box extrusion or level height.
+    /// Revit 2026 can reject the calculator for a linked MEP Space even when
+    /// CanCalculateGeometry is true; in that case use the native Solid returned
+    /// by the spatial element's own geometry. Never synthesize a solid from a
+    /// bounding box, level height or discrete sample points.
     /// </summary>
-    static bool TryExtractClosedSolids(
+    internal static bool TryExtractClosedSolids(
         Document doc,
         SpatialElement element,
         SpatialElementBoundaryLocation boundaryLocation,
@@ -238,26 +238,45 @@ internal static class DatasetVerticalSegments
             return false;
         }
 
-        // TODO (Windows/Revit 2026 verification): verify whether SpatialElementGeometryCalculator
-        // works uniformly for both Room and Mechanical.Space when volume computation is disabled;
-        // if Volume <= 0, return unavailable ("spatial-volume-not-computed") instead of fabricating height.
         var calcOptions = new SpatialElementBoundaryOptions
         {
             SpatialElementBoundaryLocation = boundaryLocation,
             StoreFreeBoundaryFaces = false,
         };
 
-        using var calculator = new SpatialElementGeometryCalculator(doc, calcOptions);
-        var results = calculator.CalculateSpatialElementGeometry(element);
-        var solid = results?.GetGeometry();
-        if (solid != null && solid.Volume > 1e-9 && solid.Faces.Size > 0)
+        try
         {
-            solids.Add(solid);
-            return true;
+            using var calculator = new SpatialElementGeometryCalculator(doc, calcOptions);
+            var solid = calculator.CalculateSpatialElementGeometry(element)?.GetGeometry();
+            if (solid != null && solid.Volume > 1e-9 && solid.Faces.Size > 0)
+            {
+                solids.Add(solid);
+                return true;
+            }
         }
+        catch (Exception) { }
 
-        reason = "missing-or-empty-spatial-solid";
-        return false;
+        try
+        {
+            var options = new Autodesk.Revit.DB.Options
+            {
+                ComputeReferences = false,
+                IncludeNonVisibleObjects = true,
+                DetailLevel = ViewDetailLevel.Fine,
+            };
+            var geometry = element.get_Geometry(options);
+            if (geometry != null)
+                foreach (var solid in geometry.OfType<Solid>())
+                    if (solid.Volume > 1e-9 && solid.Faces.Size > 0) solids.Add(solid);
+            if (solids.Count > 0) return true;
+            reason = "missing-or-empty-spatial-solid";
+            return false;
+        }
+        catch (Exception)
+        {
+            reason = "native-spatial-solid-extraction-failed";
+            return false;
+        }
     }
 
     /// <summary>
