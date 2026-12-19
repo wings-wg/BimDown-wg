@@ -21,6 +21,8 @@ export interface PackageOptions {
   allowPending?: boolean;
   /** Additional literal substrings forbidden in any emitted row. */
   forbidPatterns?: string[];
+  /** Optional deterministic per-review-dir cap for each candidate kind (SHA-256 content-key order). */
+  maxPerKindPerReview?: number;
 }
 
 export interface PackagedRow {
@@ -326,6 +328,10 @@ export function packageProjectDataset(reviewDirs: string[], options: PackageOpti
     Object.entries(options.groupSplits ?? {}).map(([k, v]) => [normalizeGroup(k), v]),
   );
   const forbid = options.forbidPatterns ?? [];
+  const capPerKind = options.maxPerKindPerReview;
+  if (capPerKind !== undefined && (!Number.isSafeInteger(capPerKind) || capPerKind < 1)) {
+    throw new Error('maxPerKindPerReview 必须为正整数');
+  }
 
   const empty = () => ({ 'text-qa': [] as PackagedRow[], 'text-qra': [] as PackagedRow[], 'pal-qra': [] as PackagedRow[] });
   const splits: Record<DatasetSplit, Record<PackageView, PackagedRow[]>> = {
@@ -340,6 +346,8 @@ export function packageProjectDataset(reviewDirs: string[], options: PackageOpti
   const byKind: Record<string, number> = {};
   let totalRead = 0;
   let deduplicated = 0;
+  let cappedOut = 0;
+  let emitted = 0;
 
   for (const dir of reviewDirs) {
     const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
@@ -364,13 +372,44 @@ export function packageProjectDataset(reviewDirs: string[], options: PackageOpti
     if (!groupSeen) { groupSeen = new Set<string>(); seenByGroup.set(group, groupSeen); }
 
     const raw = readFileSync(join(dir, 'candidates.jsonl'), 'utf8');
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      totalRead++;
-      const candidate = JSON.parse(line) as Candidate;
-      const contentKey = hash(JSON.stringify([candidate.kind, candidate.question, candidate.evidence, candidate.answer]));
-      if (groupSeen.has(contentKey)) { deduplicated++; continue; }
-      groupSeen.add(contentKey);
+    let selectedItems: Array<{ candidate: Candidate; contentKey: string }>;
+    if (capPerKind === undefined) {
+      selectedItems = [];
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        totalRead++;
+        const candidate = JSON.parse(line) as Candidate;
+        const contentKey = hash(JSON.stringify([candidate.kind, candidate.question, candidate.evidence, candidate.answer]));
+        if (groupSeen.has(contentKey)) { deduplicated++; continue; }
+        groupSeen.add(contentKey);
+        selectedItems.push({ candidate, contentKey });
+      }
+    } else {
+      const byKindLocal = new Map<string, Array<{ candidate: Candidate; contentKey: string }>>();
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        totalRead++;
+        const candidate = JSON.parse(line) as Candidate;
+        const contentKey = hash(JSON.stringify([candidate.kind, candidate.question, candidate.evidence, candidate.answer]));
+        if (groupSeen.has(contentKey)) { deduplicated++; continue; }
+        groupSeen.add(contentKey);
+        let bucket = byKindLocal.get(candidate.kind);
+        if (!bucket) { bucket = []; byKindLocal.set(candidate.kind, bucket); }
+        bucket.push({ candidate, contentKey });
+      }
+      selectedItems = [];
+      for (const bucket of byKindLocal.values()) {
+        if (bucket.length > capPerKind) {
+          bucket.sort((a, b) => a.contentKey.localeCompare(b.contentKey));
+          cappedOut += bucket.length - capPerKind;
+          selectedItems.push(...bucket.slice(0, capPerKind));
+        } else {
+          selectedItems.push(...bucket);
+        }
+      }
+    }
+    for (const { candidate, contentKey } of selectedItems) {
+      emitted++;
 
       const { trace, rationale } = buildCandidateTrace(candidate);
       const user = JSON.stringify({ kind: candidate.kind, question: candidate.question, evidence: candidate.evidence });
@@ -450,7 +489,8 @@ export function packageProjectDataset(reviewDirs: string[], options: PackageOpti
       toolset: PROJECT_TOOLSET,
       totalRead,
       deduplicated,
-      emitted: totalRead - deduplicated,
+      ...(capPerKind !== undefined ? { maxPerKindPerReview: capPerKind, cappedOut } : {}),
+      emitted,
       bySource,
       byKind,
       byPerturbation,

@@ -352,11 +352,14 @@ export function verifyMultiTargetUnionCoverage(
     if (v > maxSingle) maxSingle = v;
     sum += v;
   }
-  if (reportedUnionM3 < maxSingle - toleranceM3) {
+  const lowerTolerance = toleranceM3 + 1e-6 + 1e-7 * maxSingle;
+  if (reportedUnionM3 < maxSingle - lowerTolerance) {
     throw new Error('并集覆盖体积小于单个目标交叠体积');
   }
   const upperBound = Math.min(sourceVolumeM3, sum);
-  if (reportedUnionM3 > upperBound + toleranceM3) {
+  // Account for independent 6-decimal rounding of N single overlaps + reported union, plus 1e-7 relative BRep union drift.
+  const upperTolerance = toleranceM3 + (singleOverlapsM3.length + 1) * 5e-7 + 1e-7 * Math.max(sourceVolumeM3, sum);
+  if (reportedUnionM3 > upperBound + upperTolerance) {
     throw new Error('并集覆盖体积超过源体积或各目标交叠之和上界');
   }
   return {

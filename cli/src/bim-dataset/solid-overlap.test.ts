@@ -124,6 +124,12 @@ describe('V25 3D solid overlap pure screening & numeric verification', () => {
     expect(() => verifyMultiTargetUnionCoverage(20, [14, 12], 26)).toThrow(/上界/);
     // Reject union smaller than max single overlap
     expect(() => verifyMultiTargetUnionCoverage(20, [14, 12], 10)).toThrow(/小于单个目标/);
+
+    // Allow 6-decimal rounding + tiny BRep union drift observed on multi-target real models, while still rejecting real violations
+    expect(verifyMultiTargetUnionCoverage(55.214969, [55.135749, 0.000886], 55.136636).unionCoverageM3).toBe(55.136636);
+    const fourteenTargets = [170.729461, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 0.5, 0.2, 0.1, 0.1, 0.1, 0.1, 0.036375];
+    expect(verifyMultiTargetUnionCoverage(192.684497, fourteenTargets, 180.865851).unionCoverageM3).toBe(180.865851);
+    expect(() => verifyMultiTargetUnionCoverage(192.684497, fourteenTargets, 180.8669)).toThrow(/上界/);
   });
 
   it('cross-checks V23 point hits, V24 vertical overlap, and V25 solid overlap', () => {

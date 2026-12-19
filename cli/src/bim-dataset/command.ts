@@ -78,11 +78,13 @@ export function registerBimDataset(program: Command, action: (work: () => Promis
     .option('--approved-groups <codes...>', 'Authorized project group codes or SHA-256 digests')
     .option('--allow-pending', 'Package unapproved review directories into a local dev-unapproved split only')
     .option('--forbid <tokens...>', 'Extra forbidden tokens that must fail de-identification audit')
+    .option('--cap-per-kind <number>', 'Optional deterministic cap per candidate kind for each review directory')
     .action((output, reviewDirs, options) => action(async () => {
       const result = packageProjectDataset(reviewDirs, {
         approvedGroups: options.approvedGroups,
         allowPending: Boolean(options.allowPending),
         forbidPatterns: options.forbid,
+        ...(options.capPerKind !== undefined ? { maxPerKindPerReview: Number(options.capPerKind) } : {}),
       });
       mkdirSync(output);
       const files: Record<string, string> = {};
